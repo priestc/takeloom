@@ -145,6 +145,10 @@ class AudioEngine:
         # mark_playback_start's pending marker: an object whose `frame` the
         # callback sets once the mixer really plays from 0.
         self._pending_start: object | None = None
+        # Glitches while a session records, on its timeline: (frame, what).
+        # A dropout can shift the input against the output for the rest of
+        # the session, so the takes they land in are flagged (splicer.py).
+        self._glitches: list[tuple[int, str]] = []
 
     @property
     def peak_level(self) -> float:
@@ -223,6 +227,16 @@ class AudioEngine:
         take cut from here plus that latency lines up with the backing."""
         self._pending_start = marker
 
+    def _note_glitch(self, what: str) -> None:
+        if self.session_recorder is not None and len(self._glitches) < 1000:
+            self._glitches.append((self._session_frames, what))
+
+    @property
+    def session_glitches(self) -> list[tuple[int, str]]:
+        """Dropouts and badly late callbacks since the session recording
+        started: (frame on its timeline, what)."""
+        return list(self._glitches)
+
     @property
     def reported_latency_frames(self) -> tuple[int, int]:
         """(input, output) latency of the running stream as PortAudio
@@ -241,6 +255,7 @@ class AudioEngine:
     def start_session_recording(self, output_path: Path) -> None:
         """Start the continuous session-level recorder."""
         self._session_frames = 0
+        self._glitches = []
         if self.clicks is not None:
             self.clicks.reset()
         self.session_recorder = Recorder(output_path, self.sample_rate, 1)
@@ -298,6 +313,10 @@ class AudioEngine:
                     self._worst_gap = gap
                 if gap > 1.6 * budget:
                     self._late_blocks += 1
+                if gap > 3 * budget:
+                    # More than any device buffer absorbs (merely late
+                    # blocks, up to ~1.6x, are routine and harmless).
+                    self._note_glitch(f"callback {gap * 1000:.0f} ms late")
             self._last_cb_start = cb_start
             if dur > self._worst_dur:
                 self._worst_dur = dur
@@ -314,6 +333,7 @@ class AudioEngine:
     ) -> None:
         if status.output_underflow or status.input_overflow:
             self._dropouts += 1
+            self._note_glitch("output underflow" if status.output_underflow else "input overflow")
         for sink in self._input_sinks:
             sink(indata, frames, time_info, status)
         # Capture mono input from the instrument's channel — or, for a

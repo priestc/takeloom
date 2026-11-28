@@ -1196,14 +1196,14 @@ def listen(project_name: str | None) -> None:
     from .audio.mixer import Mixer
 
     # Load all preferred takes into mixer, each lined up (take_alignment.py)
-    from .take_alignment import take_lead_frames
+    from .take_alignment import take_offset_frames
     mixer = Mixer(config.sample_rate)
     click.echo(f"\nPlaying: {track.name}")
     for inst_name, take_info in track.preferred_takes.items():
         take_path = project.completed_takes_dir / take_info.filename
         if take_path.exists():
             mixer.add_source(f"take:{inst_name}", take_path, volume=take_info.volume,
-                              trim_frames=take_lead_frames(take_info, config.sample_rate))
+                              trim_frames=take_offset_frames(take_info, 0, config.sample_rate))
             click.echo(f"  + {inst_name}: {take_info.filename}")
         else:
             click.echo(f"  ! {inst_name}: {take_info.filename} (file missing)")

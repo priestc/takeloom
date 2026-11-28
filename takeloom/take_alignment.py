@@ -41,6 +41,26 @@ def take_lead_frames(take: object, sample_rate: int) -> int:
     return int(round(LEGACY_TAKE_LATENCY_MS / 1000.0 * sample_rate))
 
 
+def take_backing_trim_frames(take: object, sample_rate: int) -> int:
+    """Where in its backing `take` begins: the backing's start trim when it
+    was recorded (a take recorded against a trimmed backing starts at the
+    trim, not at 0:00). 0 for a take from before this was recorded —
+    those were all recorded against untrimmed backings."""
+    source = getattr(take, "source", None)
+    seconds = source.get("backing_trim_start_seconds") if isinstance(source, dict) else None
+    return int(round(float(seconds) * sample_rate)) if isinstance(seconds, (int, float)) else 0
+
+
+def take_offset_frames(take: object, song_trim_start_frames: int, sample_rate: int) -> int:
+    """Mixer.add_source's trim_frames for `take` played against its backing
+    trimmed by `song_trim_start_frames` now: its latency lead, plus however
+    much more of the backing is trimmed now than when it was recorded.
+    Negative: the take starts that much after the (now less trimmed)
+    backing does."""
+    return (take_lead_frames(take, sample_rate) + song_trim_start_frames
+            - take_backing_trim_frames(take, sample_rate))
+
+
 def setup_key(input_device: str, output_device: str, sample_rate: int, buffer_size: int) -> str:
     """Latency depends on exactly these; a measurement is for one of each."""
     return f"{input_device}|{output_device or '(default)'}|{int(sample_rate)}|{int(buffer_size)}"

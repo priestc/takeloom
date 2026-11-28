@@ -1659,6 +1659,11 @@ class _ActiveSession:
     # estimate when this setup was never measured). None: not known.
     latency_frames: int | None = None
     latency_source: str = ""
+    # Song name -> the backing's start trim (seconds) it was loaded with
+    # this session: where in the backing its takes begin (a take recorded
+    # against a trimmed backing starts at the trim, not at 0:00 — see
+    # take_alignment.take_offset_frames).
+    backing_trims: dict = field(default_factory=dict)
     # The track currently loaded in the mixer (None between "no more
     # tracks" and session end) and whether its backing is playing — the
     # session's phase is "recording" while playing, else "waiting".
@@ -4824,6 +4829,7 @@ class LocalBackend(Backend):
         # replaying its own copy of the trimmed-off intro/outro.
         song_trim_start = round(track.trim_start_seconds * config.sample_rate)
         song_trim_end = round(track.trim_end_seconds * config.sample_rate)
+        session.backing_trims[track.name] = track.trim_start_seconds
 
         if backing_path.exists():
             # This recording's own pitch correction, if it's ever been
@@ -4851,7 +4857,7 @@ class LocalBackend(Backend):
                 for inst_name, take_info in shared.preferred_takes.items():
                     other_takes.setdefault(inst_name, take_info)
 
-        from .take_alignment import take_lead_frames
+        from .take_alignment import take_offset_frames
         from .audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
         # A MIDI take is filed under its synth voice ("piano"/"organ"),
         # not the instrument's "midi-keyboard" label — see
@@ -4881,7 +4887,7 @@ class LocalBackend(Backend):
                 effective_vol = take_info.volume * (track.takes_volume / 100.0)
                 engine.mixer.add_source(
                     f"take:{other_inst}", take_path, volume=effective_vol,
-                    trim_frames=take_lead_frames(take_info, config.sample_rate) + song_trim_start,
+                    trim_frames=take_offset_frames(take_info, song_trim_start, config.sample_rate),
                     trim_end_frames=song_trim_end,
                     compressor_settings=config.compressor_for_label(other_inst),
                 )
@@ -6275,7 +6281,7 @@ class LocalBackend(Backend):
                     pitch_cents=load_backing_tuning(Path(config.session_vault_path), track.backing_track),
                 )
 
-            from .take_alignment import take_lead_frames
+            from .take_alignment import take_offset_frames
             for other_inst, take_info in track.preferred_takes.items():
                 if other_inst.lower() == inst.label.lower():
                     continue
@@ -6284,7 +6290,7 @@ class LocalBackend(Backend):
                     effective_vol = take_info.volume * (self._takes_volume / 100.0)
                     engine.mixer.add_source(
                         f"take:{other_inst}", take_path, volume=effective_vol,
-                        trim_frames=take_lead_frames(take_info, config.sample_rate) + song_trim_start,
+                        trim_frames=take_offset_frames(take_info, song_trim_start, config.sample_rate),
                         trim_end_frames=song_trim_end,
                         compressor_settings=config.compressor_for_label(other_inst),
                     )
@@ -7132,6 +7138,10 @@ class LocalBackend(Backend):
             # (take_alignment.py, processing/splicer.py).
             **({"latency_frames": session.latency_frames, "latency_source": session.latency_source}
                if session.latency_frames is not None else {}),
+            "backing_trims": dict(session.backing_trims),
+            # Dropouts / badly late callbacks, on session.flac's timeline:
+            # a take with one in it is flagged (processing/splicer.py).
+            "glitches": [{"frame": f, "kind": k} for f, k in session.engine.session_glitches],
             # Where each sync click started, on session.flac's timeline
             # (audio/sync_click.py; phone_camera/sync.py matches them).
             "sync_clicks": {"version": SYNC_CLICK_VERSION, "frames": session.engine.sync_click_frames},

@@ -320,6 +320,12 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     # recorded, and lined up at playback instead (take_lead_frames).
     latency_frames = data.get("latency_frames")
     latency_frames = int(latency_frames) if isinstance(latency_frames, (int, float)) else None
+    # Where in its backing each song's takes begin (its start trim then),
+    # and the session's dropouts — see take_alignment.py / AudioEngine.
+    backing_trims = data.get("backing_trims") if isinstance(data.get("backing_trims"), dict) else None
+    glitch_frames = sorted(int(g["frame"]) for g in data.get("glitches") or []
+                           if isinstance(g, dict) and isinstance(g.get("frame"), (int, float)))
+    glitched_takes: list[str] = []
 
     session_flac = session_dir / "session.flac"
     session_video_raw = session_dir / "session_video_raw.mp4"
@@ -560,10 +566,19 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                     encode_mp3(lossless, completed_dir / audio_name)
                 finally:
                     lossless.unlink(missing_ok=True)
+                glitches = sum(1 for f in glitch_frames if take.start_frame <= f < take.end_frame)
+                if glitches:
+                    glitched_takes.append(f"'{track_name}' ({glitches})")
+                trim_then = backing_trims.get(track_name) if backing_trims is not None else None
                 source = {
                     "session": session_dir.name, "start_frame": start, "end_frame": end,
                     "sample_rate": sample_rate, **({"retuned": True} if retuned else {}),
                     **({"latency_frames": latency_frames} if latency_frames is not None else {}),
+                    **({"backing_trim_start_seconds": float(trim_then)}
+                       if isinstance(trim_then, (int, float)) else {}),
+                    # Audio dropouts while it was recorded: it may be out of
+                    # time from the first one on.
+                    **({"glitches": glitches} if glitches else {}),
                 }
 
                 take_info = TakeInfo(
@@ -657,4 +672,7 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
         summary += f"; {encodes} session video{'s' if encodes != 1 else ''} left for the vault to encode"
     if have_video and not session_video_ok:
         summary += "; session video mux failed, raw files kept"
+    if glitched_takes:
+        summary += (f". Audio dropped out during {', '.join(glitched_takes)} — "
+                    "the take may be out of time after that point; listen before keeping it")
     return summary + "."

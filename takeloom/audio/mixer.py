@@ -81,6 +81,10 @@ class Mixer:
         original = data
         if trim_frames > 0 and trim_frames < len(data):
             data = data[trim_frames:]
+        elif trim_frames < 0:
+            # Starts that much late (a take recorded against a more
+            # trimmed backing than it's played with now).
+            data = np.concatenate([np.zeros((-trim_frames, data.shape[1]), dtype=data.dtype), data])
         if trim_end_frames > 0 and trim_end_frames < len(data):
             data = data[:len(data) - trim_end_frames]
         self.sources.append(MixSource(name=name, data=data, volume=volume, original_data=original))

@@ -146,9 +146,9 @@
     var labels = song.takes.map(function (t) { return t.instrument; });
     var strips = song.takes.filter(function (t) { return t.available; }).map(function (t, i) {
       var key = labels.filter(function (l) { return l === t.instrument; }).length === 1 ? t.instrument : t.instrument + " #" + (i + 1);
-      // lead: seconds to skip at its start to line it up with the backing
-      // (0 for a take cut in line; see completed.py's _lead_seconds).
-      return {key: key, label: t.instrument, take: t, lead: t.lead_seconds || 0,
+      // offset: seconds to skip at its start to line it up with the backing,
+      // or (negative) to start it late — completed.py's _offset_seconds.
+      return {key: key, label: t.instrument, take: t, offset: t.offset_seconds || 0,
               url: media("completed_takes/" + t.filename)};
     });
     var skipped = song.takes.filter(function (t) { return !t.available; }).map(function (t) { return t.instrument + ": not in the vault"; });
@@ -177,7 +177,7 @@
       if (mixer.token !== token) return;
       strips.forEach(function (s) { if (s.error) skipped.push(s.label + ": " + s.error); });
       mixer.strips = strips.filter(function (s) { return s.buffer; });
-      mixer.full = Math.max.apply(null, [0].concat(mixer.strips.map(function (s) { return s.buffer.duration - (s.lead || 0); })));
+      mixer.full = Math.max.apply(null, [0].concat(mixer.strips.map(function (s) { return s.buffer.duration - (s.offset || 0); })));
       renderMixer();
       if (!mixer.strips.length) { status("None of this song's takes could be played" + (skipped.length ? ": " + skipped.join("; ") : ".")); return; }
       showBase();
@@ -213,8 +213,9 @@
       src.buffer = s.buffer; g.gain.value = gains[i];
       src.connect(g); g.connect(ctx.destination);
       s.node = g;
-      var lead = s.lead || 0;
-      if (at + lead < s.buffer.duration) src.start(when, at + lead, windowEnd() - at);
+      var from = at + (s.offset || 0), dur = windowEnd() - at;
+      if (from < 0) { dur += from; if (dur > 0) src.start(when - from, 0, dur); }
+      else if (from < s.buffer.duration) src.start(when, from, dur);
       return src;
     });
     mixer.offset = at; mixer.startedAt = when; mixer.playing = true;
@@ -298,8 +299,11 @@
         el("label", {}, [mute, document.createTextNode(" Mute")]),
         el("label", {}, [solo, document.createTextNode(" Solo")]),
         badge(s.label),
-        s.backing ? el("div", {"class": "muted small", text: "track"}) : takeChooser(s.label, s.take.alternates, s.take.filename)
-      ]));
+        s.backing ? el("div", {"class": "muted small", text: "track"}) : takeChooser(s.label, s.take.alternates, s.take.filename),
+        s.take && s.take.glitches ? el("div", {"class": "small", style: "color:#b00020",
+          title: "The audio dropped out while this take was recorded: it may be out of time after that point.",
+          text: "⚠ " + s.take.glitches + " dropout" + (s.take.glitches === 1 ? "" : "s")}) : null
+      ].filter(Boolean)));
     });
     // Labels with takes on file but none preferred: just the chooser, to pick one again.
     Object.keys(song.unpreferred || {}).forEach(function (label) {
