@@ -146,7 +146,10 @@
     var labels = song.takes.map(function (t) { return t.instrument; });
     var strips = song.takes.filter(function (t) { return t.available; }).map(function (t, i) {
       var key = labels.filter(function (l) { return l === t.instrument; }).length === 1 ? t.instrument : t.instrument + " #" + (i + 1);
-      return {key: key, label: t.instrument, take: t, url: media("completed_takes/" + t.filename)};
+      // lead: seconds to skip at its start to line it up with the backing
+      // (0 for a take cut in line; see completed.py's _lead_seconds).
+      return {key: key, label: t.instrument, take: t, lead: t.lead_seconds || 0,
+              url: media("completed_takes/" + t.filename)};
     });
     var skipped = song.takes.filter(function (t) { return !t.available; }).map(function (t) { return t.instrument + ": not in the vault"; });
     if (song.backing_track) strips.push({key: BACKING, label: BACKING, backing: true,
@@ -174,7 +177,7 @@
       if (mixer.token !== token) return;
       strips.forEach(function (s) { if (s.error) skipped.push(s.label + ": " + s.error); });
       mixer.strips = strips.filter(function (s) { return s.buffer; });
-      mixer.full = Math.max.apply(null, [0].concat(mixer.strips.map(function (s) { return s.buffer.duration; })));
+      mixer.full = Math.max.apply(null, [0].concat(mixer.strips.map(function (s) { return s.buffer.duration - (s.lead || 0); })));
       renderMixer();
       if (!mixer.strips.length) { status("None of this song's takes could be played" + (skipped.length ? ": " + skipped.join("; ") : ".")); return; }
       showBase();
@@ -210,7 +213,8 @@
       src.buffer = s.buffer; g.gain.value = gains[i];
       src.connect(g); g.connect(ctx.destination);
       s.node = g;
-      if (at < s.buffer.duration) src.start(when, at, windowEnd() - at);
+      var lead = s.lead || 0;
+      if (at + lead < s.buffer.duration) src.start(when, at + lead, windowEnd() - at);
       return src;
     });
     mixer.offset = at; mixer.startedAt = when; mixer.playing = true;

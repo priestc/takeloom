@@ -157,19 +157,10 @@ class LatencyFrame(ttk.Frame):
         )
         row += 1
 
-        ttk.Label(self, text="Audio device offset (ms)").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
-        self.audio_offset_var = tk.StringVar(value=str(self.config_obj.latency_compensation_ms))
-        ttk.Entry(self, textvariable=self.audio_offset_var, width=10).grid(row=row, column=1, sticky="w")
-        row += 1
         ttk.Label(
             self,
-            text=(
-                "This one won't change the test clip if you rerun it — it only affects overdub "
-                "monitoring during a real Record session, not this solo recording. To find the "
-                "right value, compare your hit against the click in this clip's audio: increase "
-                "if your hit sounds like it lands after the click; decrease toward 0 if it "
-                "already lines up."
-            ),
+            text=("Audio latency (takes lining up with the backing) isn't set here: it's measured "
+                  "automatically in the main window's Recording Devices → Latency."),
             wraplength=440, foreground="#666666", font=("TkDefaultFont", 9),
         ).grid(row=row, column=0, columnspan=2, sticky="w", padx=(0, 8), pady=(0, 8))
         row += 1
@@ -307,13 +298,11 @@ class LatencyFrame(ttk.Frame):
 
     def _on_save_offsets(self) -> None:
         try:
-            audio_ms = float(self.audio_offset_var.get())
             video_ms = float(self.video_offset_var.get())
         except ValueError:
             messagebox.showerror("Invalid offset", "Offsets must be numbers.")
             return
 
-        self.config_obj.latency_compensation_ms = audio_ms
         self.config_obj.video_latency_compensation_ms = video_ms
 
         backend = self.app_state.backend

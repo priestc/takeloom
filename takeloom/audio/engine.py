@@ -142,6 +142,9 @@ class AudioEngine:
         # see add_input_sink. A tuple, replaced wholesale (never mutated in
         # place), so the callback can iterate it without a lock.
         self._input_sinks: tuple = ()
+        # mark_playback_start's pending marker: an object whose `frame` the
+        # callback sets once the mixer really plays from 0.
+        self._pending_start: object | None = None
 
     @property
     def peak_level(self) -> float:
@@ -208,6 +211,32 @@ class AudioEngine:
         monitor fader (scarlett2_direct_monitor.py), this is plain software
         gain applied before the final clip, so it's free to go above unity."""
         self.instrument_volume = volume
+
+    def mark_playback_start(self, marker: object) -> None:
+        """Set `marker.frame` to the session-timeline frame (session.flac)
+        whose input block was captured in the same callback that played
+        the mixer's position 0 — call just before mixer.reset()/
+        set_playing(True). Exact, unlike reading session_frames from this
+        (non-audio) thread, which is off by up to a block depending on
+        where the callback happens to be. Measured round-trip latency
+        (audio/latency_measure.py) is relative to this same point, so a
+        take cut from here plus that latency lines up with the backing."""
+        self._pending_start = marker
+
+    @property
+    def reported_latency_frames(self) -> tuple[int, int]:
+        """(input, output) latency of the running stream as PortAudio
+        reports it, in frames — an estimate (it misses some converter and
+        driver delays); audio/latency_measure.py measures the real round
+        trip. (0, 0) when not running."""
+        stream = self._stream
+        if stream is None:
+            return (0, 0)
+        try:
+            lat_in, lat_out = stream.latency
+        except (TypeError, ValueError, AttributeError):
+            return (0, 0)
+        return (round(lat_in * self.sample_rate), round(lat_out * self.sample_rate))
 
     def start_session_recording(self, output_path: Path) -> None:
         """Start the continuous session-level recorder."""
@@ -336,6 +365,11 @@ class AudioEngine:
         # Playback output: mix backing track + input monitoring
         mix_position = self.mixer.position  # captured before read() advances it — see stream_mix below
         mix = self.mixer.read(frames)  # always stereo, shape (frames, 2)
+        pending = self._pending_start
+        if pending is not None and self.session_recorder is not None and self.mixer.position == frames:
+            # This read began at position 0 and played (see mark_playback_start).
+            self._pending_start = None
+            pending.frame = self._session_frames - frames
         self._backing_peak_level = float(np.max(np.abs(mix)))
 
         # The full production mix (backing/takes + instrument), shaped to

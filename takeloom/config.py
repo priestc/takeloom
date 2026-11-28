@@ -199,7 +199,7 @@ STREAMING_FIELDS = (
     "streaming_bitrate_kbps", "youtube_oauth_client_id", "youtube_oauth_client_secret", "youtube_oauth_refresh_token",
     "youtube_title_template", "youtube_description_template", "youtube_broadcast_visibility",
 )
-LATENCY_FIELDS = ("latency_compensation_ms", "video_latency_compensation_ms")
+LATENCY_FIELDS = ("video_latency_compensation_ms",)
 VIDEO_SETTINGS_FIELDS = (
     "known_cameras", "video_encoding", "camera_wifi_budget_mbps",
     "video_latency_compensation_ms", *STREAMING_FIELDS,
@@ -292,7 +292,11 @@ class StudioConfig:
     # each Instrument entry below instead.
     last_selected_project: str = ""  # prefilled on the Record tab at startup
     last_selected_instrument: str = ""
-    latency_compensation_ms: float = 0.0  # ms to trim from start of takes during playback
+    # The old hand-tuned round trip, no longer set anywhere: takes are lined
+    # up by each node's measured latency (take_alignment.py). Only a
+    # fallback for a setup that hasn't been measured yet (backend.py's
+    # _session_latency).
+    latency_compensation_ms: float = 0.0
     video_latency_compensation_ms: float = 0.0  # ms to shift video relative to audio when muxing recordings
     # Total Wi-Fi bandwidth the Takeloom Camera phones' live feeds share
     # (phone_camera/bandwidth.py). Their recordings don't count: they're

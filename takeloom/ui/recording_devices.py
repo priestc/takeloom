@@ -151,13 +151,9 @@ class RecordingDevicesFrame(ttk.Frame):
         ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
         row += 1
 
-        ttk.Label(self, text="Latency compensation (ms)").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
-        default_comp = self.config_obj.latency_compensation_ms
-        if default_comp == 0.0:
-            default_comp = round(self.config_obj.buffer_size / self.config_obj.sample_rate * 1000, 1)
-        self.latency_var = tk.StringVar(value=str(default_comp))
-        ttk.Entry(self, textvariable=self.latency_var, width=10).grid(row=row, column=1, sticky="w")
+        ttk.Separator(self, orient="horizontal").grid(row=row, column=0, columnspan=2, sticky="ew", pady=10)
         row += 1
+        row = self._build_latency_section(row)
 
         ttk.Separator(self, orient="horizontal").grid(row=row, column=0, columnspan=2, sticky="ew", pady=10)
         row += 1
@@ -245,6 +241,103 @@ class RecordingDevicesFrame(ttk.Frame):
         self._build()
         self.status_var.set(f"Devices reloaded ({len(self.devices)} found).")
 
+    # --- latency (take_alignment.py, audio/latency_measure.py) ---
+
+    def _build_latency_section(self, row: int) -> int:
+        ttk.Label(self, text="Latency", font=("TkDefaultFont", 11, "bold")).grid(
+            row=row, column=0, columnspan=2, sticky="w"
+        )
+        row += 1
+        ttk.Label(
+            self,
+            text=("Every take is lined up with the backing by this machine's measured round trip, so "
+                  "measure each input once per audio setup (it's kept per device, sample rate and "
+                  "buffer — Save first if you changed those). Best: a cable from an output of the "
+                  "interface into the input, with Direct Monitor off. Or the input's mic right by "
+                  "the speakers, turned up. About 5 seconds of chirps."),
+            wraplength=520, foreground="#666666", font=("TkDefaultFont", 9),
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        row += 1
+        self._latency_box = ttk.Frame(self)
+        self._latency_box.grid(row=row, column=0, columnspan=2, sticky="ew")
+        row += 1
+        self.latency_status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.latency_status_var, wraplength=520).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+        row += 1
+        self._latency_buttons: list[ttk.Button] = []
+        self._refresh_latency()
+        return row
+
+    def _refresh_latency(self) -> None:
+        backend = self.app_state.backend
+
+        def worker() -> None:
+            try:
+                rows, error = backend.latency_status(), None
+            except (BackendError, OSError) as e:
+                rows, error = [], str(e)
+            self.after(0, lambda: self._show_latency(rows, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_latency(self, rows: list[dict], error: str | None) -> None:
+        if not self.winfo_exists() or not self._latency_box.winfo_exists():
+            return
+        for child in self._latency_box.winfo_children():
+            child.destroy()
+        self._latency_buttons = []
+        if error:
+            ttk.Label(self._latency_box, text=error, foreground="#b00020").grid(row=0, column=0, sticky="w")
+            return
+        if not rows:
+            ttk.Label(self._latency_box, text="No inputs yet — add them in Studio Setup.").grid(
+                row=0, column=0, sticky="w")
+            return
+        for i, r in enumerate(rows):
+            m = r["measured"]
+            if m:
+                text = (f"{m['round_trip_ms']:.2f} ms  (measured {m.get('measured_at', '')}; "
+                        f"the driver reports {m.get('reported_ms', 0):.1f} ms)")
+                color = "#2a7d2a"
+            else:
+                text = "Not measured for this setup — takes use a fallback guess."
+                color = "#b00020"
+            ttk.Label(self._latency_box, text=f"{r['label']}  ({r['device']} input {r['channel']})").grid(
+                row=i, column=0, sticky="w", padx=(0, 8), pady=2)
+            ttk.Label(self._latency_box, text=text, foreground=color).grid(row=i, column=1, sticky="w", padx=(0, 8))
+            button = ttk.Button(self._latency_box, text="Measure",
+                                command=lambda label=r["label"]: self._on_measure_latency(label))
+            button.grid(row=i, column=2, sticky="e")
+            self._latency_buttons.append(button)
+
+    def _on_measure_latency(self, label: str) -> None:
+        backend = self.app_state.backend
+        for b in self._latency_buttons:
+            b.state(["disabled"])
+        self.latency_status_var.set(f"Measuring through {label}… (chirps playing)")
+
+        def worker() -> None:
+            try:
+                entry, error = backend.measure_latency(label), None
+            except BackendError as e:
+                entry, error = None, str(e)
+            self.after(0, lambda: self._on_latency_measured(label, entry, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_latency_measured(self, label: str, entry: dict | None, error: str | None) -> None:
+        if not self.winfo_exists():
+            return
+        if error:
+            self.latency_status_var.set(f"{label}: {error}")
+        else:
+            self.latency_status_var.set(
+                f"{label}: {entry['round_trip_ms']:.2f} ms round trip (consistent to {entry['spread_ms']:.2f} ms "
+                f"across {entry['heard']} chirps). Takes recorded through it are lined up by this from now on.")
+        self._refresh_latency()
+
     def _apply_form_to_config(self) -> None:
         """Copy current (possibly unsaved) form values back into config_obj,
         so a device reload or tab switch doesn't discard in-progress edits."""
@@ -263,10 +356,6 @@ class RecordingDevicesFrame(ttk.Frame):
             pass
         self.config_obj.speaker_split = bool(self.speaker_split_var.get())
         self.config_obj.sync_clicks = bool(self.sync_clicks_var.get())
-        try:
-            self.config_obj.latency_compensation_ms = float(self.latency_var.get())
-        except ValueError:
-            pass
 
         streamdeck_display = self.streamdeck_var.get()
         streamdeck_id, streamdeck_label = next(
@@ -281,11 +370,10 @@ class RecordingDevicesFrame(ttk.Frame):
             int(self.sample_rate_var.get())
             int(self.buffer_size_var.get())
             int(self.output_channels_var.get())
-            float(self.latency_var.get())
         except (ValueError, tk.TclError):
             messagebox.showerror(
                 "Invalid configuration",
-                "Sample rate, buffer size, output channels, and latency must be numbers.",
+                "Sample rate, buffer size, and output channels must be numbers.",
             )
             return
 

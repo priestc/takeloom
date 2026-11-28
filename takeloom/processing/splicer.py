@@ -314,6 +314,12 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     musician = data.get("musician", "")
     sample_rate = data.get("sample_rate") or 48000
     mix_start_frame = data.get("mix_start_frame", 0)
+    # The round trip this node measured for the session's setup (see
+    # take_alignment.py): each take is cut that much later, so it starts in
+    # line with the backing. A log from before that has none: cut as
+    # recorded, and lined up at playback instead (take_lead_frames).
+    latency_frames = data.get("latency_frames")
+    latency_frames = int(latency_frames) if isinstance(latency_frames, (int, float)) else None
 
     session_flac = session_dir / "session.flac"
     session_video_raw = session_dir / "session_video_raw.mp4"
@@ -427,8 +433,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
         with sf.SoundFile(str(session_flac)) as src:
             total = len(src)
             for take in completed:
-                start = max(0, take.start_frame)
-                end = min(take.end_frame, total)
+                shift = latency_frames or 0
+                start = max(0, take.start_frame + shift)
+                end = min(take.end_frame + shift, total)
                 if end <= start:
                     continue
                 if not (0 <= take.track_index < len(project.setlist.tracks)):
@@ -556,6 +563,7 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                 source = {
                     "session": session_dir.name, "start_frame": start, "end_frame": end,
                     "sample_rate": sample_rate, **({"retuned": True} if retuned else {}),
+                    **({"latency_frames": latency_frames} if latency_frames is not None else {}),
                 }
 
                 take_info = TakeInfo(

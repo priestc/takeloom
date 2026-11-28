@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .store import Vault, _atomic_write
+from .store import SESSION_LOG, Vault, _atomic_write
 
 EDITS_FILE = "setlist_edits.json"
 WORKING_TITLES_FILE = "working_titles.json"
@@ -49,6 +49,11 @@ _INSPIRATION_STEM_RE = re.compile(r"^inspiration_(\d+)$")
 _UPLOAD_PREFIX_RE = re.compile(r"^([0-9a-f]{8})_")
 SAMPLE_RATE = 48000
 MAX_GAIN = 2.0
+# takeloom/take_alignment.py (keep in step): a take cut already in line with
+# its backing (its session log has "latency_frames") plays from its start;
+# one from before that is lined up by skipping this much — every one was
+# recorded on the Mac Mini, whose hand-tuned latency this was.
+LEGACY_TAKE_LATENCY_MS = 60.7
 
 
 class EditError(ValueError):
@@ -153,6 +158,48 @@ class Library:
         self._lock = threading.Lock()  # setlist_edits.json, mixes, the backing cache
         self._exports: dict[str, dict] = {}  # song -> {"state", "error"?, "notes"?, "url"?}
         self._export_lock = threading.Lock()
+        # session name -> (session_log.json mtime, its takes cut in line)
+        self._aligned_cache: dict[str, tuple[float, frozenset]] = {}
+        self._aligned_lock = threading.Lock()
+
+    # --- lining takes up with the backing (takeloom/take_alignment.py) ---
+
+    def _aligned_takes(self) -> set[str]:
+        """Every take cut already in line with its backing: those of a
+        session whose log has "latency_frames". Each log is read again
+        only once it changes."""
+        with self._aligned_lock:
+            fresh: dict[str, tuple[float, frozenset]] = {}
+            for name in self.vault.session_names():
+                path = self.vault.session_dir(name) / SESSION_LOG
+                try:
+                    mtime = path.stat().st_mtime
+                except OSError:
+                    continue
+                cached = self._aligned_cache.get(name)
+                if cached is None or cached[0] != mtime:
+                    files: set[str] = set()
+                    try:
+                        data = json.loads(path.read_text())
+                    except (OSError, ValueError):
+                        data = None
+                    if isinstance(data, dict) and data.get("latency_frames") is not None:
+                        for takes in (data.get("takes") or {}).values():
+                            for t in takes if isinstance(takes, list) else []:
+                                if isinstance(t, dict) and t.get("filename"):
+                                    files.add(t["filename"])
+                    cached = (mtime, frozenset(files))
+                fresh[name] = cached
+            self._aligned_cache = fresh
+            return set().union(*(files for _, files in fresh.values()))
+
+    @staticmethod
+    def _lead_seconds(filename: str, aligned: set[str], take: dict | None = None) -> float:
+        """Seconds to skip at the start of take `filename` to line it up."""
+        source = (take or {}).get("source")
+        if filename in aligned or (isinstance(source, dict) and "latency_frames" in source):
+            return 0.0
+        return LEGACY_TAKE_LATENCY_MS / 1000.0
 
     # --- records: every setlist entry and inspiration-index entry ---
 
@@ -269,6 +316,7 @@ class Library:
         and each project's song names (for filtering by project)."""
         records = self._records()
         files = self._take_files()
+        aligned = self._aligned_takes()
         names = list(files)
         songs: dict[str, dict] = {}
         scans: dict[tuple, dict] = {}
@@ -298,6 +346,7 @@ class Library:
                     "instrument": label, "filename": take["filename"], "take_number": take.get("take_number", 0),
                     "has_video": bool(take.get("has_video")), "recorded_at": files.get(take["filename"]),
                     "available": take["filename"] in files,
+                    "lead_seconds": self._lead_seconds(take["filename"], aligned, take),
                     "alternates": sorted(alternates.values(), key=lambda t: t["take_number"]),
                 }
             for label, takes in scans[key].items():
@@ -520,6 +569,7 @@ class Library:
     def _export(self, track_name: str, tracks: list[dict], trim_start: float, trim_end: float) -> dict:
         notes = []
         mixed = []
+        aligned = self._aligned_takes()
         for track in tracks:
             gain = min(MAX_GAIN, max(0.0, float(track.get("gain", 1.0))))
             if gain <= 0:
@@ -537,6 +587,9 @@ class Library:
                     path = self.vault.root / "completed_takes" / filename
                     if not path.is_file():
                         raise EditError(f"completed_takes/{filename} isn't in the vault.") from None
+                lead = int(round(self._lead_seconds(filename, aligned) * SAMPLE_RATE))
+                mixed.append((_decode(path)[lead:], gain))
+                continue
             mixed.append((_decode(path), gain))
         if not mixed:
             raise EditError(f"Nothing to export for {track_name!r}: every track is muted.")

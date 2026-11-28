@@ -1653,6 +1653,12 @@ class _ActiveSession:
     # started — the offset splicing needs to map take frames onto the
     # session video's timeline.
     mix_start_frame: int = 0
+    # This node's round-trip latency for the session's audio setup, which
+    # processing/splicer.py cuts every take that much later by (see
+    # take_alignment.py), and where it came from ("measured", or PortAudio's
+    # estimate when this setup was never measured). None: not known.
+    latency_frames: int | None = None
+    latency_source: str = ""
     # The track currently loaded in the mixer (None between "no more
     # tracks" and session end) and whether its backing is playing — the
     # session's phase is "recording" while playing, else "waiting".
@@ -1753,6 +1759,13 @@ class _ActiveLatencyTest:
     mix_flac: Path
     final_video: Path
     camera_paired_with_preview: bool  # True if this test's camera is the one open_camera_preview streams
+
+
+class _ActiveLatencyMeasure:
+    """Holds the _active_latency_test slot while measure_latency runs, so
+    nothing else opens the interface meanwhile. Its engine is
+    latency_measure.py's own."""
+    engine = None
 
 
 @dataclass
@@ -4838,7 +4851,7 @@ class LocalBackend(Backend):
                 for inst_name, take_info in shared.preferred_takes.items():
                     other_takes.setdefault(inst_name, take_info)
 
-        trim = int(config.latency_compensation_ms / 1000.0 * config.sample_rate)
+        from .take_alignment import take_lead_frames
         from .audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
         # A MIDI take is filed under its synth voice ("piano"/"organ"),
         # not the instrument's "midi-keyboard" label — see
@@ -4868,7 +4881,8 @@ class LocalBackend(Backend):
                 effective_vol = take_info.volume * (track.takes_volume / 100.0)
                 engine.mixer.add_source(
                     f"take:{other_inst}", take_path, volume=effective_vol,
-                    trim_frames=trim + song_trim_start, trim_end_frames=song_trim_end,
+                    trim_frames=take_lead_frames(take_info, config.sample_rate) + song_trim_start,
+                    trim_end_frames=song_trim_end,
                     compressor_settings=config.compressor_for_label(other_inst),
                 )
 
@@ -5108,10 +5122,13 @@ class LocalBackend(Backend):
         engine = session.engine
         if not session.video_start_track_name:
             session.video_start_track_name = track.name
-        self._log_session_event(
+        event = self._log_session_event(
             "record_start", frame=engine.session_frames,
             track_index=session.current_track_index, track_name=track.name,
         )
+        # The frame above is only approximate (read off the audio thread);
+        # the engine corrects it to the block the backing really starts in.
+        engine.mark_playback_start(event)
         engine.mixer.reset()
         engine.mixer.set_playing(True)
         session.playing = True
@@ -5236,10 +5253,11 @@ class LocalBackend(Backend):
             if session is None or not session.playing or session.current_track is None:
                 raise BackendError("Not currently recording.")
             track = session.current_track
-            self._log_session_event(
+            event = self._log_session_event(
                 "back_to_start", frame=session.engine.session_frames,
                 track_index=session.current_track_index, track_name=track.name,
             )
+            session.engine.mark_playback_start(event)  # see _start_playback_locked
             session.engine.mixer.reset()
             self._emit("recording_status", {
                 "phase": "recording",
@@ -5496,7 +5514,7 @@ class LocalBackend(Backend):
     def stop_latency_test(self) -> None:
         with self._record_lock:
             active = self._active_latency_test
-            if active is None:
+            if active is None or isinstance(active, _ActiveLatencyMeasure):
                 raise BackendError("No latency test in progress.")
             self._active_latency_test = None
 
@@ -6257,7 +6275,7 @@ class LocalBackend(Backend):
                     pitch_cents=load_backing_tuning(Path(config.session_vault_path), track.backing_track),
                 )
 
-            trim = int(config.latency_compensation_ms / 1000.0 * config.sample_rate)
+            from .take_alignment import take_lead_frames
             for other_inst, take_info in track.preferred_takes.items():
                 if other_inst.lower() == inst.label.lower():
                     continue
@@ -6266,7 +6284,8 @@ class LocalBackend(Backend):
                     effective_vol = take_info.volume * (self._takes_volume / 100.0)
                     engine.mixer.add_source(
                         f"take:{other_inst}", take_path, volume=effective_vol,
-                        trim_frames=trim + song_trim_start, trim_end_frames=song_trim_end,
+                        trim_frames=take_lead_frames(take_info, config.sample_rate) + song_trim_start,
+                        trim_end_frames=song_trim_end,
                         compressor_settings=config.compressor_for_label(other_inst),
                     )
 
@@ -6362,21 +6381,134 @@ class LocalBackend(Backend):
                 "has_video": False,
             })
 
+    # --- round-trip latency (take_alignment.py, audio/latency_measure.py) ---
+
+    def _session_latency(self, config: StudioConfig, inst, input_info, engine) -> tuple[int, str]:
+        """(frames, source) every take of a session on `engine` is cut later
+        by. An analog input: this setup's measurement, else PortAudio's
+        estimate of the round trip (said so on screen: measure it). A MIDI
+        instrument: the output latency alone — its audio is made inside the
+        engine the moment a note arrives, so only the way out is late."""
+        reported_in, reported_out = engine.reported_latency_frames
+        if inst.is_midi:
+            return reported_out, "reported output (MIDI)"
+        from .take_alignment import measurement_for
+        m = measurement_for(self._config_path, input_info.device, config.output_device,
+                            config.sample_rate, config.buffer_size)
+        if m is not None:
+            return int(m["round_trip_frames"]), "measured"
+        # Not measured: this machine's old hand-tuned value if it has one
+        # (what its takes were lined up by before), else the driver's
+        # estimate, which usually leaves some of the delay out.
+        if config.latency_compensation_ms > 0:
+            frames = int(round(config.latency_compensation_ms / 1000.0 * config.sample_rate))
+            source, what = "hand-set (not measured)", "this machine's hand-set latency"
+        else:
+            frames = reported_in + reported_out
+            source, what = "reported (not measured)", "the driver's estimate"
+        self._emit("recording_status", {
+            "status": f"Latency isn't measured for {input_info.device} at {config.sample_rate} Hz / "
+                      f"{config.buffer_size} buffer — lining takes up with {what} "
+                      f"({frames / config.sample_rate * 1000:.1f} ms). "
+                      "Measure it: Recording Devices → Latency, or 'takeloom measure-latency'.",
+        })
+        return frames, source
+
+    def latency_status(self) -> list[dict]:
+        """For each input label (analog), its device's latency for the
+        current sample rate/buffer: {"label", "device", "measured": entry or
+        None}. What the Recording Devices page shows."""
+        from .take_alignment import measurement_for
+        config = self.get_config()
+        out = []
+        for il in config.input_labels:
+            out.append({
+                "label": il.label, "device": il.device, "channel": il.channel,
+                "measured": measurement_for(self._config_path, il.device, config.output_device,
+                                            config.sample_rate, config.buffer_size),
+            })
+        return out
+
+    def measure_latency(self, input_label: str) -> dict:
+        """Measure this node's round-trip latency through `input_label`'s
+        input (best with a cable from an output into it) and save it for
+        the current audio setup. Blocks for about five seconds — call it
+        off the UI thread. Raises BackendError saying what went wrong."""
+        import sounddevice as sd
+
+        from .audio.devices import resolve_device
+        from .audio.latency_measure import LatencyMeasureError, measure_round_trip
+        from .take_alignment import save_measurement
+        config = self.get_config()
+        il = config.resolve_input(input_label)
+        if il is None:
+            raise BackendError(f"Input label '{input_label}' not found.")
+        with self._record_lock:
+            if any(a is not None for a in (
+                self._active_session, self._active_video_check, self._active_latency_test,
+                self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
+            )):
+                raise BackendError("Something else is using the audio interface — finish it first.")
+            out_dev = resolve_device(sd, config.output_device, "output")
+            if config.output_device and out_dev is None:
+                raise BackendError(f"Output device '{config.output_device}' not found.")
+            in_dev = resolve_device(sd, il.device, "input")
+            if in_dev is None:
+                raise BackendError(f"Input device '{il.device}' not found — is it plugged in and on?")
+            in_info = sd.query_devices(in_dev, "input")
+            if il.channel > in_info["max_input_channels"]:
+                raise BackendError(f"{il.device} has no input channel {il.channel}.")
+            out_info = sd.query_devices(out_dev, "output")
+            self._close_active_monitor()
+            self._active_latency_test = _ActiveLatencyMeasure()
+        kwargs = {
+            "sample_rate": config.sample_rate, "buffer_size": config.buffer_size,
+            "input_device": in_dev, "output_device": out_dev,
+            "input_channels": max(il.channel, 1), "monitor_channel": il.channel - 1,
+            # Every output plays the test signal (no speaker/headphone
+            # split): whichever the cable or mic is on hears it.
+            "output_channels": _output_layout(config, out_info)["output_channels"],
+        }
+        try:
+            # The 4i4's direct monitor off, so a cable loop can't feed back.
+            self._apply_hardware_direct_monitor(None, False, 0)
+            result = measure_round_trip(kwargs, f"{il.label} ({il.device} input {il.channel})")
+        except LatencyMeasureError as e:
+            raise BackendError(str(e)) from e
+        except Exception as e:  # noqa: BLE001 — the device refusing to open, mostly
+            raise BackendError(f"Couldn't measure latency on {il.device}: {type(e).__name__}: {e}") from e
+        finally:
+            with self._record_lock:
+                self._active_latency_test = None
+                self._start_monitoring_locked()
+        entry = save_measurement(self._config_path, il.device, config.output_device, config.sample_rate,
+                                 config.buffer_size, {
+                                     "round_trip_frames": result.round_trip_frames,
+                                     "round_trip_ms": result.round_trip_ms,
+                                     "spread_ms": result.spread_ms, "heard": result.heard,
+                                     "correlation": result.correlation,
+                                     "reported_ms": round(sum(result.reported_frames) / config.sample_rate * 1000, 2),
+                                     "input_label": il.label,
+                                 })
+        self._emit("vault_status", {"status": f"Measured round-trip latency on {il.device}: "
+                                              f"{result.round_trip_ms:.2f} ms (spread {result.spread_ms:.2f} ms)."})
+        return entry
+
     # --- continuous multi-track session recording (this machine's hardware) ---
 
     def _log_session_event(
         self, event_type: str, details: str = "",
         frame: int | None = None, track_index: int | None = None, track_name: str = "",
         camera: str = "",
-    ) -> None:
+    ) -> "_SessionEvent | None":
         session = self._active_session
         if session is None:
-            return
+            return None
         synth_voice = ""
         if session.inst.is_midi:
             from .audio.synth import DEFAULT_SYNTH_VOICE
             synth_voice = session.inst.synth_voice or DEFAULT_SYNTH_VOICE
-        session.events.append(_SessionEvent(
+        event = _SessionEvent(
             timestamp=timestamp_now() - session.session_start,
             wall_time=wall_timestamp(),
             event_type=event_type,
@@ -6389,7 +6521,8 @@ class LocalBackend(Backend):
             input_label=session.inst.input_label,
             synth_voice=synth_voice,
             camera=camera,
-        ))
+        )
+        session.events.append(event)
         if session.stream_switcher is not None:
             # The live stream's footer follows the song (live_footer.py).
             from .video.live_footer import footer_parts
@@ -6406,6 +6539,7 @@ class LocalBackend(Backend):
         # and _save_session_log already builds its dict fresh from
         # `session` every time, so it's already safe to call mid-session.
         self._save_session_log(session)
+        return event
 
     def begin_session(self, project_name: str, instrument_name: str) -> None:
         with self._record_lock:
@@ -6545,6 +6679,7 @@ class LocalBackend(Backend):
             if midi_input is not None:
                 midi_input.close()
             raise
+        latency_frames, latency_source = self._session_latency(config, inst, input_info, engine)
 
         # Best-effort, testing-stage feature: continuously guesses which
         # configured instrument is actually playing from the live input's
@@ -6716,6 +6851,7 @@ class LocalBackend(Backend):
             resolved_filter_picks=prefetched_picks,
             queued_filter_picks=queued_picks,
             midi_log=midi_log,
+            latency_frames=latency_frames, latency_source=latency_source,
         )
         self._log_session_event("session_start", f"instrument={inst.full_name}")
         if cameras:
@@ -6992,6 +7128,10 @@ class LocalBackend(Backend):
             "studio_location": session.studio_location,
             "sample_rate": session.engine.sample_rate,
             "mix_start_frame": session.mix_start_frame,
+            # How much later than its start/end events each take is cut
+            # (take_alignment.py, processing/splicer.py).
+            **({"latency_frames": session.latency_frames, "latency_source": session.latency_source}
+               if session.latency_frames is not None else {}),
             # Where each sync click started, on session.flac's timeline
             # (audio/sync_click.py; phone_camera/sync.py matches them).
             "sync_clicks": {"version": SYNC_CLICK_VERSION, "frames": session.engine.sync_click_frames},
