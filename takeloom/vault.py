@@ -551,11 +551,7 @@ def sync_vault_files(config: StudioConfig, log: LogFn | None = None, prune: bool
     for name in _ROOT_FILES:
         if (root / name).is_file():
             upload_if_changed(root / name, name)
-    projects = Path(config.projects_dir)
-    if projects.is_dir():
-        for path in sorted(projects.glob("*.json")):
-            if not path.name.startswith("."):
-                upload_if_changed(path, f"projects/{path.name}")
+    _sync_setlists(config, client, log, counts, upload, pull=prune)
 
     prune = prune and config.session_vault_mode == "remote"
     for folder in _SYNCED_DIRS:
@@ -595,11 +591,106 @@ def sync_vault_files(config: StudioConfig, log: LogFn | None = None, prune: bool
             if have and prune and _prunable(folder, path):
                 path.unlink(missing_ok=True)
                 counts["pruned"] += 1
-    if counts["uploaded"] or counts["pruned"] or counts["failed"] or counts["conflicts"]:
+    if counts["uploaded"] or counts["pruned"] or counts["failed"] or counts["conflicts"] or counts.get("pulled"):
         log(f"Vault sync with {client.url}: {counts['uploaded']} uploaded, {counts['pruned']} removed locally"
+            + (f", {counts['pulled']} setlist(s) pulled" if counts.get("pulled") else "")
             + (f", {counts['failed']} failed" if counts["failed"] else "")
             + (f", {counts['conflicts']} conflicting" if counts["conflicts"] else "") + ".")
     return counts
+
+
+def _sync_setlists(
+    config: StudioConfig, client: "VaultClient", log: LogFn, counts: dict,
+    upload: Callable[[Path, str], bool], pull: bool,
+) -> None:
+    """Two-way: every node keeps its own copy of every setlist, and the
+    vault's projects/ is where they meet. Whichever copy changed last wins
+    — a setlist made or edited on one node comes down to the others, and
+    a node never sends a stale copy up over a newer one. The vault's mtime
+    is when the file was last uploaded; a pulled copy gets that mtime here,
+    so it then reads as unchanged both ways. Pulling only with `pull` (no
+    session open: its setlist must not change under it)."""
+    import os
+    import tempfile
+    projects = Path(config.projects_dir)
+    listing = client.list_files("projects")
+    if listing is None:
+        counts["failed"] += 1
+        log(f"Vault sync: couldn't list projects/ on {client.url}; skipped the setlists.")
+        return
+    remote = {f["name"]: f for f in listing
+              if f["name"].endswith(".json") and not f["name"].startswith(".")}
+
+    def mtime_of(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    if pull and remote:
+        ensure_dir(projects)
+        for name, there in sorted(remote.items()):
+            there_mtime = float(there.get("mtime") or 0)
+            path = projects / name
+            if path.exists() and there_mtime <= mtime_of(path) + 0.001:
+                continue  # this copy is as new or newer: it goes up below
+            fd, tmp = tempfile.mkstemp(prefix=".pull-", suffix=".part", dir=projects)
+            os.close(fd)
+            tmp_path = Path(tmp)
+            try:
+                if not client.download_file(f"projects/{name}", tmp_path):
+                    counts["failed"] += 1
+                    log(f"Vault sync: couldn't download projects/{name}.")
+                    continue
+                existed = path.exists()
+                if not existed or tmp_path.read_bytes() != path.read_bytes():
+                    os.replace(tmp_path, path)
+                    counts["pulled"] = counts.get("pulled", 0) + 1
+                    log(f"Vault sync: setlist '{path.stem}' {'updated' if existed else 'added'} "
+                        f"from the vault.")
+                if there_mtime:
+                    os.utime(path, (there_mtime, there_mtime))
+            except OSError as e:
+                counts["failed"] += 1
+                log(f"Vault sync: couldn't save the setlist {name} from the vault: {e}")
+            finally:
+                tmp_path.unlink(missing_ok=True)
+
+    if not projects.is_dir():
+        return
+    for path in sorted(projects.glob("*.json")):
+        if path.name.startswith("."):
+            continue
+        there = remote.get(path.name)
+        if there is not None and mtime_of(path) <= float(there.get("mtime") or 0) + 0.001:
+            continue  # the vault's copy is as new (or newer, while a session is open)
+        if upload(path, f"projects/{path.name}"):
+            # Its vault mtime is now the upload time: match it here, so the
+            # next sync doesn't pull this same copy straight back.
+            listing = client.list_files("projects") or []
+            now_there = next((f for f in listing if f["name"] == path.name), None)
+            if now_there and now_there.get("mtime"):
+                try:
+                    os.utime(path, (float(now_there["mtime"]),) * 2)
+                except OSError:
+                    pass
+
+
+def pull_setlists(config: StudioConfig, log: LogFn | None = None) -> int:
+    """Bring down every setlist on the vault that's newer than (or missing
+    from) this machine's copy — what a node does on launch, so setlists
+    made elsewhere show up. Sends nothing up. Returns how many changed;
+    0 with no remote vault. Never raises."""
+    log = log or (lambda msg: None)
+    client = remote_vault(config)
+    if client is None:
+        return 0
+    counts = {"uploaded": 0, "pruned": 0, "failed": 0, "conflicts": 0, "pulled": 0}
+    try:
+        _sync_setlists(config, client, log, counts, upload=lambda path, rel: False, pull=True)
+    except Exception as e:  # noqa: BLE001 — best-effort
+        log(f"Couldn't pull setlists from the vault: {type(e).__name__}: {e}")
+    return counts["pulled"]
 
 
 def _files_used_by_track(project: Project, track: TrackEntry, config: StudioConfig) -> set[tuple[Path, str]]:

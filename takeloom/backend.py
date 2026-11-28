@@ -226,6 +226,11 @@ class Backend(ABC):
     @abstractmethod
     def list_projects(self) -> list[str]: ...
 
+    def pull_setlists(self) -> int:
+        """Bring down setlists made or changed on other nodes (via the
+        vault). Returns how many changed here."""
+        return 0
+
     @abstractmethod
     def get_setlist(self, project_name: str) -> dict: ...
 
@@ -2529,6 +2534,15 @@ class LocalBackend(Backend):
     def list_projects(self) -> list[str]:
         config = self.get_config()
         return [p.stem for p in Project.list_projects(Path(config.projects_dir))]
+
+    def pull_setlists(self) -> int:
+        """vault.pull_setlists — never while a session is open (its
+        setlist mustn't change under it, and no network work mid-session)."""
+        if self._busy_with_a_session():
+            return 0
+        from .vault import pull_setlists
+        with _vault_sync_lock:
+            return pull_setlists(self.get_config(), log=lambda msg: self._emit("vault_status", {"status": msg}))
 
     def _open_project(self, project_name: str) -> Project:
         config = self.get_config()

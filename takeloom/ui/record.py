@@ -52,6 +52,7 @@ class RecordFrame(ttk.Frame):
         self.app_state = app_state
         self.config_obj: StudioConfig | None = None
         self._project_names: list[str] = []
+        self._pulled_setlists = False
         self._project_name: str | None = None
         self._setlist: Setlist | None = None
         # One SetlistRow widget per current track, rebuilt from scratch by
@@ -252,9 +253,15 @@ class RecordFrame(ttk.Frame):
             config, projects, monitoring_mode = result if result is not None else (None, [], "production")
             self._on_loaded(config, projects, monitoring_mode, error)
 
-        self._run_backend(
-            lambda: (backend.get_config(), backend.list_projects(), backend.get_monitoring_mode()), on_done
-        )
+        def load() -> tuple:
+            if not self._pulled_setlists:
+                # Setlists made or changed on another node come down from
+                # the vault once, on launch.
+                self._pulled_setlists = True
+                backend.pull_setlists()
+            return backend.get_config(), backend.list_projects(), backend.get_monitoring_mode()
+
+        self._run_backend(load, on_done)
 
     def _on_loaded(
         self, config: StudioConfig | None, projects: list[str], monitoring_mode: str, error: str | None,
