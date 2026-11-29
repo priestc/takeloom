@@ -5290,8 +5290,20 @@ class LocalBackend(Backend):
                 session.engine.mixer.set_playing(False)
                 session.playing = False
                 prefix = f"Skipped '{session.current_track.name}'. "
-            if self._advance_locked(session, status_prefix=prefix) is not None:
+            loaded = self._advance_locked(session, announce_done=False)
+            if loaded is not None:
                 self._start_playback_locked(session)
+                return
+            # Nothing left: end the session, same as a song playing to its
+            # end does (_on_song_naturally_ended). Left open, it would sit in
+            # "waiting" with no track, where the session key reads "Start
+            # Recording" and nothing in the UI can stop it.
+            self._emit("recording_status", {
+                "phase": "waiting",
+                "status": prefix + "That was the last song; ending the session.",
+                "track_name": None,
+            })
+        self._end_session(missing_ok=True)
 
     def redraw_current_track(self) -> None:
         with self._record_lock:
