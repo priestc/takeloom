@@ -196,7 +196,9 @@
     var song = songNamed(name);
     stop();
     if (!song) { mixer = null; renderMixer(); return; }
-    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    // "playback": big output buffers. Nothing here needs low latency, and
+    // the default (interactive) ones crackle when the machine is busy.
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)({latencyHint: "playback"});
     var mix = song.mix || {volumes: {}, muted: []};
     var labels = song.takes.map(function (t) { return t.instrument; });
     var strips = song.takes.filter(function (t) { return t.available; }).map(function (t, i) {
