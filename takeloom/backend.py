@@ -3628,6 +3628,36 @@ class LocalBackend(Backend):
         atomic_write_text(path, json.dumps(sorted(applied & queued), indent=2))
         return sorted(applied & queued)
 
+    def _pull_vault_compressor_settings(self, config: StudioConfig, client, log) -> None:
+        """Each instrument label's compressor settings from the vault (set on
+        its Completed Takes page — takeloom has no controls for them any
+        more) into this machine's config, and `config`, for what's played
+        live and back here. The first time, when the vault has none yet,
+        this machine's own go up to it instead. Applied at once to the
+        ambient monitor's engine; a session's engine reads them as it opens.
+        Best-effort: unchanged if the vault can't be reached."""
+        from dataclasses import asdict
+        result = client.compressor_settings()
+        if result is None:
+            return
+        if not result.get("configured") and config.compressor_settings:
+            result = client.compressor_settings(
+                seed={label: asdict(cs) for label, cs in config.compressor_settings.items()}) or result
+        fields = CompressorSettings.__dataclass_fields__
+        pulled = {str(label): CompressorSettings(**{k: v for k, v in cs.items() if k in fields})
+                  for label, cs in result["settings"].items() if isinstance(cs, dict)}
+        current = self.get_config()
+        if pulled == current.compressor_settings:
+            config.compressor_settings = pulled
+            return
+        current.compressor_settings = pulled
+        current.save(self._config_path)
+        config.compressor_settings = pulled
+        log("Compressor settings updated from the vault's web UI.")
+        engine, inst = self._get_active_engine_and_inst()
+        if engine is not None and inst is not None:
+            engine.set_compressor_settings(current.compressor_for_label(inst.label))
+
     def _sync_vault(self, config: StudioConfig, log=None, prune: bool = True) -> dict | None:
         """vault.sync_vault_files, catching up first (when no session is
         open — `prune`) on what was changed on the vault's web UI, and then
@@ -3641,6 +3671,10 @@ class LocalBackend(Backend):
                 done = self._apply_vault_setlist_edits(config, client, log)
             except Exception as e:  # noqa: BLE001 — best-effort, like the sync itself
                 log(f"Couldn't catch up on changes made on the vault's web UI: {type(e).__name__}: {e}")
+            try:
+                self._pull_vault_compressor_settings(config, client, log)
+            except Exception as e:  # noqa: BLE001
+                log(f"Couldn't get the compressor settings from the vault: {type(e).__name__}: {e}")
         counts = sync_vault_files(config, log=log, prune=prune)
         if client is not None and done and counts is not None and not counts["failed"]:
             client.ack_setlist_edits(done)
@@ -6644,7 +6678,7 @@ class LocalBackend(Backend):
 
         config = self.get_config()
         # Changes made on the vault's web UI (a song's preferred take, its
-        # trim) into the setlists before this session reads them — part of
+        # trim; the compressor settings) into the setlists/config before this session reads them — part of
         # the session-open prefetch, never mid-session. Best-effort.
         from .vault import remote_vault
         client = remote_vault(config)
@@ -6654,6 +6688,11 @@ class LocalBackend(Backend):
                     config, client, lambda msg: self._emit("recording_status", {"status": msg}))
             except Exception as e:  # noqa: BLE001
                 print(f"takeloom: couldn't catch up on the vault's web UI changes: {type(e).__name__}: {e}")
+            try:
+                self._pull_vault_compressor_settings(
+                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
+            except Exception as e:  # noqa: BLE001
+                print(f"takeloom: couldn't get the compressor settings from the vault: {type(e).__name__}: {e}")
         project = self._open_project(project_name)
         # Best-effort: pulls back anything "remote" vault mode pruned
         # locally after an earlier session — see vault.py. A no-op in

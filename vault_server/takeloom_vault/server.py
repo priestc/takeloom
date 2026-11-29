@@ -14,6 +14,9 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/setlist-edits           -> {"edits": [...]}: changes queued from the Completed Takes
                                            page for takeloom to make to its setlists (completed.py)
     POST   /api/setlist-edits/ack       {"ids": [...]} -> {"removed"}: made, and uploaded
+    GET    /api/compressor-settings     -> {"settings": {label: {...}}, "configured"}: each instrument
+                                           label's compressor, set on the Completed Takes page (compressor.py)
+    PUT    /api/compressor-settings     {"settings"} -> the same: a node's own, kept only if none set yet
     GET    /api/deleted-sessions        -> {"deleted": [{"session", "takes", "deleted_at"}]}: sessions
                                            deleted from the web UI, for takeloom to drop too
     GET    /api/sessions/<name>/log     -> session_log.json
@@ -58,7 +61,7 @@ Browser UI:
     GET  /completed              every completed take, by song, with a mixer (completed.py; its
                                  data from GET /completed/data)
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
-    POST /completed/mix|preferred-take|trim|export|working-title,  GET /completed/backing/<file>, /completed/export-status
+    POST /completed/mix|preferred-take|trim|export|working-title|compressor,  GET /completed/backing/<file>, /completed/export-status
     GET  /clients                paired devices
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
                                  camera_hub.py's node_rpc); POST /nodes/<id>/upload?name= a file for one
@@ -93,7 +96,9 @@ from .camera_uploads import CameraUploads, UploadConflict
 from .edit import EditRenderer
 from .render import Renderer
 from .youtube import Publisher
+from . import compressor
 from .completed import EditError, Library
+from .compressor import CompressorError
 from .store import Vault, VaultPathError
 from .takes import TakeVideoCache, TakeVideoError
 
@@ -408,7 +413,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"songs": self.server.library.titled_songs()})
         if path == "/completed/data":
             songs, projects = self.server.library.songs()
-            return self._json({"songs": songs, "projects": projects, "pending": len(self.server.library.edits())})
+            return self._json({"songs": songs, "projects": projects, "pending": len(self.server.library.edits()),
+                               "compressor": {"settings": self.server.library.compressors.all(),
+                                              "presets": compressor.PRESETS, "limits": compressor.LIMITS}})
         if m := re.fullmatch(r"/completed/backing/([^/]+)", path):
             try:
                 return self._send_file(self.server.library.backing_playback(m.group(1)))
@@ -482,6 +489,19 @@ class _Handler(BaseHTTPRequestHandler):
             if removed:
                 log(f"{label} ({self.ip}) applied {removed} queued setlist edit(s)")
             return self._json({"removed": removed})
+        if path == "/compressor-settings" and method == "GET":
+            store = self.server.library.compressors
+            return self._json({"settings": store.all(), "configured": store.configured()})
+        if path == "/compressor-settings" and method == "PUT":
+            # A node's own settings from before the vault had them: kept only
+            # if nothing's been set here yet. Returns what's in force.
+            store = self.server.library.compressors
+            try:
+                if store.seed(self._read_json().get("settings") or {}):
+                    log(f"{label} ({self.ip}) seeded the compressor settings with its own")
+            except CompressorError as e:
+                raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+            return self._json({"settings": store.all(), "configured": store.configured()})
         if path == "/deleted-sessions" and method == "GET":
             return self._json({"deleted": vault.deleted_sessions()})
         if m := re.fullmatch(r"/sessions/([^/]+)/log", path):
@@ -590,6 +610,13 @@ class _Handler(BaseHTTPRequestHandler):
                                         float(body.get("trim_start_seconds") or 0), float(body.get("trim_end_seconds") or 0))
                 log(f"Queued from {self.ip}: {edit['song']!r} trim {edit['trim_start_seconds']}s/{edit['trim_end_seconds']}s")
                 return self._json(edit)
+            if what == "compressor":
+                label = str(body.get("label") or "")
+                settings = self.server.library.compressors.set(label, body.get("settings"))
+                log(f"From {self.ip}: {label} compressor -> " + (
+                    "on, {threshold_db:g} dB, {ratio:g}:1, {attack_ms:g}/{release_ms:g} ms, +{makeup_gain_db:g} dB"
+                    .format(**settings) if settings["enabled"] else "off"))
+                return self._json({"label": label, "settings": settings})
             if what == "export":
                 tracks = body.get("tracks") or []
                 if not isinstance(tracks, list) or not all(isinstance(t, dict) for t in tracks):
@@ -597,7 +624,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(library.export(
                     str(body.get("track_name") or ""), tracks,
                     float(body.get("trim_start_seconds") or 0), float(body.get("trim_end_seconds") or 0)))
-        except (EditError, TypeError, ValueError) as e:
+        except (EditError, CompressorError, TypeError, ValueError) as e:
             return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
         raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
 

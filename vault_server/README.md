@@ -65,7 +65,9 @@ revokes one itself once its device is no longer authorized there.
 - `/completed`: every completed take, grouped by song, with a mixer that plays a song's takes
   and backing track together in the browser: a fader, Mute and Solo per instrument, **Save
   mix** (`mixes/`), **Export mix…** (an MP3 in `final_mixes/`, from the takes' lossless
-  originals), each instrument's preferred take, and the backing-track trim. Setlists are
+  originals), each instrument's preferred take, the backing-track trim, and each instrument's
+  compressor (`compressor_settings.json`: heard in the mixer and exported mixes, and pulled by
+  takeloom when a session opens or it syncs — takeloom has no compressor controls of its own). Setlists are
   takeloom's, so those last two are queued (`setlist_edits.json`) and shown straight away;
   takeloom makes them on its next sync and acknowledges them. Per-instrument compressor
   settings (takeloom's Studio Setup) aren't applied here. Each song also has a **Working

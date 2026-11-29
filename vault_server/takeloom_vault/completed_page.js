@@ -12,7 +12,7 @@
   var BACKING = "backing track", MAX_GAIN = 2.0;
   var SOURCES = {inspiration: "Inspiration", youtube: "YouTube", upload: "Direct upload"};
   var $ = function (id) { return document.getElementById(id); };
-  var data = {songs: [], projects: {}, pending: 0};
+  var data = {songs: [], projects: {}, pending: 0, compressor: {settings: {}, presets: {}, limits: {}}};
   var expanded = {};
   var ctx = null;
   var mixer = null; // {song, strips: [{key, label, filename|backing, buffer, gain, muted, solo, node}], ...}
@@ -69,6 +69,7 @@
       sel.appendChild(el("option", {value: "", text: "All setlists"}));
       Object.keys(j.projects).sort().forEach(function (p) { sel.appendChild(el("option", {value: p, text: p})); });
       sel.value = keep in j.projects ? keep : "";
+      renderCompressor();
       renderList();
       if (then) then();
     }).catch(function (e) { $("ct-loaded").textContent = "Couldn't load: " + e.message; });
@@ -131,6 +132,60 @@
       });
     });
     return input;
+  }
+
+  // --- the compressor, per instrument label (compressor.py) ---
+
+  var COMP_FIELDS = [["threshold_db", "Threshold (dB)", 1], ["ratio", "Ratio", 0.5], ["attack_ms", "Attack (ms)", 1],
+                     ["release_ms", "Release (ms)", 5], ["makeup_gain_db", "Makeup (dB)", 0.5]];
+  function renderCompressor() {
+    var box = $("ct-comp-table"), comp = data.compressor;
+    box.innerHTML = "";
+    var head = el("tr", {}, ["Instrument", "On", "Preset"].concat(COMP_FIELDS.map(function (f) { return f[1]; }), [""])
+      .map(function (t) { return el("th", {text: t}); }));
+    var body = el("tbody");
+    Object.keys(comp.settings).forEach(function (label) {
+      var s = comp.settings[label], note = el("span", {"class": "small"});
+      var row = el("tr", {"class": s.enabled ? "" : "off"});
+      var on = el("input", {type: "checkbox"}); on.checked = s.enabled;
+      var preset = el("select");
+      preset.appendChild(el("option", {value: "", text: "—"}));
+      Object.keys(comp.presets).forEach(function (p) { preset.appendChild(el("option", {value: p, text: p})); });
+      var inputs = {};
+      COMP_FIELDS.forEach(function (f) {
+        var lim = comp.limits[f[0]] || [0, 1000];
+        inputs[f[0]] = el("input", {type: "number", min: String(lim[0]), max: String(lim[1]), step: String(f[2]), value: String(s[f[0]])});
+      });
+      function save(settings) {
+        note.className = "small muted"; note.textContent = "Saving…";
+        post("/completed/compressor", {label: label, settings: settings}).then(function (j) {
+          comp.settings[label] = j.settings;
+          on.checked = j.settings.enabled; row.className = j.settings.enabled ? "" : "off";
+          COMP_FIELDS.forEach(function (f) { inputs[f[0]].value = String(j.settings[f[0]]); });
+          note.className = "small saved"; note.textContent = "Saved";
+          if (mixer && mixer.playing && mixer.strips.some(function (st) { return st.label === label; })) play(position());
+        }, function (e) { note.className = "small failed"; note.textContent = "Couldn't save: " + e.message; });
+      }
+      function current() {
+        var out = {enabled: on.checked};
+        COMP_FIELDS.forEach(function (f) { out[f[0]] = parseFloat(inputs[f[0]].value); });
+        return out;
+      }
+      on.addEventListener("change", function () { save(current()); });
+      COMP_FIELDS.forEach(function (f) { inputs[f[0]].addEventListener("change", function () { preset.value = ""; save(current()); }); });
+      // Picking a preset fills the values in and turns it on.
+      preset.addEventListener("change", function () {
+        var p = comp.presets[preset.value];
+        if (p) save(Object.assign({}, p, {enabled: true}));
+      });
+      row.appendChild(el("td", {}, [badge(label)]));
+      row.appendChild(el("td", {}, [on]));
+      row.appendChild(el("td", {}, [preset]));
+      COMP_FIELDS.forEach(function (f) { row.appendChild(el("td", {}, [inputs[f[0]]])); });
+      row.appendChild(el("td", {}, [note]));
+      body.appendChild(row);
+    });
+    box.appendChild(el("table", {}, [el("thead", {}, [head]), body]));
   }
 
   // --- the mixer ---
@@ -211,7 +266,7 @@
     mixer.sources = mixer.strips.map(function (s, i) {
       var src = ctx.createBufferSource(), g = ctx.createGain();
       src.buffer = s.buffer; g.gain.value = gains[i];
-      src.connect(g); g.connect(ctx.destination);
+      compressorChain(src, s.backing ? null : s.label).connect(g); g.connect(ctx.destination);
       s.node = g;
       var from = at + (s.offset || 0), dur = windowEnd() - at;
       if (from < 0) { dur += from; if (dur > 0) src.start(when - from, 0, dur); }
@@ -221,6 +276,19 @@
     mixer.offset = at; mixer.startedAt = when; mixer.playing = true;
     tick();
   }
+  // A take through its instrument's compressor (compressor.py), as Web
+  // Audio's: hard knee, and makeup gain after it. Returns the chain's end.
+  function compressorChain(src, label) {
+    var c = label && data.compressor.settings[label];
+    if (!c || !c.enabled) return src;
+    var comp = ctx.createDynamicsCompressor(), makeup = ctx.createGain();
+    comp.threshold.value = c.threshold_db; comp.knee.value = 0; comp.ratio.value = Math.min(20, c.ratio);
+    comp.attack.value = Math.min(1, c.attack_ms / 1000); comp.release.value = Math.min(1, c.release_ms / 1000);
+    makeup.gain.value = Math.pow(10, c.makeup_gain_db / 20);
+    src.connect(comp); comp.connect(makeup);
+    return makeup;
+  }
+
   function stopSources() {
     if (mixer && mixer.sources) mixer.sources.forEach(function (s) { try { s.stop(); } catch (e) { /* never started */ } });
     if (mixer) mixer.sources = null;

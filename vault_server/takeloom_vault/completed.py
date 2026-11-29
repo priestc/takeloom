@@ -35,6 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import compressor
 from .store import SESSION_LOG, Vault, _atomic_write
 
 EDITS_FILE = "setlist_edits.json"
@@ -156,6 +157,7 @@ class Library:
         self.take_videos = take_videos  # for each take's lossless original (takes.py's original_for)
         self._log = log
         self._lock = threading.Lock()  # setlist_edits.json, mixes, the backing cache
+        self.compressors = compressor.CompressorStore(vault.root)  # each label's (compressor.py)
         self._exports: dict[str, dict] = {}  # song -> {"state", "error"?, "notes"?, "url"?}
         self._export_lock = threading.Lock()
         # session name -> (session_log.json mtime, {take filename: its source}
@@ -560,7 +562,8 @@ class Library:
         """Render what the mixer's playing — `tracks` [{"filename", "label",
         "gain"} | {"backing": true, "backing_track", "gain"}] and the trim —
         to final_mixes/<song>.mp3, from each take's lossless original (as
-        takeloom's Backend.export_song_mix did), in the background."""
+        takeloom's Backend.export_song_mix did), each through its label's
+        compressor (compressor.py) as the mixer plays it, in the background."""
         if not track_name:
             raise EditError("Can't export a mix without a song name.")
         with self._export_lock:
@@ -608,6 +611,7 @@ class Library:
                     data = data[offset:]
                 else:
                     data = np.concatenate([np.zeros((-offset, data.shape[1]), dtype=data.dtype), data])
+                data = compressor.apply(data, SAMPLE_RATE, self.compressors.for_label(label))
                 mixed.append((data, gain))
                 continue
             mixed.append((_decode(path), gain))

@@ -63,6 +63,11 @@ h1 button { font-size: .55em; vertical-align: middle; }
 .trim summary { cursor: pointer; font-weight: 600; }
 .trimrow { display: flex; gap: .6em; align-items: center; flex-wrap: wrap; }
 .trimrow input { width: 5.5em; }
+.comp { margin: 0 0 1em; border: 1px solid var(--line); border-radius: 8px; padding: .5em 1em; }
+.comp summary { cursor: pointer; font-weight: 600; }
+.comp table input[type=number] { width: 5em; }
+.comp tr.off input[type=number], .comp tr.off select { opacity: .45; }
+.comp .saved { color: #2e9d57; } .comp .failed { color: #d33; }
 .filters { display: flex; gap: 1em; align-items: center; flex-wrap: wrap; margin-bottom: .6em; }
 tr.song { cursor: pointer; } tr.song:hover { background: #8881; } tr.song.on b { color: var(--accent); }
 tr.take td { border-bottom: none; padding: .15em .6em .15em 2.2em; font-size: .85em; }
@@ -943,6 +948,11 @@ def completed_page(pending: list[PairingRequest]) -> str:
           "<button id='ct-reload'>⟳ Reload</button> <span id='ct-loaded' class='muted small'></span></h1>"
         "<p class='muted small'>Every completed take across the whole vault, grouped by song. "
         "Click a song to load its takes into the mixer. <span id='ct-pending'></span></p>"
+        "<details class='comp' id='ct-comp'><summary>Compressor, per instrument</summary>"
+        "<p class='muted small'>What a take sounds like through each instrument's compressor: in this mixer, "
+        "an exported mix, and takeloom's own monitoring and playback (it picks a change up when a session opens, "
+        "or on its next sync). Takes are always kept raw; this only shapes what's heard. Saved as it's changed.</p>"
+        "<div id='ct-comp-table'></div></details>"
         "<div class='ct'><div id='mixer'></div><div>"
         "<div class='filters'><label>Filter by title <input id='ct-title' type='search'></label>"
         "<label>Setlist <select id='ct-project'><option value=''>All setlists</option></select></label></div>"
