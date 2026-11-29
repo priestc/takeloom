@@ -61,7 +61,10 @@ Browser UI:
     GET  /completed              every completed take, by song, with a mixer (completed.py; its
                                  data from GET /completed/data)
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
-    POST /completed/mix|preferred-take|trim|export|working-title|compressor,  GET /completed/backing/<file>, /completed/export-status
+    POST /completed/mix|preferred-take|trim|working-title|compressor,  GET /completed/backing/<file>
+    GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
+                                 GET /song/prepare-status|edit-status|edit-fill|publish-status?song=,
+                                 POST /song/prepare|download|publish, /song/edit?song=
     GET  /clients                paired devices
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
                                  camera_hub.py's node_rpc); POST /nodes/<id>/upload?name= a file for one
@@ -174,6 +177,8 @@ class VaultHTTPServer(ThreadingHTTPServer):
         self.session_cameras = CameraUploads(vault, in_session=True)
         self.aligner = Aligner(vault, log)
         self.library = Library(vault, take_videos.dir.parent / "backing-playback", take_videos, log)
+        from .song_video import Songs
+        self.songs = Songs(vault, self.library, log, editor)
         from .camera_hub import CameraHub
         self.camera_hub = CameraHub(vault, auth, self.session_cameras, self.aligner, socket.gethostname, log)
         super().__init__(address, _Handler)
@@ -375,6 +380,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._redirect("/sessions")
             if path.startswith("/completed/"):
                 return self._completed_post(path[len("/completed/"):])
+            if path.startswith("/song/"):
+                return self._song_post(path[len("/song/"):])
             if m := re.fullmatch(r"/nodes/(\w+)/rpc", path):
                 return self._node_rpc(m.group(1))
             if m := re.fullmatch(r"/nodes/(\w+)/upload", path):
@@ -421,9 +428,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send_file(self.server.library.backing_playback(m.group(1)))
             except EditError as e:
                 raise _HTTPError(HTTPStatus.NOT_FOUND, str(e)) from e
-        if path == "/completed/export-status":
-            song = (parse_qs(urlsplit(self.path).query).get("song") or [""])[0]
-            return self._json(self.server.library.export_status(song))
+        if path.startswith("/song/"):
+            return self._song_get(path[len("/song/"):])
         if m := re.fullmatch(r"/sessions/([^/]+)/edit-status", path):
             return self._json(self.server.editor.status(m.group(1)))
         if m := re.fullmatch(r"/sessions/([^/]+)/publish-status", path):
@@ -617,15 +623,63 @@ class _Handler(BaseHTTPRequestHandler):
                     "on, {threshold_db:g} dB, {ratio:g}:1, {attack_ms:g}/{release_ms:g} ms, +{makeup_gain_db:g} dB"
                     .format(**settings) if settings["enabled"] else "off"))
                 return self._json({"label": label, "settings": settings})
-            if what == "export":
+        except (EditError, CompressorError, TypeError, ValueError) as e:
+            return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
+
+    # --- a song's video and export (song_video.py) ---
+
+    def _song_query(self) -> str:
+        song = (parse_qs(urlsplit(self.path).query).get("song") or [""])[0]
+        if not song:
+            raise _HTTPError(HTTPStatus.BAD_REQUEST, "?song=<name> required")
+        return song
+
+    def _song_get(self, what: str) -> None:
+        songs, song = self.server.songs, self._song_query()
+        if what == "video":
+            return self._html(web.song_video_page(songs, song))
+        if what == "export":
+            return self._html(web.song_export_page(songs, song))
+        if what == "prepare-status":
+            return self._json(songs.prepare_status(song))
+        if what == "edit-status":
+            return self._json(songs.render_status(song))
+        if what == "publish-status":
+            return self._json(songs.publish_status(song))
+        if what == "edit-fill":
+            query = parse_qs(urlsplit(self.path).query)
+            try:
+                shares = [float(x) for x in (query.get("shares") or [""])[0].split(",") if x]
+                every = min(max(float((query.get("every") or ["30"])[0]), 2.0), 3600.0)
+                return self._json(songs.fill(song, shares, every))
+            except ValueError as e:
+                raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+        raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
+
+    def _song_post(self, what: str) -> None:
+        songs, body = self.server.songs, self._read_json()
+        try:
+            if what == "prepare":
                 tracks = body.get("tracks") or []
                 if not isinstance(tracks, list) or not all(isinstance(t, dict) for t in tracks):
                     raise EditError("'tracks' must be a list of objects")
-                return self._json(library.export(
-                    str(body.get("track_name") or ""), tracks,
-                    float(body.get("trim_start_seconds") or 0), float(body.get("trim_end_seconds") or 0)))
-        except (EditError, CompressorError, TypeError, ValueError) as e:
-            return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                song = str(body.get("song") or "")
+                log(f"From {self.ip}: mixing {song!r}'s audio for its video")
+                return self._json(songs.prepare(song, tracks, float(body.get("trim_start_seconds") or 0),
+                                                float(body.get("trim_end_seconds") or 0)))
+            if what == "edit":
+                song = self._song_query()
+                status = songs.save_and_render(song, body)
+                log(f"Video of {song!r} saved from {self.ip}; rendering")
+                return self._json(status)
+            if what == "download":
+                return self._json(songs.download(str(body.get("song") or ""), str(body.get("kind") or "")))
+            if what == "publish":
+                return self._json(songs.publish(str(body.get("song") or ""), str(body.get("description") or ""),
+                                                str(body.get("privacy") or "")))
+        except (EditError, TypeError, ValueError) as e:
+            return self._json({"state": "failed", "error": str(e)}, HTTPStatus.BAD_REQUEST)
         raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
 
     # --- a phone's recording, uploaded here directly ---

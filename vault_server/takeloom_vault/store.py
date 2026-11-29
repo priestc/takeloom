@@ -9,6 +9,7 @@ takeloom/vault.py describes it:
     ├── deleted_sessions.json                      sessions deleted from the web UI (delete_session)
     ├── mixes/<song>.json                          the Completed Takes mixer's saved mixes
     ├── final_mixes/<song>.mp3                     exported song mixes
+    ├── songs/<song>/                              a song's audio, video plan and video (song_video.py)
     ├── projects/<project>.json                    setlist backups
     └── camera_uploads/<session_name>/<file>       phone recordings uploaded here directly,
                                                    until their session's videos are made
@@ -34,6 +35,7 @@ from typing import BinaryIO
 # (.DS_Store, ...) is out of the API's reach entirely.
 TOP_LEVEL_DIRS = (
     "sessions", "backing_tracks", "completed_takes", "projects", "mixes", "final_mixes", "camera_uploads",
+    "songs",
 )
 ROOT_FILES = ("inspiration_takes.json", "backing_tuning.json")
 

@@ -34,6 +34,9 @@ th { font-weight: 600; font-size: .85em; color: var(--muted); }
 .code { font: 600 1.3em ui-monospace, monospace; letter-spacing: .12em; }
 button { font: inherit; padding: .25em .9em; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
 button.ok { background: #2e9d4f; color: #fff; border-color: #2e9d4f; }
+a.button { display: inline-block; padding: .3em .9em; border: 1px solid var(--line); border-radius: 6px; text-decoration: none; }
+a.button.ok { background: #2e9d4f; color: #fff; border-color: #2e9d4f; }
+.steps { font-size: .95em; }
 button.danger { color: #c44f6d; border-color: #c44f6d; background: none; }
 button.danger:hover { background: #c44f6d; color: #fff; }
 button.cam.on { background: #2a6db0; color: #fff; border-color: #2a6db0; }
@@ -544,7 +547,7 @@ def _stage_player(rel: str, videos: list[tuple[str, str, str]], shifts: list[flo
     )
 
 
-def _sources_player(rel: str, cameras, mix_url: str) -> str:
+def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None) -> str:
     """The player for a session whose cameras are sources (cameras.py): the
     session's own sound (its mix reference) is the clock, and every
     camera's own file follows it, placed by its alignment — file time
@@ -555,14 +558,16 @@ def _sources_player(rel: str, cameras, mix_url: str) -> str:
     within about a frame. Shows one camera at a time: the one the
     editor's timeline says (Preview edit), or the one picked with its
     button. Atmospheric plays the phones' own recordings (their own mics)
-    instead of the mix. Same STAGE interface as _stage_player, for the editor."""
+    instead of the mix. Same STAGE interface as _stage_player, for the editor.
+    `urls`: each camera's video, if they're not all in `rel` (a song's
+    cameras come from several sessions: song_video.py)."""
     import json as _json
     buttons = "".join(
         f"<button class='cam{' on' if i == 0 else ''}' onclick='STAGE.manual({i})'>{escape(cam.title)}</button>"
         for i, cam in enumerate(cameras)
     )
     angles = "".join(
-        f"<video src='{_media_url(rel + '/' + cam.path.name)}' preload='auto' playsinline muted "
+        f"<video src='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' preload='auto' playsinline muted "
         f"style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:{1 if i == 0 else 0}'></video>"
         for i, cam in enumerate(cameras)
     )
@@ -660,21 +665,14 @@ def _sources_statuses(directory: Path, data: dict) -> list[dict]:
 
 def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor, publisher=None,
                  data: dict | None = None) -> str:
-    """The timeline editor (edit.py renders its plan): each camera's share
-    of the time on screen (none is special), automatic cuts from those
-    (edit.auto_cuts, on the server), a clickable strip to change any
-    stretch, and Render."""
+    """The session's timeline editor (edit.py renders its plan), with
+    publishing to YouTube (youtube.py)."""
     import json as _json
     plan = None
     try:
         plan = _json.loads((Path(editor.vault.session_dir(name)) / "edit.json").read_text())
     except (OSError, ValueError):
         pass
-    status = editor.status(name)
-    titles = [title for title, _file, _label in videos]
-    urls = [_media_url(f"{rel}/{file}") for _title, file, _label in videos]
-    final = (f"<p id='ed-final'>Final video: <a href='{_media_url(rel + '/edit.mp4')}'>edit.mp4</a></p>"
-             if status.get("state") == "done" else "<p id='ed-final'></p>")
     # Publishing the edit to YouTube (youtube.py): its title what it was
     # last published as, or its songs' working titles, or from takeloom's
     # title template.
@@ -691,14 +689,37 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
         "privacy": published.get("asked_privacy") or (creds or {}).get("visibility") or "unlisted",
         "status": published,
     }
+    base = "/sessions/" + quote(name, safe="")
+    return timeline_editor(
+        [title for title, _file, _label in videos], plan, editor.status(name), editor.available,
+        _media_url(rel + "/edit.mp4"),
+        {"fill": base + "/edit-fill?", "status": base + "/edit-status", "render": base + "/edit",
+         "publish": base + "/publish", "publish_status": base + "/publish-status"},
+        pub,
+        intro="One final video from all the cameras, cut automatically, with the session's own sound unbroken "
+              "underneath.")
+
+
+def timeline_editor(titles: list[str], plan: dict | None, status: dict, available: bool, final_url: str,
+                    api: dict, pub: dict | None = None, intro: str = "", next_html: str = "") -> str:
+    """The timeline editor (edit.py's plan): each camera's share of the time
+    on screen (none is special), automatic cuts from those (edit.auto_cuts,
+    on the server), a clickable strip to change any stretch, and Render;
+    with publishing to YouTube if `pub`. Drives the STAGE player on the
+    page. `api`: where it fetches ("fill" ends in ? or &, for its query),
+    for a session (above) or a song (song_video.py). `next_html` is shown
+    once there's a rendered video."""
+    import json as _json
+    done = status.get("state") == "done"
+    final = (f"<p id='ed-final'>Final video: <a href='{final_url}'>{escape(final_url.rsplit('/', 1)[-1])}</a></p>"
+             if done else "<p id='ed-final'></p>")
     config = _json.dumps({
-        "session": name, "titles": titles, "urls": urls, "colors": _EDIT_COLORS, "plan": plan,
-        "status": status, "available": editor.available, "final": _media_url(rel + "/edit.mp4"), "pub": pub,
+        "titles": titles, "colors": _EDIT_COLORS, "plan": plan, "api": api, "next": next_html,
+        "status": status, "available": available, "final": final_url, "pub": pub,
     }).replace("</", "<\\/")
     return (
         "<h2>Edit</h2>"
-        "<p class='muted small'>One final video from all the cameras, cut automatically, with the session's "
-        "own sound unbroken underneath. Give each camera a share of the time on screen (equal to start with; "
+        f"<p class='muted small'>{escape(intro)} Give each camera a share of the time on screen (equal to start with; "
         "0 leaves it out). Click a stretch of the timeline to switch it to the next camera (the player shows "
         "it), then Render.</p>"
         "<table id='ed-shares' class='songs'></table>"
@@ -708,13 +729,13 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
         "border:1px solid var(--line);cursor:pointer'></div>"
         "<p><button class='ok' id='ed-render' onclick='edRender()'>Render final video</button> "
         "<span id='ed-status' class='muted'></span></p>"
-        + final +
-        "<p>YouTube title <input id='yt-title' style='width:28em' maxlength='100'> "
+        + final + "<p id='ed-next'></p>" +
+        ("<p>YouTube title <input id='yt-title' style='width:28em' maxlength='100'> "
         "<select id='yt-privacy'><option value='public'>Public</option><option value='unlisted'>Unlisted</option>"
         "<option value='private'>Private</option></select> "
         "<button id='yt-publish' onclick='ytPublish()'>Publish to YouTube</button> "
-        "<span id='yt-status' class='muted'></span></p>"
-        f"<script>var ED={config};</script>"
+        "<span id='yt-status' class='muted'></span></p>" if pub else "")
+        + f"<script>var ED={config};</script>"
         "<script>"
         "var edCuts=[],edShares=[];"
         "function edDur(){return STAGE.duration();}"
@@ -729,7 +750,7 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
         "x.onchange=function(){edShares[c]=Math.max(0,+x.value||0);edFill();};r.insertCell().appendChild(x);});}"
         "function edFill(){var q='shares='+edShares.join(',')+'&every='+document.getElementById('ed-every').value;"
         "document.getElementById('ed-fill').textContent='…';"
-        "fetch('/sessions/'+encodeURIComponent(ED.session)+'/edit-fill?'+q).then(function(r){return r.json();})"
+        "fetch(ED.api.fill+q).then(function(r){return r.json();})"
         ".then(function(j){document.getElementById('ed-fill').textContent=j.error||'';if(j.cuts){edCuts=j.cuts;edDraw();}});}"
         "function edDraw(){var b=document.getElementById('ed-bar'),d=edDur();b.innerHTML='';if(!d)return;"
         "edCuts.forEach(function(c,i){var e=i+1<edCuts.length?edCuts[i+1][0]:d,s=document.createElement('div');"
@@ -743,10 +764,11 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
         "el.textContent=!ED.available?'This vault can\\'t render (it needs ffmpeg with libx264).':"
         "s.state=='queued'?'Waiting to render…':s.state=='rendering'?'Rendering… '+Math.round(100*(s.progress||0))+'%':"
         "s.state=='failed'?'Render failed: '+(s.error||''):s.state=='done'?'Rendered.':'';"
-        "if(s.state=='done'){document.getElementById('ed-final').innerHTML='Final video: <a href=\"'+ED.final+'?'+Date.now()+'\">edit.mp4</a>';ytState({state:'none'});}"
+        "if(s.state=='done'){document.getElementById('ed-final').innerHTML='Final video: <a href=\"'+ED.final+'?'+Date.now()+'\">'+ED.final.split('/').pop()+'</a>';"
+        "document.getElementById('ed-next').innerHTML=ED.next;if(ED.pub)ytState({state:'none'});}"
         "if(s.state=='queued'||s.state=='rendering')setTimeout(edPoll,2000);}"
-        "function edPoll(){fetch('/sessions/'+encodeURIComponent(ED.session)+'/edit-status').then(function(r){return r.json();}).then(edState);}"
-        "function edRender(){fetch('/sessions/'+encodeURIComponent(ED.session)+'/edit',{method:'POST',"
+        "function edPoll(){fetch(ED.api.status).then(function(r){return r.json();}).then(edState);}"
+        "function edRender(){fetch(ED.api.render,{method:'POST',"
         "headers:{'Content-Type':'application/json'},body:JSON.stringify({shares:edShares,cuts:edCuts,audio:STAGE.audio()})})"
         ".then(function(r){return r.json();}).then(edState);}"
         "function ytState(s){var el=document.getElementById('yt-status'),b=document.getElementById('yt-publish'),P=ED.pub;"
@@ -761,14 +783,14 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
         "(s.asked_privacy&&s.asked_privacy!=s.privacy?'; YouTube made it '+s.privacy+', not '+s.asked_privacy+"
         "': unverified API projects can only upload private videos':'')+')';b.textContent='Publish again';}"
         "else el.textContent='';}"
-        "function ytPoll(){fetch('/sessions/'+encodeURIComponent(ED.session)+'/publish-status').then(function(r){return r.json();}).then(ytState);}"
+        "function ytPoll(){fetch(ED.api.publish_status).then(function(r){return r.json();}).then(ytState);}"
         "function ytPublish(){var t=document.getElementById('yt-title').value;"
-        "fetch('/sessions/'+encodeURIComponent(ED.session)+'/publish',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "fetch(ED.api.publish,{method:'POST',headers:{'Content-Type':'application/json'},"
         "body:JSON.stringify({title:t,description:ED.pub.description,privacy:document.getElementById('yt-privacy').value})})"
         ".then(function(r){return r.json();}).then(ytState);}"
         "(function(){STAGE.setCamAt(edCamAt);if(ED.plan&&ED.plan.audio)STAGE.setAudio(ED.plan.audio);"
-        "document.getElementById('yt-title').value=ED.pub.title;document.getElementById('yt-privacy').value=ED.pub.privacy;"
-        "ytState(ED.pub.status);"
+        "if(ED.pub){document.getElementById('yt-title').value=ED.pub.title;document.getElementById('yt-privacy').value=ED.pub.privacy;"
+        "ytState(ED.pub.status);}"
         "edShares=(ED.plan&&ED.plan.shares&&ED.plan.shares.length==ED.titles.length)?ED.plan.shares.slice():"
         "ED.titles.map(function(){return 1;});"
         "edList();function init(){if(ED.plan&&ED.plan.cuts){edCuts=ED.plan.cuts;edDraw();}else edFill();}"
@@ -1074,3 +1096,125 @@ def clients_page(clients: list[PairedClient], pending: list[PairingRequest]) -> 
 
 def message_page(title: str, message: str) -> str:
     return page(title, f"<h1>{escape(title)}</h1><p>{escape(message)}</p><p><a href='/'>Back</a></p>")
+
+
+# --- a song's video and export (song_video.py) ---
+
+def _song_steps(song: str, at: str) -> str:
+    q = quote(song, safe="")
+    steps = [("audio", "1. Audio mix", "/completed"), ("video", "2. Video mix", f"/song/video?song={q}"),
+             ("export", "3. Export", f"/song/export?song={q}")]
+    return "<p class='steps'>" + " → ".join(
+        f"<b>{label}</b>" if key == at else f"<a href='{href}'>{label}</a>" for key, label, href in steps) + "</p>"
+
+
+def song_video_page(songs, song: str) -> str:
+    """Step 2: the session video mixer, with every camera of every take."""
+    state = songs.state(song)
+    head = f"<h1>{escape(song)}</h1>" + _song_steps(song, "video")
+    if state is None:
+        return page(song, head + "<p class='banner'>This song's audio isn't mixed yet: open it on the "
+                    "<a href='/completed'>Completed takes</a> page and click <b>Video mix →</b>.</p>")
+    cams = songs.cameras(song)
+    q = quote(song, safe="")
+    export_link = f"<a class='button ok' href='/song/export?song={q}'>Export →</a>"
+    credits = songs.credits(song)
+    info = (f"<p class='muted small'>{len(state['tracks'])} take(s) by {escape(credits['text'] or 'unknown')}, "
+            f"{_format_duration(state['duration'])}, mixed {escape(state.get('made_at', ''))}. The sound is the audio "
+            "mix without the backing track, as it'll be exported.</p>")
+    if not cams:
+        return page(song, head + info + "<p class='banner'>None of this song's takes has video, so there's "
+                    f"nothing to cut between. You can still export its audio.</p><p>{export_link}</p>")
+    urls = [_media_url(str(c.path.relative_to(songs.vault.root))) for c in cams]
+    player = _sources_player("", cams, _media_url(songs.rel(song, "audio.m4a")), urls)
+    editor = timeline_editor(
+        [c.title for c in cams], songs.plan(song), songs.render_status(song), songs.available,
+        _media_url(songs.rel(song, "video.mp4")),
+        {"fill": f"/song/edit-fill?song={q}&", "status": f"/song/edit-status?song={q}", "render": f"/song/edit?song={q}"},
+        None, intro="One video of the song from every camera of every take, cut automatically, with the song's "
+                    "own mixed audio underneath.", next_html=export_link)
+    return page(song, head + info + player + editor)
+
+
+def song_export_page(songs, song: str) -> str:
+    """Step 3: the song under its working title, by its artists: MP3, video, YouTube."""
+    import json as _json
+    state = songs.state(song)
+    head = f"<h1>Export: {escape(song)}</h1>" + _song_steps(song, "export")
+    if state is None:
+        return page(song, head + "<p class='banner'>Mix this song's audio first (Completed takes › <b>Video mix →</b>).</p>")
+    q = quote(song, safe="")
+    credits = songs.credits(song)
+    has_video = (songs.dir(song) / "video.mp4").is_file()
+    played = "".join(f"<li><b>{escape(n)}</b>: {escape(', '.join(labels))}</li>" for n, labels in credits["by_artist"])
+    config = _json.dumps({"song": song, "yt": songs.youtube_defaults(song), "hasVideo": has_video}).replace("</", "<\\/")
+    video = (f"<video controls preload='metadata' src='{_media_url(songs.rel(song, 'video.mp4'))}'></video>" if has_video else
+             f"<p class='banner'>No video yet: <a href='/song/video?song={q}'>make one in the video mix</a> "
+             "(needed for YouTube).</p>")
+    body = (
+        head +
+        "<p class='muted small'>From here on the song goes out under its working title, by the artists who played "
+        "it, and without the backing track.</p>"
+        "<table class='songs'>"
+        "<tr><th>Working title</th><td><input id='ex-title' maxlength='100' style='width:28em' placeholder='Working title'> "
+        "<span id='ex-title-st' class='small muted'></span></td></tr>"
+        f"<tr><th>Artist</th><td>{escape(credits['text'] or '—')}<ul class='small'>{played}</ul></td></tr>"
+        "<tr><th>Backing track</th><td>Muted (never in the export)</td></tr>"
+        f"<tr><th>Length</th><td>{_format_duration(state['duration'])}</td></tr>"
+        "</table>"
+        + video +
+        f"<p><audio controls preload='metadata' src='{_media_url(songs.rel(song, 'audio.m4a'))}'></audio></p>"
+        "<h2>Download</h2>"
+        "<p><button id='dl-mp3' onclick=\"exDownload('mp3')\">MP3</button> "
+        "<button id='dl-video' onclick=\"exDownload('video')\">Video (MP4)</button> "
+        "<span id='dl-st' class='small muted'></span></p>"
+        "<p class='muted small'>Tagged with the working title as its title and the artists as its artist.</p>"
+        "<h2>YouTube</h2>"
+        "<table class='songs'>"
+        "<tr><th>Title</th><td id='yt-title'></td></tr>"
+        "<tr><th>Description</th><td><textarea id='yt-desc' rows='7' style='width:100%'></textarea></td></tr>"
+        "<tr><th>Privacy</th><td><select id='yt-privacy'><option value='public'>Public</option>"
+        "<option value='unlisted'>Unlisted</option><option value='private'>Private</option></select></td></tr>"
+        "</table>"
+        "<p><button class='ok' id='yt-publish' onclick='ytPublish()'>Send to YouTube</button> "
+        "<span id='yt-status' class='muted'></span></p>"
+        "<p class='muted small'>The title is the working title; the description is takeloom's YouTube template, "
+        "with who played what. The Takeloom logo and a footer (the song, its artists and each camera) are drawn "
+        "into the YouTube copy only.</p>"
+        f"<script>var EX={config};</script>"
+        "<script>"
+        "function exPost(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})"
+        ".then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.statusText);return j;});});}"
+        "var T=document.getElementById('ex-title');T.value=EX.yt.title;"
+        "function exSync(){document.getElementById('yt-title').textContent=T.value||'(give it a working title above)';"
+        "['dl-mp3','dl-video'].forEach(function(id){document.getElementById(id).disabled=!T.value;});"
+        "document.getElementById('dl-video').disabled=!T.value||!EX.hasVideo;ytState(EX.yt.status);}"
+        "T.addEventListener('change',function(){var st=document.getElementById('ex-title-st');st.textContent='Saving…';"
+        "exPost('/completed/working-title',{track_name:EX.song,working_title:T.value}).then(function(j){T.value=j.working_title;"
+        "EX.yt.title=j.working_title;st.textContent='Saved';exSync();},function(e){st.textContent='Couldn\\'t save: '+e.message;});});"
+        "T.addEventListener('keydown',function(e){if(e.key==='Enter')T.blur();});"
+        "function exDownload(kind){var st=document.getElementById('dl-st');st.textContent='Preparing…';"
+        "exPost('/song/download',{song:EX.song,kind:kind}).then(function(j){st.textContent='';var a=document.createElement('a');"
+        "a.href='/media/'+j.url.split('/').map(encodeURIComponent).join('/');a.download=j.filename;document.body.appendChild(a);a.click();a.remove();},"
+        "function(e){st.textContent='Couldn\\'t: '+e.message;});}"
+        "function ytState(s){var el=document.getElementById('yt-status'),b=document.getElementById('yt-publish');"
+        "b.disabled=!EX.yt.connected||!EX.hasVideo||!T.value||s.state=='uploading'||s.state=='preparing';"
+        "if(!EX.yt.connected)el.textContent='Connect YouTube in takeloom first (video-ui › Settings › Streaming).';"
+        "else if(!EX.hasVideo)el.textContent='Render the video first (2. Video mix).';"
+        "else if(!T.value)el.textContent='Give it a working title first.';"
+        "else if(s.state=='preparing'){el.textContent='Adding the logo and footer… '+Math.round(100*(s.progress||0))+'%';setTimeout(ytPoll,3000);}"
+        "else if(s.state=='uploading'){el.textContent='Uploading… '+Math.round(100*(s.progress||0))+'%';setTimeout(ytPoll,3000);}"
+        "else if(s.state=='failed')el.textContent='Sending failed: '+(s.error||'');"
+        "else if(s.state=='done'){el.innerHTML='Sent: <a target=_blank href=\"'+s.url+'\">'+s.url+'</a> ('+s.privacy+"
+        "(s.asked_privacy&&s.asked_privacy!=s.privacy?'; YouTube made it '+s.privacy+', not '+s.asked_privacy+"
+        "': unverified API projects can only upload private videos':'')+')';b.textContent='Send again';}"
+        "else el.textContent='';}"
+        "function ytPoll(){fetch('/song/publish-status?song='+encodeURIComponent(EX.song)).then(function(r){return r.json();}).then(function(s){EX.yt.status=s;ytState(s);});}"
+        "function ytPublish(){exPost('/song/publish',{song:EX.song,description:document.getElementById('yt-desc').value,"
+        "privacy:document.getElementById('yt-privacy').value}).then(function(s){EX.yt.status=s;ytState(s);},"
+        "function(e){ytState({state:'failed',error:e.message});});}"
+        "document.getElementById('yt-desc').value=EX.yt.description;document.getElementById('yt-privacy').value=EX.yt.privacy;"
+        "exSync();"
+        "</script>"
+    )
+    return page(f"Export: {song}", body)

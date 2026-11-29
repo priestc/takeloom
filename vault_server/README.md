@@ -64,8 +64,7 @@ revokes one itself once its device is no longer authorized there.
   too (`live_stream.py`): the node sends its mix, this vault switches the phones and streams.
 - `/completed`: every completed take, grouped by song, with a mixer that plays a song's takes
   and backing track together in the browser: a fader, Mute and Solo per instrument, **Save
-  mix** (`mixes/`), **Export mix…** (an MP3 in `final_mixes/`, from the takes' lossless
-  originals), each instrument's preferred take, the backing-track trim, and each instrument's
+  mix** (`mixes/`), **Video mix →** (below), each instrument's preferred take, the backing-track trim, and each instrument's
   compressor (`compressor_settings.json`: heard in the mixer and exported mixes, and pulled by
   takeloom when a session opens or it syncs — takeloom has no compressor controls of its own). Setlists are
   takeloom's, so those last two are queued (`setlist_edits.json`) and shown straight away;
@@ -74,13 +73,20 @@ revokes one itself once its device is no longer authorized there.
   title** field (`working_titles.json`, the vault's own): a session's YouTube upload is titled
   with its songs' working titles (" / " between them) and the footer drawn over its video names
   each song by its working title, instead of its setlist name.
+- `/song/video?song=` and `/song/export?song=` (`song_video.py`): a song's steps after the mixer.
+  **Video mix →** mixes its takes (from their lossless originals, through the compressor, trimmed;
+  never the backing track) into `songs/<song>/`; the video mixer is the session one, with every
+  camera of every take's session lined up with the song; the export page puts it out under its
+  working title, by the musicians who played it (each take's session): a tagged MP3
+  (`final_mixes/`), the tagged video, and **Send to YouTube** (the working title, takeloom's
+  description template with who played what, the logo and a footer drawn in).
 
 No login: anyone on the local network can browse. The API needs a paired token.
 
 ## What it stores
 
 Everything takeloom keeps in its vault: `sessions/`, `completed_takes/`, `backing_tracks/`,
-`mixes/` (the Completed Takes page's saved mixes), `working_titles.json` (its songs' working titles), `final_mixes/` (exported song mixes),
+`mixes/` (the Completed Takes page's saved mixes), `working_titles.json` (its songs' working titles), `songs/` (each song's audio, video plan and video: the video mixer and export page), `final_mixes/` (exported song mixes),
 `projects/` (setlists), and the root files `inspiration_takes.json` and `backing_tuning.json`.
 Takeloom keeps them in sync after each session (`takeloom vault sync`).
 

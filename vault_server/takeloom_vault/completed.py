@@ -14,8 +14,9 @@ opens), uploads them, then acknowledges the edit (POST /api/setlist-
 edits/ack), which takes it off the queue: from then on the uploaded
 setlists already say the same thing.
 
-Song mixes (mixes/<song>.json) and exported mixes (final_mixes/<song>.mp3)
-are this server's own now; takeloom no longer writes either. So are songs'
+Song mixes (mixes/<song>.json) and exported mixes (final_mixes/<song>.mp3,
+made on the export page: song_video.py) are this server's own now; takeloom
+no longer writes either. So are songs'
 working titles (working_titles.json, {song name: working title}): what a
 song's called on YouTube — the title a session's upload is given, and the
 name in the footer drawn over its video (footer.py, youtube.py) — while
@@ -158,8 +159,6 @@ class Library:
         self._log = log
         self._lock = threading.Lock()  # setlist_edits.json, mixes, the backing cache
         self.compressors = compressor.CompressorStore(vault.root)  # each label's (compressor.py)
-        self._exports: dict[str, dict] = {}  # song -> {"state", "error"?, "notes"?, "url"?}
-        self._export_lock = threading.Lock()
         # session name -> (session_log.json mtime, {take filename: its source}
         # for the takes it cut in line)
         self._aligned_cache: dict[str, tuple[float, dict]] = {}
@@ -548,84 +547,50 @@ class Library:
             _encode(data, out, ["-c:a", "flac"])
         return out
 
-    # --- export ---
+    # --- the song's own audio, for its video and export (song_video.py) ---
 
-    def export_status(self, track_name: str) -> dict:
-        with self._export_lock:
-            status = dict(self._exports.get(track_name) or {})
-        if not status:
-            final = self.vault.root / "final_mixes" / f"{sanitize_filename(track_name) or 'untitled'}.mp3"
-            status = {"state": "done", "url": f"final_mixes/{final.name}"} if final.is_file() else {"state": "none"}
-        return status
-
-    def export(self, track_name: str, tracks: list[dict], trim_start: float, trim_end: float) -> dict:
-        """Render what the mixer's playing — `tracks` [{"filename", "label",
-        "gain"} | {"backing": true, "backing_track", "gain"}] and the trim —
-        to final_mixes/<song>.mp3, from each take's lossless original (as
-        takeloom's Backend.export_song_mix did), each through its label's
-        compressor (compressor.py) as the mixer plays it, in the background."""
-        if not track_name:
-            raise EditError("Can't export a mix without a song name.")
-        with self._export_lock:
-            if (self._exports.get(track_name) or {}).get("state") == "exporting":
-                return dict(self._exports[track_name])
-            self._exports[track_name] = {"state": "exporting"}
-
-        def run() -> None:
-            try:
-                result = self._export(track_name, tracks, trim_start, trim_end)
-                status = {"state": "done", **result}
-            except Exception as e:  # noqa: BLE001 — shown on the page
-                status = {"state": "failed", "error": f"{e}" if isinstance(e, EditError) else f"{type(e).__name__}: {e}"}
-            with self._export_lock:
-                self._exports[track_name] = status
-            self._log(f"Export of {track_name!r}: {status['state']}" + (f" ({status.get('error')})" if status.get("error") else ""))
-
-        threading.Thread(target=run, daemon=True, name="mix-export").start()
-        return {"state": "exporting"}
-
-    def _export(self, track_name: str, tracks: list[dict], trim_start: float, trim_end: float) -> dict:
-        notes = []
-        mixed = []
+    def takes_mix(self, tracks: list[dict], trim_start: float, trim_end: float) -> tuple[np.ndarray, list[dict], list[str]]:
+        """The mixer's takes — `tracks` [{"filename", "label", "gain"}] — mixed
+        from each take's lossless original, lined up with the backing and
+        each through its label's compressor (compressor.py) as the mixer
+        plays them, then trimmed: float32 (frames, 2) at SAMPLE_RATE. The
+        backing track is never in it (a "backing" track is skipped), nor a
+        take at gain 0. Returns (audio, [{"filename", "label", "gain",
+        "offset_seconds"}] for the takes in it, notes)."""
+        notes, mixed, used = [], [], []
         aligned = self._aligned_takes()
         for track in tracks:
+            if track.get("backing"):
+                continue
             gain = min(MAX_GAIN, max(0.0, float(track.get("gain", 1.0))))
             if gain <= 0:
                 continue
-            if track.get("backing"):
-                path = self.backing_playback(str(track.get("backing_track") or ""))
+            filename, label = str(track.get("filename") or ""), str(track.get("label") or "")
+            if not filename or "/" in filename or filename.startswith("."):
+                raise EditError(f"Bad take name {filename!r}")
+            try:
+                path = self.take_videos.original_for(filename)
+            except Exception as e:  # noqa: BLE001 — TakeVideoError: fall back to the .mp3
+                notes.append(f"{label}: mixed from its MP3 ({e})")
+                path = self.vault.root / "completed_takes" / filename
+                if not path.is_file():
+                    raise EditError(f"completed_takes/{filename} isn't in the vault.") from None
+            offset_s = self._offset_seconds(filename, aligned)
+            offset = int(round(offset_s * SAMPLE_RATE))
+            data = _decode(path)
+            if offset >= 0:
+                data = data[offset:]
             else:
-                filename, label = str(track.get("filename") or ""), str(track.get("label") or "")
-                if not filename or "/" in filename or filename.startswith("."):
-                    raise EditError(f"Bad take name {filename!r}")
-                try:
-                    path = self.take_videos.original_for(filename)
-                except Exception as e:  # noqa: BLE001 — TakeVideoError: fall back to the .mp3
-                    notes.append(f"{label}: mixed from its MP3 ({e})")
-                    path = self.vault.root / "completed_takes" / filename
-                    if not path.is_file():
-                        raise EditError(f"completed_takes/{filename} isn't in the vault.") from None
-                offset = int(round(self._offset_seconds(filename, aligned) * SAMPLE_RATE))
-                data = _decode(path)
-                if offset >= 0:
-                    data = data[offset:]
-                else:
-                    data = np.concatenate([np.zeros((-offset, data.shape[1]), dtype=data.dtype), data])
-                data = compressor.apply(data, SAMPLE_RATE, self.compressors.for_label(label))
-                mixed.append((data, gain))
-                continue
-            mixed.append((_decode(path), gain))
+                data = np.concatenate([np.zeros((-offset, data.shape[1]), dtype=data.dtype), data])
+            data = compressor.apply(data, SAMPLE_RATE, self.compressors.for_label(label))
+            mixed.append((data, gain))
+            used.append({"filename": filename, "label": label, "gain": gain, "offset_seconds": offset_s})
         if not mixed:
-            raise EditError(f"Nothing to export for {track_name!r}: every track is muted.")
+            raise EditError("Nothing to mix: every take is muted.")
         length = max(len(d) for d, _ in mixed)
         out = np.zeros((length, 2), dtype=np.float32)
         for data, gain in mixed:
             out[:len(data)] += data[:, :2] * gain
         start = min(length, int(round(trim_start * SAMPLE_RATE)))
         end = max(start, length - int(round(trim_end * SAMPLE_RATE)))
-        final_dir = self.vault.root / "final_mixes"
-        final_dir.mkdir(parents=True, exist_ok=True)
-        final = final_dir / f"{sanitize_filename(track_name) or 'untitled'}.mp3"
-        _encode(np.clip(out[start:end], -1.0, 1.0), final, ["-c:a", "libmp3lame", "-q:a", "2"])
-        return {"url": f"final_mixes/{final.name}", "notes": notes}
-
+        return np.clip(out[start:end], -1.0, 1.0), used, notes

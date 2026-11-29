@@ -380,15 +380,16 @@
       strips.appendChild(el("div", {"class": "strip empty"}, [badge(label), takeChooser(label, song.unpreferred[label], null)]));
     });
     box.appendChild(strips);
-    var exportLink = el("span", {id: "mx-export", "class": "small"});
+    var nextNote = el("span", {id: "mx-export", "class": "small"});
     box.appendChild(el("div", {"class": "buttons"}, [
       el("button", {text: "Save mix", onclick: saveMix}),
       el("button", {text: "Reset to 100%", onclick: function () {
         mixer.strips.forEach(function (s) { s.gain = 1; s.muted = false; s.solo = false; });
         renderMixer(); applyGains();
       }}),
-      el("button", {id: "mx-export-btn", text: "Export mix…", onclick: exportMix}),
-      exportLink
+      el("button", {id: "mx-export-btn", "class": "ok", text: "Video mix →", onclick: videoMix,
+                    title: "Mix the song's audio (without the backing track) and go on to cut its video, then export it"}),
+      nextNote
     ]));
     box.appendChild(el("p", {id: "mx-status", "class": "muted small"}));
     box.appendChild(trimEditor());
@@ -410,32 +411,27 @@
     }).catch(function (e) { status("Could not save: " + e.message); });
   }
 
-  function exportMix() {
+  // On to the song's video (song_video.py): the vault mixes these takes
+  // as they're set here — never the backing track — then the video mixer
+  // opens, and after it the export page.
+  function videoMix() {
     var gains = effectiveGains(), m = mixer;
     var tracks = m.strips.map(function (s, i) {
-      return s.backing ? {backing: true, backing_track: m.song.backing_track, gain: gains[i]}
-                       : {filename: s.take.filename, label: s.label, gain: gains[i]};
-    });
+      return s.backing ? null : {filename: s.take.filename, label: s.label, gain: gains[i]};
+    }).filter(Boolean);
     $("mx-export-btn").disabled = true;
-    $("mx-export").textContent = " Exporting from the original recordings…";
-    post("/completed/export", {track_name: m.song.name, tracks: tracks, trim_start_seconds: m.trimStart, trim_end_seconds: m.trimEnd})
-      .then(function () { pollExport(m); })
-      .catch(function (e) { $("mx-export").textContent = " Could not export: " + e.message; $("mx-export-btn").disabled = false; });
+    $("mx-export").textContent = " Mixing the takes from their original recordings…";
+    post("/song/prepare", {song: m.song.name, tracks: tracks, trim_start_seconds: m.trimStart, trim_end_seconds: m.trimEnd})
+      .then(function () { pollPrepare(m); })
+      .catch(function (e) { $("mx-export").textContent = " Couldn't mix: " + e.message; $("mx-export-btn").disabled = false; });
   }
-  function pollExport(m) {
-    fetch("/completed/export-status?song=" + encodeURIComponent(m.song.name)).then(function (r) { return r.json(); }).then(function (st) {
+  function pollPrepare(m) {
+    fetch("/song/prepare-status?song=" + encodeURIComponent(m.song.name)).then(function (r) { return r.json(); }).then(function (st) {
+      if (st.state === "mixing") { setTimeout(function () { pollPrepare(m); }, 1500); return; }
+      if (st.state === "done") { location.href = "/song/video?song=" + encodeURIComponent(m.song.name); return; }
       if (mixer !== m) return;
-      if (st.state === "exporting") { setTimeout(function () { pollExport(m); }, 1500); return; }
       $("mx-export-btn").disabled = false;
-      var out = $("mx-export");
-      out.innerHTML = "";
-      if (st.state === "done") {
-        out.appendChild(document.createTextNode(" Exported: "));
-        out.appendChild(el("a", {href: media(st.url), download: "", text: st.url.split("/").pop()}));
-        out.appendChild(document.createTextNode(" (kept in the vault's final_mixes/)" + (st.notes && st.notes.length ? ". Note: " + st.notes.join("; ") : "")));
-      } else {
-        out.textContent = " Could not export: " + (st.error || st.state);
-      }
+      $("mx-export").textContent = " Couldn't mix: " + (st.error || st.state);
     });
   }
 
