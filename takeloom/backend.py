@@ -4898,6 +4898,11 @@ class LocalBackend(Backend):
         self._log_session_event(
             "track_loaded", frame=engine.session_frames, track_index=index, track_name=track.name,
         )
+        # One click as each song is cued and one as it ends (song_end),
+        # through the speakers only: every take is bracketed by two, which
+        # processing/click_timing.py compares to tell whether its input
+        # stayed in time.
+        engine.request_sync_click()
 
     def _resolve_filter_slot(
         self, config: StudioConfig, track: TrackEntry, instrument_name: str,
@@ -5347,6 +5352,7 @@ class LocalBackend(Backend):
                 "song_end", frame=session.engine.session_frames,
                 track_index=session.current_track_index, track_name=finished.name,
             )
+            session.engine.request_sync_click()  # the take's closing click (see _load_track_locked)
             session.completed_track_indices.add(session.current_track_index)
             session.engine.mixer.set_playing(False)
             session.playing = False

@@ -31,6 +31,9 @@ LEVEL = 0.3  # peak, of full scale
 GAP_S = 20.0
 FIRST_S = 2.0
 QUIET_PEAK = 1e-3
+# Clicks are never closer than this, so no two fall in one detection window
+# (processing/click_timing.py looks MAX_DELAY_SECONDS past each).
+MIN_SPACING_S = 1.0
 
 
 def render(sample_rate: int) -> np.ndarray:
@@ -70,11 +73,28 @@ class ClickScheduler:
         self.quiet = self.gap - int(FIRST_S * self.sample_rate)
         self.playing = -1  # next sample of the click being played; -1: none
         self.frames: list[int] = []  # session-timeline frame of each click's first sample
+        self.requested = False
+        self.since_last = self.gap  # frames since the last click started
+
+    def request(self) -> None:
+        """Play a click at the next block, quiet or not — one either side
+        of every take (backend.py), so each take's timing can be checked
+        (processing/click_timing.py). Dropped if one played within
+        MIN_SPACING_S. Safe from any thread (one flag)."""
+        self.requested = True
 
     def process(self, speaker: np.ndarray, block_start_frame: int) -> np.ndarray | None:
         """`speaker`: this block's speaker feed (frames, 1), before any
         click. Returns the click samples to add to it (same shape), or None."""
         frames = len(speaker)
+        self.since_last += frames
+        if self.playing < 0 and self.requested:
+            self.requested = False
+            if self.since_last >= MIN_SPACING_S * self.sample_rate:
+                self.quiet = 0
+                self.playing = 0
+                self.since_last = 0
+                self.frames.append(block_start_frame)
         if self.playing < 0:
             if float(np.max(np.abs(speaker))) > QUIET_PEAK:
                 self.quiet = 0
@@ -84,6 +104,7 @@ class ClickScheduler:
                 return None
             self.quiet = 0
             self.playing = 0
+            self.since_last = 0
             self.frames.append(block_start_frame)
         out = np.zeros((frames, 1), dtype=np.float32)
         n = min(frames, len(self.click) - self.playing)

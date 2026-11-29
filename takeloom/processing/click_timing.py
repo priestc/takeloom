@@ -24,11 +24,20 @@ from pathlib import Path
 import numpy as np
 
 from ..audio.latency_measure import find_delays
-from ..audio.sync_click import render
+from ..audio.sync_click import F0, F1, render
 
 MAX_DELAY_SECONDS = 0.5   # round trip + air; far beyond either
 MIN_CORRELATION = 0.3     # heard clearly enough to time
 JUMP_MS = 0.5             # a change between consecutive clicks bigger than this is a shift
+
+
+def _band(x: np.ndarray, sample_rate: int) -> np.ndarray:
+    """`x` with everything outside the click's band removed: a kick, a bass,
+    room rumble add energy that only dilutes how clearly it matches."""
+    spectrum = np.fft.rfft(x.astype(np.float64))
+    freqs = np.fft.rfftfreq(len(x), 1.0 / sample_rate)
+    spectrum[(freqs < F0 * 0.8) | (freqs > F1 * 1.1)] = 0
+    return np.fft.irfft(spectrum, len(x)).astype(np.float32)
 
 
 def measure_click_timing(session_flac: Path, click_frames: list[int], sample_rate: int,
@@ -48,7 +57,7 @@ def measure_click_timing(session_flac: Path, click_frames: list[int], sample_rat
                 if frame < 0 or frame >= len(f):
                     continue
                 f.seek(frame)
-                seg = f.read(window, dtype="float32", always_2d=True)[:, 0]
+                seg = _band(f.read(window, dtype="float32", always_2d=True)[:, 0], sample_rate)
                 [(delay, corr)] = find_delays(seg, 0, click, [0], sample_rate)
                 if corr >= MIN_CORRELATION and delay == delay:
                     heard.append((frame, delay, corr))
@@ -80,6 +89,27 @@ def measure_click_timing(session_flac: Path, click_frames: list[int], sample_rat
             })
     result["jumps"] = jumps
     return result
+
+
+BRACKET_SECONDS = 60.0    # how far from a take its clicks may be
+
+
+def take_bracket(timing: dict | None, start_frame: int, end_frame: int, sample_rate: int) -> dict | None:
+    """The heard clicks either side of a take [start_frame, end_frame) —
+    one plays as each song is cued and one as it ends (backend.py) — and
+    how far apart their delays are: {"before_ms", "after_ms", "shift_ms"},
+    or None if either wasn't heard. A shift over JUMP_MS means the input
+    moved against the output during the take."""
+    if not timing or not timing.get("per_click"):
+        return None
+    reach = int(BRACKET_SECONDS * sample_rate)
+    clicks = timing["per_click"]
+    before = [c for c in clicks if start_frame - reach <= c["frame"] <= start_frame]
+    after = [c for c in clicks if end_frame - sample_rate <= c["frame"] <= end_frame + reach]
+    if not before or not after:
+        return None
+    b, a = before[-1], after[0]
+    return {"before_ms": b["delay_ms"], "after_ms": a["delay_ms"], "shift_ms": round(a["delay_ms"] - b["delay_ms"], 3)}
 
 
 def summarize(timing: dict | None) -> str:

@@ -227,6 +227,13 @@ class AudioEngine:
         take cut from here plus that latency lines up with the backing."""
         self._pending_start = marker
 
+    def request_sync_click(self) -> None:
+        """A sync click through the speakers at the next block, if this
+        engine plays them (the speaker split, with sync clicks on): see
+        ClickScheduler.request."""
+        if self.clicks is not None:
+            self.clicks.request()
+
     def _note_glitch(self, what: str) -> None:
         if self.session_recorder is not None and len(self._glitches) < 1000:
             self._glitches.append((self._session_frames, what))

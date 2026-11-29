@@ -435,6 +435,15 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     client = remote_vault(config) if completed else None
     if client is not None:
         remote_names = [f["name"] for f in client.list_files("completed_takes") or []]
+    # Measurement only: did the input stay in time with the output all
+    # session, and across each take? (click_timing.py)
+    from .click_timing import JUMP_MS, measure_click_timing, take_bracket
+    click_timing = None
+    clicks = (data.get("sync_clicks") or {}).get("frames") if isinstance(data.get("sync_clicks"), dict) else None
+    if clicks and session_flac.exists():
+        click_timing = measure_click_timing(session_flac, [int(f) for f in clicks], sample_rate,
+                                            glitch_frames, latency_frames)
+    shifted_takes: list[str] = []
     if completed:
         with sf.SoundFile(str(session_flac)) as src:
             total = len(src)
@@ -570,6 +579,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                 if glitches:
                     glitched_takes.append(f"'{track_name}' ({glitches})")
                 trim_then = backing_trims.get(track_name) if backing_trims is not None else None
+                bracket = take_bracket(click_timing, take.start_frame, take.end_frame, sample_rate)
+                if bracket is not None and abs(bracket["shift_ms"]) > JUMP_MS:
+                    shifted_takes.append(f"'{track_name}' ({bracket['shift_ms']:+.2f} ms)")
                 source = {
                     "session": session_dir.name, "start_frame": start, "end_frame": end,
                     "sample_rate": sample_rate, **({"retuned": True} if retuned else {}),
@@ -579,6 +591,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                     # Audio dropouts while it was recorded: it may be out of
                     # time from the first one on.
                     **({"glitches": glitches} if glitches else {}),
+                    # The clicks either side of it: their delays agreeing means
+                    # it stayed in time (click_timing.py; measurement only).
+                    **({"click_check": bracket} if bracket is not None else {}),
                 }
 
                 take_info = TakeInfo(
@@ -631,16 +646,8 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     # session that produced no takes used to stay "Pending processing"
     # forever (and get retried at every startup).
     data["takes"] = {str(k): v for k, v in session_takes.items()}
-    # Measurement only: did the input stay in time with the output all
-    # session? (click_timing.py)
-    click_timing = None
-    clicks = (data.get("sync_clicks") or {}).get("frames") if isinstance(data.get("sync_clicks"), dict) else None
-    if clicks and session_flac.exists():
-        from .click_timing import measure_click_timing
-        click_timing = measure_click_timing(session_flac, [int(f) for f in clicks], sample_rate,
-                                            glitch_frames, latency_frames)
-        if click_timing is not None:
-            data["click_timing"] = click_timing
+    if click_timing is not None:
+        data["click_timing"] = click_timing
     atomic_write_text(log_path, json.dumps(data, indent=2))
 
     # Only now that every take has been spliced out of session.flac above —
@@ -685,6 +692,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     from .click_timing import summarize as summarize_clicks
     if summarize_clicks(click_timing):
         summary += "; " + summarize_clicks(click_timing)
+    if shifted_takes:
+        summary += (f". The input shifted during {', '.join(shifted_takes)} (its clicks before and after "
+                    "disagree) — the take is out of time from some point on; listen before keeping it")
     if glitched_takes:
         summary += (f". Audio dropped out during {', '.join(glitched_takes)} — "
                     "the take may be out of time after that point; listen before keeping it")
