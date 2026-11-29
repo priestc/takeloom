@@ -631,6 +631,16 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     # session that produced no takes used to stay "Pending processing"
     # forever (and get retried at every startup).
     data["takes"] = {str(k): v for k, v in session_takes.items()}
+    # Measurement only: did the input stay in time with the output all
+    # session? (click_timing.py)
+    click_timing = None
+    clicks = (data.get("sync_clicks") or {}).get("frames") if isinstance(data.get("sync_clicks"), dict) else None
+    if clicks and session_flac.exists():
+        from .click_timing import measure_click_timing
+        click_timing = measure_click_timing(session_flac, [int(f) for f in clicks], sample_rate,
+                                            glitch_frames, latency_frames)
+        if click_timing is not None:
+            data["click_timing"] = click_timing
     atomic_write_text(log_path, json.dumps(data, indent=2))
 
     # Only now that every take has been spliced out of session.flac above —
@@ -672,6 +682,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
         summary += f"; {encodes} session video{'s' if encodes != 1 else ''} left for the vault to encode"
     if have_video and not session_video_ok:
         summary += "; session video mux failed, raw files kept"
+    from .click_timing import summarize as summarize_clicks
+    if summarize_clicks(click_timing):
+        summary += "; " + summarize_clicks(click_timing)
     if glitched_takes:
         summary += (f". Audio dropped out during {', '.join(glitched_takes)} — "
                     "the take may be out of time after that point; listen before keeping it")
