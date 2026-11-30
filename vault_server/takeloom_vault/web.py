@@ -555,7 +555,10 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
     nudged up to 2% faster or slower toward where it should be (a muted
     video: no one hears it), and re-seeked if it's ever 0.15 s off (a stall).
     Checked in headless Chrome with a camera at 40 times real drift: held
-    within about a frame. Shows one camera at a time: the one the
+    within about a frame. Only the camera on screen and the one the
+    timeline cuts to next (LEAD s ahead, so it's already running when its
+    cut comes) play; the rest stay paused — decoding every camera at once
+    (a song's can be ten phones' full-size videos) stalls them all. Shows one camera at a time: the one the
     editor's timeline says (Preview edit), or the one picked with its
     button. Atmospheric plays the phones' own recordings (their own mics)
     instead of the mix. Same STAGE interface as _stage_player, for the editor.
@@ -590,7 +593,7 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
             f"Atmospheric ({mics} phone mic{'s' if mics != 1 else ''})</label></p>") if mics else "")
         + f"<script>var STAGE=(function(P){{"
         "var V=[].slice.call(document.querySelectorAll('#stage video')),C=document.getElementById('st-clock');"
-        "var shown=0,manual=0,camAt=null,playing=false,drag=false,mode='processed';"
+        "var shown=0,manual=0,camAt=null,playing=false,drag=false,mode='processed',LEAD=1.5;"
         "var seekEl=document.getElementById('st-seek'),follow=document.getElementById('st-follow');"
         "function fmt(t){t=Math.max(0,Math.round(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}"
         "function want(i,T){return (T-P[i][0])/(1+P[i][1]);}"
@@ -599,12 +602,14 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "document.querySelectorAll('button.cam').forEach(function(b,j){b.classList.toggle('on',j===i);});}"
         "function setAudio(m){mode=m;C.muted=m==='atmospheric';V.forEach(function(v,i){v.muted=!(m==='atmospheric'&&P[i][2]);});"
         "document.querySelectorAll('input[name=st-audio]').forEach(function(r){r.checked=r.value===m;});}"
-        "function align(){var T=now();V.forEach(function(v,i){var w=want(i,T);"
-        "if(w<0||(v.duration&&w>v.duration)){if(!v.paused)v.pause();return;}"
+        "function live(T){var on={};on[shown]=1;if(follow.checked&&camAt){on[camAt(T)]=1;on[camAt(T+LEAD)]=1;}else on[manual]=1;"
+        "if(mode==='atmospheric')P.forEach(function(p,i){if(p[2])on[i]=1;});return on;}"
+        "function align(){var T=now(),on=live(T);V.forEach(function(v,i){var w=want(i,T);"
+        "if(!on[i]||w<0||(v.duration&&w>v.duration)){if(!v.paused)v.pause();return;}"
         "var err=w-v.currentTime;if(Math.abs(err)>0.15){v.currentTime=w;err=0;}"
         "v.playbackRate=(1/(1+P[i][1]))*(1+Math.max(-0.02,Math.min(0.02,err*0.5)));"
         "if(playing&&v.paused)v.play().catch(function(){});});}"
-        "function seek(T){C.currentTime=Math.max(0,T);V.forEach(function(v,i){v.currentTime=Math.max(0,want(i,T));});}"
+        "function seek(T){C.currentTime=Math.max(0,T);var on=live(T);V.forEach(function(v,i){if(on[i])v.currentTime=Math.max(0,want(i,T));});}"
         "function play(){playing=true;document.getElementById('st-play').textContent='❚❚';C.play().catch(function(){});align();}"
         "function pause(){playing=false;document.getElementById('st-play').textContent='▶';C.pause();V.forEach(function(v){v.pause();});}"
         "function frame(){var T=now();show(follow.checked&&camAt?camAt(T):manual);"
