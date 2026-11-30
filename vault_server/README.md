@@ -75,7 +75,8 @@ revokes one itself once its device is no longer authorized there.
   each song by its working title, instead of its setlist name.
 - `/song/video?song=` and `/song/export?song=` (`song_video.py`): a song's steps after the mixer.
   **Video mix →** mixes its takes (from their lossless originals, through the compressor, trimmed;
-  never the backing track) into `songs/<song>/`; the video mixer is the session one, with every
+  never the backing track), brought to a normal track loudness (-14 LUFS, limited to about -1 dBTP),
+  into `songs/<song>/`; the video mixer is the session one, with every
   camera of every take's session lined up with the song; the export page puts it out under its
   working title, by the musicians who played it (each take's session): a tagged MP3
   (`final_mixes/`), the tagged video, and **Send to YouTube** (the working title, takeloom's

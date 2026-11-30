@@ -30,6 +30,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -54,6 +55,13 @@ VIDEO_FILE = "video.mp4"
 YOUTUBE_VIDEO = "video_youtube.mp4"
 YOUTUBE_RESULT = "youtube.json"
 DOWNLOAD_VIDEO = "download.mp4"
+# The song's audio is brought to a normal released-track loudness (what
+# streaming services and ReplayGain/Sound Check treat as ordinary), its
+# peaks held under the ceiling by a limiter: a mix of quiet takes would
+# otherwise come out far softer than anything else in a library.
+TARGET_LUFS = -14.0
+PEAK_CEILING_DB = -3.0  # sample peak; leaves true peak about -1 dBTP
+MAX_GAIN_DB = 30.0
 PREVIEW_DIR = "preview"
 # The video mixer's preview copies: small, a keyframe every half second, so
 # the browser can cut between ten of them every 2 s (the originals are
@@ -64,6 +72,45 @@ PREVIEW_WORKERS = 3
 
 def song_key(song: str) -> str:
     return sanitize_filename(song) or "untitled"
+
+
+def loudness(path: Path) -> float | None:
+    """Integrated loudness (LUFS, EBU R128) of an audio file; None if silent."""
+    result = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128=framelog=quiet",
+                             "-f", "null", "-"], capture_output=True, text=True)
+    found = re.findall(r"I:\s+(-?[\d.]+|-inf) LUFS", result.stderr or "")
+    if not found or found[-1] == "-inf" or float(found[-1]) < -70:
+        return None
+    return float(found[-1])
+
+
+def normalize(src: Path, out: Path) -> dict:
+    """`src` at TARGET_LUFS into `out` (FLAC): a gain, then a lookahead
+    limiter at PEAK_CEILING_DB (its auto-level off) so the gain never
+    clips. Limiting takes a little loudness back, so one correction pass
+    follows if it fell short. Returns {"before", "after", "gain_db"}."""
+    before = loudness(src)
+    if before is None:
+        shutil.copyfile(src, out)
+        return {"before": None, "after": None, "gain_db": 0.0}
+    ceiling = 10 ** (PEAK_CEILING_DB / 20)
+    gain = min(MAX_GAIN_DB, TARGET_LUFS - before)
+    after = before
+    for _ in range(2):
+        tmp = out.with_name(f".partial-{out.name}")
+        result = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-af",
+             f"volume={gain:.2f}dB,alimiter=limit={ceiling:.4f}:attack=5:release=60:level=disabled",
+             "-ar", str(SAMPLE_RATE), "-c:a", "flac", str(tmp)], capture_output=True, text=True)
+        if result.returncode != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            raise EditError(f"Couldn't set the song's volume: {(result.stderr or '').strip()[-200:]}")
+        tmp.replace(out)
+        after = loudness(out) or after
+        if after >= TARGET_LUFS - 0.5 or gain >= MAX_GAIN_DB:
+            break
+        gain = min(MAX_GAIN_DB, gain + (TARGET_LUFS - after))
+    return {"before": round(before, 1), "after": round(after, 1), "gain_db": round(gain, 1)}
 
 
 def artists_text(names: list[str]) -> str:
@@ -127,8 +174,16 @@ class Songs:
             audio, used, notes = self.library.takes_mix(tracks, trim_start, trim_end)
             directory = self.dir(song)
             directory.mkdir(parents=True, exist_ok=True)
-            _encode(audio, directory / AUDIO_FLAC, ["-c:a", "flac"])
-            _encode(audio, directory / AUDIO_M4A, ["-c:a", "aac", "-b:a", "256k"])
+            raw = directory / ".raw.flac"
+            _encode(audio, raw, ["-c:a", "flac"])
+            try:
+                level = normalize(raw, directory / AUDIO_FLAC)
+            finally:
+                raw.unlink(missing_ok=True)
+            result = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(directory / AUDIO_FLAC), "-c:a", "aac",
+                                     "-b:a", "256k", str(directory / AUDIO_M4A)], capture_output=True, text=True)
+            if result.returncode != 0:
+                raise EditError(f"Couldn't encode the song's audio: {(result.stderr or '').strip()[-200:]}")
             for track in used:
                 entry = find_take_entry(self.vault, track["filename"]) or {}
                 session = str(entry.get("session_dir") or "")
@@ -138,14 +193,15 @@ class Songs:
             previous = self.state(song) or {}
             state = {
                 "song": song, "tracks": used, "trim_start_seconds": trim_start, "trim_end_seconds": trim_end,
-                "duration": len(audio) / SAMPLE_RATE, "notes": notes,
+                "duration": len(audio) / SAMPLE_RATE, "notes": notes, "loudness": level,
                 "made_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
             (directory / STATE_FILE).write_text(json.dumps(state, indent=2))
             # A video plan for other cameras (the takes changed) no longer fits.
             if [t["filename"] for t in previous.get("tracks") or []] != [t["filename"] for t in used]:
                 (directory / PLAN_FILE).unlink(missing_ok=True)
-            self.log(f"Mixed {song!r}'s audio for its video: {len(used)} take(s), {state['duration']:.0f}s"
+            self.log(f"Mixed {song!r}'s audio for its video: {len(used)} take(s), {state['duration']:.0f}s, "
+                     f"{level['before']} -> {level['after']} LUFS ({level['gain_db']:+} dB)"
                      + (f" ({'; '.join(notes)})" if notes else ""))
             status = {"state": "done"}
             self.ensure_previews(song)
