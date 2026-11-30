@@ -547,7 +547,7 @@ def _stage_player(rel: str, videos: list[tuple[str, str, str]], shifts: list[flo
     )
 
 
-def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None) -> str:
+def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None, in_memory: bool = False) -> str:
     """The player for a session whose cameras are sources (cameras.py): the
     session's own sound (its mix reference) is the clock, and every
     camera's own file follows it, placed by its alignment — file time
@@ -568,14 +568,19 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
     button. Atmospheric plays the phones' own recordings (their own mics)
     instead of the mix. Same STAGE interface as _stage_player, for the editor.
     `urls`: each camera's video, if they're not all in `rel` (a song's
-    cameras come from several sessions: song_video.py)."""
+    cameras come from several sessions: song_video.py). `in_memory`: each
+    video is downloaded whole first (two at a time) and played from memory
+    — for a song's small preview copies: a browser opens only six
+    connections to a server, and streaming ten videos at once leaves some
+    waiting forever, frozen."""
     import json as _json
     buttons = "".join(
         f"<button class='cam{' on' if i == 0 else ''}' onclick='STAGE.manual({i})'>{escape(cam.title)}</button>"
         for i, cam in enumerate(cameras)
     )
     angles = "".join(
-        f"<video src='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' preload='{'auto' if i == 0 else 'metadata'}' playsinline muted "
+        f"<video {'data-src' if in_memory else 'src'}='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' "
+        f"preload='{'auto' if i == 0 else 'metadata'}' playsinline muted "
         f"style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:{1 if i == 0 else 0}'></video>"
         for i, cam in enumerate(cameras)
     )
@@ -609,7 +614,7 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "document.querySelectorAll('input[name=st-audio]').forEach(function(r){r.checked=r.value===m;});}"
         "function live(T){var on={};on[shown]=1;if(follow.checked&&camAt){for(var d=0;d<=LEAD;d+=0.5)on[camAt(T+d)]=1;}else on[manual]=1;"
         "if(mode==='atmospheric')P.forEach(function(p,i){if(p[2])on[i]=1;});return on;}"
-        "function align(){var T=now(),on=live(T);V.forEach(function(v,i){var w=want(i,T);"
+        "function align(){var T=now(),on=live(T);V.forEach(function(v,i){if(!v.getAttribute('src'))return;var w=want(i,T);"
         "if(!on[i]||w<0||(v.duration&&w>v.duration)){if(!v.paused)v.pause();return;}if(v.preload!=='auto')v.preload='auto';"
         "if(v.seeking)return;"
         "var err=w-v.currentTime,ms=performance.now();"
@@ -631,6 +636,14 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "ready:function(cb){if(C.readyState>=1)cb();else C.addEventListener('loadedmetadata',function f(){C.removeEventListener('loadedmetadata',f);cb();});},"
         "element:function(){return document.getElementById('stage');}};"
         f"}})({_json.dumps(place)});</script>"
+        + ("<p id='st-load' class='small muted'></p><script>(function(){"
+           "var V=[].slice.call(document.querySelectorAll('#stage video')),done=0,next=0,el=document.getElementById('st-load');"
+           "function say(){el.textContent=done<V.length?'Loading camera videos into the browser: '+done+' of '+V.length+'…':'';}"
+           "function one(){var i=next++;if(i>=V.length)return;var v=V[i];"
+           "fetch(v.dataset.src).then(function(r){if(!r.ok)throw new Error(r.status);return r.blob();})"
+           ".then(function(b){v.src=URL.createObjectURL(b);v.preload='auto';},function(){v.src=v.dataset.src;})"
+           ".then(function(){done++;say();one();});}"
+           "say();one();one();})();</script>" if in_memory else "")
     )
 
 
@@ -1142,7 +1155,7 @@ def song_video_page(songs, song: str) -> str:
     songs.ensure_previews(song)
     shown, missing = songs.preview_cameras(song)
     urls = [_media_url(str(c.path.relative_to(songs.vault.root))) for c in shown]
-    player = _sources_player("", shown, _media_url(songs.rel(song, "audio.m4a")), urls)
+    player = _sources_player("", shown, _media_url(songs.rel(song, "audio.m4a")), urls, in_memory=not missing)
     if missing:
         # Small copies the browser can cut between quickly (song_video.py):
         # until they're all made, some play from their full-size originals.
