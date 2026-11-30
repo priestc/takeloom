@@ -217,7 +217,9 @@ class Songs:
         cams = self.cameras(song)
         shares = edit.checked_shares(shares, len(cams))
         total = float((self.state(song) or {}).get("duration") or 0.0)
-        return {"duration": total, "cuts": edit.auto_cuts(total, shares, every)}
+        # Takes are the groups: cut between instruments, then between each one's angles.
+        groups = [c.label.split("|", 1)[0] for c in cams]
+        return {"duration": total, "cuts": edit.auto_cuts(total, shares, every, groups=groups)}
 
     def plan(self, song: str) -> dict | None:
         try:

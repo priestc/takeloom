@@ -701,14 +701,16 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
 
 
 def timeline_editor(titles: list[str], plan: dict | None, status: dict, available: bool, final_url: str,
-                    api: dict, pub: dict | None = None, intro: str = "", next_html: str = "") -> str:
+                    api: dict, pub: dict | None = None, intro: str = "", next_html: str = "",
+                    every: int = 20) -> str:
     """The timeline editor (edit.py's plan): each camera's share of the time
     on screen (none is special), automatic cuts from those (edit.auto_cuts,
     on the server), a clickable strip to change any stretch, and Render;
     with publishing to YouTube if `pub`. Drives the STAGE player on the
     page. `api`: where it fetches ("fill" ends in ? or &, for its query),
     for a session (above) or a song (song_video.py). `next_html` is shown
-    once there's a rendered video."""
+    once there's a rendered video. `every`: the cut length Fill timeline
+    starts with, in seconds."""
     import json as _json
     done = status.get("state") == "done"
     final = (f"<p id='ed-final'>Final video: <a href='{final_url}'>{escape(final_url.rsplit('/', 1)[-1])}</a></p>"
@@ -723,7 +725,7 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
         "0 leaves it out). Click a stretch of the timeline to switch it to the next camera (the player shows "
         "it), then Render.</p>"
         "<table id='ed-shares' class='songs'></table>"
-        "<p>Change camera every <input id='ed-every' type='number' min='2' value='20' style='width:4em'> s "
+        f"<p>Change camera every <input id='ed-every' type='number' min='2' value='{every}' style='width:4em'> s "
         "<button onclick='edFill()'>Fill timeline</button> <span id='ed-fill' class='muted small'></span></p>"
         "<div id='ed-bar' style='display:flex;height:34px;border-radius:6px;overflow:hidden;"
         "border:1px solid var(--line);cursor:pointer'></div>"
@@ -1132,7 +1134,8 @@ def song_video_page(songs, song: str) -> str:
         _media_url(songs.rel(song, "video.mp4")),
         {"fill": f"/song/edit-fill?song={q}&", "status": f"/song/edit-status?song={q}", "render": f"/song/edit?song={q}"},
         None, intro="One video of the song from every camera of every take, cut automatically, with the song's "
-                    "own mixed audio underneath.", next_html=export_link)
+                    "own mixed audio underneath, cutting between the instruments and each one's angles in turn.",
+        next_html=export_link, every=2)
     return page(song, head + info + player + editor)
 
 

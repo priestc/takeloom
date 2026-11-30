@@ -158,26 +158,50 @@ def usable(camera: int, start: float, end: float) -> bool:
 
 
 def auto_cuts(total: float, shares: list[float], every: float,
-              usable: Callable[[int, float, float], bool] = usable) -> list[list]:
+              usable: Callable[[int, float, float], bool] = usable,
+              groups: list | None = None) -> list[list]:
     """A cut every `every` s, each stretch going to a camera by its share
     of the time (smooth weighted round-robin: interleaved evenly, never
     bunched), skipping any camera not `usable` for that stretch; runs of one
-    camera are merged. No camera is a base the others cut away from."""
+    camera are merged. No camera is a base the others cut away from.
+
+    `groups` (one key per camera — a song's takes, song_video.py) spreads
+    the cuts across groups first: each stretch goes to a group by the
+    groups' total shares, never the same group twice running while another
+    can be had, and within the group to its cameras in turn by their own
+    shares. Without it every camera is its own group."""
     cameras = [cam for cam, share in enumerate(shares) if share > 0] or list(range(len(shares)))
     if not cameras:
         return [[0.0, 0]]
+    keys = groups if groups is not None and len(groups) == len(shares) else list(range(len(shares)))
     weights = {cam: max(shares[cam], 0.0) or 1.0 for cam in cameras}
-    total_weight = sum(weights.values())
-    credit = {cam: 0.0 for cam in cameras}
+    members: dict = {}
+    for cam in cameras:
+        members.setdefault(keys[cam], []).append(cam)
+    group_weights = {g: sum(weights[c] for c in cams) for g, cams in members.items()}
+    total_weight = sum(group_weights.values())
+    credit = {g: 0.0 for g in members}
+    inner = {cam: 0.0 for cam in cameras}
     step = every if every > 0 else max(total, 1.0)
     cuts: list[list] = []
+    last_group = None
     t = 0.0
     while t < total or not cuts:
-        for cam in cameras:
-            credit[cam] += weights[cam]
-        candidates = [cam for cam in cameras if usable(cam, t, min(t + step, total))] or cameras
-        pick = max(candidates, key=lambda cam: credit[cam])
-        credit[pick] -= total_weight
+        end = min(t + step, total)
+        for g in members:
+            credit[g] += group_weights[g]
+        candidates = [g for g in members if any(usable(c, t, end) for c in members[g])] or list(members)
+        if groups is not None and len(candidates) > 1 and last_group in candidates:
+            candidates.remove(last_group)
+        group = max(candidates, key=lambda g: credit[g])
+        credit[group] -= total_weight
+        cams = [c for c in members[group] if usable(c, t, end)] or members[group]
+        group_total = sum(weights[c] for c in members[group])
+        for c in members[group]:
+            inner[c] += weights[c]
+        pick = max(cams, key=lambda c: inner[c])
+        inner[pick] -= group_total
+        last_group = group
         if not cuts or cuts[-1][1] != pick:
             cuts.append([round(t, 3), pick])
         t += step
