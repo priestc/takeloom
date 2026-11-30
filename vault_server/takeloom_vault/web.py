@@ -558,7 +558,10 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
     within about a frame. Only the camera on screen and the one the
     timeline cuts to next (LEAD s ahead, so it's already running when its
     cut comes) play; the rest stay paused — decoding every camera at once
-    (a song's can be ten phones' full-size videos) stalls them all. Shows one camera at a time: the one the
+    (a song's can be ten phones' full-size videos) stalls them all. And
+    only those buffer (preload='auto' once they're wanted, 'metadata' till
+    then): a browser opens six connections to a server, and ten videos
+    buffering at once leave the ones cut to later none. Shows one camera at a time: the one the
     editor's timeline says (Preview edit), or the one picked with its
     button. Atmospheric plays the phones' own recordings (their own mics)
     instead of the mix. Same STAGE interface as _stage_player, for the editor.
@@ -570,7 +573,7 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         for i, cam in enumerate(cameras)
     )
     angles = "".join(
-        f"<video src='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' preload='auto' playsinline muted "
+        f"<video src='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' preload='{'auto' if i == 0 else 'metadata'}' playsinline muted "
         f"style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:{1 if i == 0 else 0}'></video>"
         for i, cam in enumerate(cameras)
     )
@@ -605,7 +608,7 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "function live(T){var on={};on[shown]=1;if(follow.checked&&camAt){on[camAt(T)]=1;on[camAt(T+LEAD)]=1;}else on[manual]=1;"
         "if(mode==='atmospheric')P.forEach(function(p,i){if(p[2])on[i]=1;});return on;}"
         "function align(){var T=now(),on=live(T);V.forEach(function(v,i){var w=want(i,T);"
-        "if(!on[i]||w<0||(v.duration&&w>v.duration)){if(!v.paused)v.pause();return;}"
+        "if(!on[i]||w<0||(v.duration&&w>v.duration)){if(!v.paused)v.pause();return;}if(v.preload!=='auto')v.preload='auto';"
         "var err=w-v.currentTime;if(Math.abs(err)>0.15){v.currentTime=w;err=0;}"
         "v.playbackRate=(1/(1+P[i][1]))*(1+Math.max(-0.02,Math.min(0.02,err*0.5)));"
         "if(playing&&v.paused)v.play().catch(function(){});});}"
