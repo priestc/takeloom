@@ -25,6 +25,8 @@ the Completed Takes mixer.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -34,6 +36,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from . import edit, footer, youtube
@@ -51,6 +54,12 @@ VIDEO_FILE = "video.mp4"
 YOUTUBE_VIDEO = "video_youtube.mp4"
 YOUTUBE_RESULT = "youtube.json"
 DOWNLOAD_VIDEO = "download.mp4"
+PREVIEW_DIR = "preview"
+# The video mixer's preview copies: small, a keyframe every half second, so
+# the browser can cut between ten of them every 2 s (the originals are
+# phones' full-size videos, which it can't). Renders use the originals.
+PREVIEW_HEIGHT = 360
+PREVIEW_WORKERS = 3
 
 
 def song_key(song: str) -> str:
@@ -73,6 +82,7 @@ class Songs:
         self._mixing: dict[str, dict] = {}     # song -> {"state", "error"?}
         self._rendering: dict[str, dict] = {}  # song -> {"state", "progress", "error"?}
         self._publishing: dict[str, dict] = {}
+        self._previewing: dict[str, dict] = {}  # song -> {"done", "total"} while making them
         self._queue: list[str] = []
         self._wake = threading.Event()
         if self.available:
@@ -138,6 +148,7 @@ class Songs:
             self.log(f"Mixed {song!r}'s audio for its video: {len(used)} take(s), {state['duration']:.0f}s"
                      + (f" ({'; '.join(notes)})" if notes else ""))
             status = {"state": "done"}
+            self.ensure_previews(song)
         except Exception as e:  # noqa: BLE001 — shown on the page
             self.log(f"Mixing {song!r}'s audio failed: {e}")
             status = {"state": "failed", "error": str(e) if isinstance(e, EditError) else f"{type(e).__name__}: {e}"}
@@ -212,6 +223,93 @@ class Songs:
             cams.append(placed(str(ref.get("camera") or "camera"), name, directory / name,
                                -(float(ref.get("start_s") or 0.0) + at)))
         return cams
+
+    # --- the video mixer's preview copies ---
+
+    def _preview_plan(self, song: str) -> list[tuple[Camera, Path | None, float]]:
+        """Per camera: (it, its preview copy's path or None if it has no
+        picture in the song, where the copy starts in its original)."""
+        total = float((self.state(song) or {}).get("duration") or 0.0)
+        out = []
+        for cam in self.cameras(song):
+            start = max(0.0, cam.file_time(0.0))
+            end = cam.file_time(total) + 1.0
+            if end <= start:
+                out.append((cam, None, 0.0))
+                continue
+            st = cam.path.stat()
+            key = hashlib.sha256(json.dumps([str(cam.path), st.st_size, st.st_mtime_ns, round(start, 3),
+                                             round(end, 3), PREVIEW_HEIGHT]).encode()).hexdigest()[:20]
+            out.append((cam, self.dir(song) / PREVIEW_DIR / f"{key}.mp4", start))
+        return out
+
+    def preview_cameras(self, song: str) -> tuple[list[Camera], int]:
+        """The song's cameras as the preview plays them: each from its
+        preview copy where that's made (placed so song time still lands
+        on the same picture), else from its original. And how many copies
+        are still to make."""
+        cams, missing = [], 0
+        for cam, copy, start in self._preview_plan(song):
+            if copy is not None and copy.is_file():
+                cams.append(dataclasses.replace(cam, path=copy, file_zero_s=cam.file_zero_s + start * (1.0 + cam.drift)))
+            else:
+                cams.append(cam)
+                missing += copy is not None
+        return cams, missing
+
+    def preview_status(self, song: str) -> dict:
+        with self._lock:
+            status = dict(self._previewing.get(song) or {})
+        if status:
+            return {"state": "making", **status}
+        return {"state": "done", "missing": self.preview_cameras(song)[1]}
+
+    def ensure_previews(self, song: str) -> None:
+        """Make any preview copies the song's missing, in the background."""
+        plan = [(cam, copy, start) for cam, copy, start in self._preview_plan(song) if copy is not None and not copy.is_file()]
+        if not plan:
+            return
+        with self._lock:
+            if song in self._previewing:
+                return
+            self._previewing[song] = {"done": 0, "total": len(plan)}
+        threading.Thread(target=self._make_previews, args=(song, plan), name="song-previews", daemon=True).start()
+
+    def _make_previews(self, song: str, plan: list) -> None:
+        directory = self.dir(song) / PREVIEW_DIR
+        directory.mkdir(parents=True, exist_ok=True)
+        wanted = {copy.name for _c, copy, _s in self._preview_plan(song) if copy is not None}
+        for old in directory.glob("*.mp4"):
+            if old.name not in wanted:
+                old.unlink(missing_ok=True)  # for cameras or placements the song no longer has
+        total = float((self.state(song) or {}).get("duration") or 0.0)
+        nice = ["nice", "-n", "10"] if shutil.which("nice") else []
+        started = time.monotonic()
+
+        def make(item) -> None:
+            cam, copy, start = item
+            length = cam.file_time(total) + 1.0 - start
+            tmp = copy.with_name(f".partial-{copy.name}")
+            result = subprocess.run(
+                [*nice, "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", str(cam.path), "-t", f"{length:.6f}",
+                 "-an", "-vf", f"scale=-2:{PREVIEW_HEIGHT}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                 "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                 str(tmp)], capture_output=True, text=True)
+            if result.returncode == 0 and tmp.exists():
+                tmp.replace(copy)
+            else:
+                tmp.unlink(missing_ok=True)
+                self.log(f"Couldn't make {song!r}'s preview of {cam.title}: {(result.stderr or '').strip()[-200:]}")
+            with self._lock:
+                self._previewing[song]["done"] += 1
+
+        try:
+            with ThreadPoolExecutor(PREVIEW_WORKERS) as pool:
+                list(pool.map(make, plan))
+            self.log(f"Made {song!r}'s {len(plan)} preview video(s) in {time.monotonic() - started:.0f}s")
+        finally:
+            with self._lock:
+                self._previewing.pop(song, None)
 
     def fill(self, song: str, shares: list[float], every: float) -> dict:
         cams = self.cameras(song)

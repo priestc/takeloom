@@ -1139,8 +1139,22 @@ def song_video_page(songs, song: str) -> str:
     if not cams:
         return page(song, head + info + "<p class='banner'>None of this song's takes has video, so there's "
                     f"nothing to cut between. You can still export its audio.</p><p>{export_link}</p>")
-    urls = [_media_url(str(c.path.relative_to(songs.vault.root))) for c in cams]
-    player = _sources_player("", cams, _media_url(songs.rel(song, "audio.m4a")), urls)
+    songs.ensure_previews(song)
+    shown, missing = songs.preview_cameras(song)
+    urls = [_media_url(str(c.path.relative_to(songs.vault.root))) for c in shown]
+    player = _sources_player("", shown, _media_url(songs.rel(song, "audio.m4a")), urls)
+    if missing:
+        # Small copies the browser can cut between quickly (song_video.py):
+        # until they're all made, some play from their full-size originals.
+        player = (f"<p class='banner' id='pv-note'>Making preview videos ({len(cams) - missing} of {len(cams)} ready)… "
+                  "the preview may stutter until they're done; the page reloads itself then. The final render "
+                  "always uses the full-quality originals.</p>"
+                  f"<script>(function poll(){{fetch('/song/preview-status?song={q}').then(function(r){{return r.json();}})"
+                  ".then(function(s){if(s.state==='making'){document.getElementById('pv-note').textContent="
+                  "'Making preview videos ('+s.done+' of '+s.total+' made)… the preview may stutter until they\'re done; "
+                  "the page reloads itself then.';setTimeout(poll,3000);}else if(!s.missing)location.reload();"
+                  "else document.getElementById('pv-note').textContent=s.missing+' preview video(s) couldn\\'t be made "
+                  "(see the vault log): those cameras play from their originals.';});})();</script>") + player
     editor = timeline_editor(
         [c.title for c in cams], songs.plan(song), songs.render_status(song), songs.available,
         _media_url(songs.rel(song, "video.mp4")),

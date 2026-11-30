@@ -647,6 +647,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(songs.render_status(song))
         if what == "publish-status":
             return self._json(songs.publish_status(song))
+        if what == "preview-status":
+            return self._json(songs.preview_status(song))
         if what == "edit-fill":
             query = parse_qs(urlsplit(self.path).query)
             try:
