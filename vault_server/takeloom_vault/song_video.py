@@ -278,8 +278,12 @@ class Songs:
             name = str(ref.get("file") or "")
             if "/" in name or "\\" in name or name.startswith(".") or not (directory / name).is_file():
                 continue
+            # The take's sound is the file's instrument track from
+            # instrument_start_s (start_s is the mix track's, which sits a
+            # little earlier): the picture follows the instrument.
+            begins = ref.get("instrument_start_s", ref.get("start_s"))
             cams.append(placed(str(ref.get("camera") or "camera"), name, directory / name,
-                               -(float(ref.get("start_s") or 0.0) + at)))
+                               -(float(begins or 0.0) + at)))
         return cams
 
     # --- the video mixer's preview: one video, stitched from small copies ---
