@@ -547,7 +547,7 @@ def _stage_player(rel: str, videos: list[tuple[str, str, str]], shifts: list[flo
     )
 
 
-def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None, in_memory: bool = False) -> str:
+def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None) -> str:
     """The player for a session whose cameras are sources (cameras.py): the
     session's own sound (its mix reference) is the clock, and every
     camera's own file follows it, placed by its alignment — file time
@@ -568,18 +568,14 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
     button. Atmospheric plays the phones' own recordings (their own mics)
     instead of the mix. Same STAGE interface as _stage_player, for the editor.
     `urls`: each camera's video, if they're not all in `rel` (a song's
-    cameras come from several sessions: song_video.py). `in_memory`: each
-    video is downloaded whole first (two at a time) and played from memory
-    — for a song's small preview copies: a browser opens only six
-    connections to a server, and streaming ten videos at once leaves some
-    waiting forever, frozen."""
+    cameras come from several sessions: song_video.py)."""
     import json as _json
     buttons = "".join(
         f"<button class='cam{' on' if i == 0 else ''}' onclick='STAGE.manual({i})'>{escape(cam.title)}</button>"
         for i, cam in enumerate(cameras)
     )
     angles = "".join(
-        f"<video {'data-src' if in_memory else 'src'}='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' "
+        f"<video src='{urls[i] if urls else _media_url(rel + '/' + cam.path.name)}' "
         f"preload='{'auto' if i == 0 else 'metadata'}' playsinline muted "
         f"style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:{1 if i == 0 else 0}'></video>"
         for i, cam in enumerate(cameras)
@@ -614,7 +610,7 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "document.querySelectorAll('input[name=st-audio]').forEach(function(r){r.checked=r.value===m;});}"
         "function live(T){var on={};on[shown]=1;if(follow.checked&&camAt){for(var d=0;d<=LEAD;d+=0.5)on[camAt(T+d)]=1;}else on[manual]=1;"
         "if(mode==='atmospheric')P.forEach(function(p,i){if(p[2])on[i]=1;});return on;}"
-        "function align(){var T=now(),on=live(T);V.forEach(function(v,i){if(!v.getAttribute('src'))return;var w=want(i,T);"
+        "function align(){var T=now(),on=live(T);V.forEach(function(v,i){var w=want(i,T);"
         "if(!on[i]||w<0||(v.duration&&w>v.duration)){if(!v.paused)v.pause();return;}if(v.preload!=='auto')v.preload='auto';"
         "if(v.seeking)return;"
         "var err=w-v.currentTime,ms=performance.now();"
@@ -636,14 +632,6 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "ready:function(cb){if(C.readyState>=1)cb();else C.addEventListener('loadedmetadata',function f(){C.removeEventListener('loadedmetadata',f);cb();});},"
         "element:function(){return document.getElementById('stage');}};"
         f"}})({_json.dumps(place)});</script>"
-        + ("<p id='st-load' class='small muted'></p><script>(function(){"
-           "var V=[].slice.call(document.querySelectorAll('#stage video')),done=0,next=0,el=document.getElementById('st-load');"
-           "function say(){el.textContent=done<V.length?'Loading camera videos into the browser: '+done+' of '+V.length+'…':'';}"
-           "function one(){var i=next++;if(i>=V.length)return;var v=V[i];"
-           "fetch(v.dataset.src).then(function(r){if(!r.ok)throw new Error(r.status);return r.blob();})"
-           ".then(function(b){v.src=URL.createObjectURL(b);v.preload='auto';},function(){v.src=v.dataset.src;})"
-           ".then(function(){done++;say();one();});}"
-           "say();one();one();})();</script>" if in_memory else "")
     )
 
 
@@ -779,7 +767,7 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
         "document.getElementById('ed-fill').textContent='…';"
         "fetch(ED.api.fill+q).then(function(r){return r.json();})"
         ".then(function(j){document.getElementById('ed-fill').textContent=j.error||'';if(j.cuts){edCuts=j.cuts;edDraw();}});}"
-        "function edDraw(){var b=document.getElementById('ed-bar'),d=edDur();b.innerHTML='';if(!d)return;"
+        "function edDraw(){var b=document.getElementById('ed-bar'),d=edDur();b.innerHTML='';if(!d)return;if(STAGE.changed)STAGE.changed(edCuts);"
         "edCuts.forEach(function(c,i){var e=i+1<edCuts.length?edCuts[i+1][0]:d,s=document.createElement('div');"
         "s.style.flex=Math.max(e-c[0],0)+' 0 0';s.style.background=ED.colors[c[1]%ED.colors.length];"
         "s.style.borderRight='1px solid rgba(255,255,255,.6)';"
@@ -1135,6 +1123,65 @@ def _song_steps(song: str, at: str) -> str:
         f"<b>{label}</b>" if key == at else f"<a href='{href}'>{label}</a>" for key, label, href in steps) + "</p>"
 
 
+def _song_player(song: str, titles: list[str], total: float) -> str:
+    """The song video mixer's player: one video, the timeline as it stands
+    stitched on the vault from small copies of every camera (song_video.py's
+    build_preview), rebuilt a moment after the timeline changes and swapped
+    in where it was playing. The STAGE interface timeline_editor drives."""
+    import json as _json
+    config = _json.dumps({"song": song, "titles": titles, "total": total}).replace("</", "<\\/")
+    return (
+        "<div id='stage' style='position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:6px;overflow:hidden'>"
+        "<video id='sp-video' playsinline preload='auto' style='width:100%;height:100%;object-fit:contain'></video>"
+        "<div id='sp-wait' style='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;"
+        "color:#fff;font-size:1.1em;text-align:center;padding:1em'></div></div>"
+        "<div style='display:flex;gap:.6em;align-items:center;margin:.4em 0'>"
+        "<button id='st-play' onclick='STAGE.toggle()' style='min-width:3em'>▶</button>"
+        "<input id='st-seek' type='range' min='0' max='1000' value='0' style='flex:1'>"
+        "<span id='st-time' class='small muted'>0:00</span></div>"
+        "<p class='small'><span id='sp-cam' class='muted'></span> <span id='sp-status' class='muted'></span></p>"
+        f"<script>var SP={config};</script>"
+        "<script>var STAGE=(function(){"
+        "var v=document.getElementById('sp-video'),seekEl=document.getElementById('st-seek'),wait=document.getElementById('sp-wait'),"
+        "st=document.getElementById('sp-status'),camEl=document.getElementById('sp-cam');"
+        "var camAt=null,cuts=null,timer=null,seq=0,drag=false,want=0,playWanted=false,current='';"
+        "function fmt(t){t=Math.max(0,Math.round(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}"
+        "function now(){return v.getAttribute('src')?v.currentTime:want;}"
+        "function shares(){return (window.edShares&&edShares.length==SP.titles.length)?edShares:SP.titles.map(function(){return 1;});}"
+        "function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})"
+        ".then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.statusText);return j;});});}"
+        # Ask for the timeline as a video; while the camera copies are still
+        # being made, say so and ask again.
+        "function build(){if(!cuts)return;var my=++seq;st.textContent='Updating preview…';"
+        "post('/song/preview?song='+encodeURIComponent(SP.song),{cuts:cuts,shares:shares()}).then(function(j){if(my!==seq)return;"
+        "if(j.state==='making'||j.state==='missing'){var m=j.state==='making'?'Getting the cameras ready for the preview ('+j.done+' of '+j.total+')…':"
+        "'Getting the cameras ready for the preview…';if(!v.getAttribute('src'))wait.textContent=m;st.textContent=m;setTimeout(build,3000);return;}"
+        "swap('/media/'+j.url.split('/').map(encodeURIComponent).join('/'));},"
+        "function(e){if(my===seq)st.textContent='Couldn\\'t update the preview: '+e.message;});}"
+        "function swap(url){if(url===current){st.textContent='';return;}current=url;"
+        "var t=now(),go=playWanted;v.src=url;wait.textContent='';"
+        "v.addEventListener('loadedmetadata',function f(){v.removeEventListener('loadedmetadata',f);v.currentTime=t;if(go)v.play().catch(function(){});"
+        "st.textContent='';},{once:true});}"
+        "function changed(c){cuts=c.map(function(x){return [x[0],x[1]];});clearTimeout(timer);timer=setTimeout(build,500);}"
+        "function frame(){var T=now();if(!drag&&SP.total)seekEl.value=Math.round(1000*T/SP.total);"
+        "document.getElementById('st-time').textContent=fmt(T)+' / '+fmt(SP.total);"
+        "document.getElementById('st-play').textContent=playWanted?'❚❚':'▶';"
+        "if(camAt)camEl.textContent='Now: '+SP.titles[camAt(T)];requestAnimationFrame(frame);}"
+        "function seek(T){T=Math.max(0,Math.min(SP.total,T));want=T;if(v.getAttribute('src'))v.currentTime=T;}"
+        "function play(){playWanted=true;if(v.getAttribute('src'))v.play().catch(function(){});}"
+        "function pause(){playWanted=false;v.pause();}"
+        "seekEl.addEventListener('input',function(){drag=true;seek(seekEl.value/1000*SP.total);});"
+        "seekEl.addEventListener('change',function(){drag=false;});"
+        "v.addEventListener('ended',function(){playWanted=false;});"
+        "wait.textContent='Making the preview…';requestAnimationFrame(frame);"
+        "return{duration:function(){return SP.total;},seek:seek,play:play,pause:pause,"
+        "toggle:function(){playWanted?pause():play();},setCamAt:function(f){camAt=f;},setAudio:function(){},"
+        "audio:function(){return 'processed';},manual:function(){},following:function(){return true;},"
+        "ready:function(cb){cb();},element:function(){return document.getElementById('stage');},changed:changed};"
+        "})();</script>"
+    )
+
+
 def song_video_page(songs, song: str) -> str:
     """Step 2: the session video mixer, with every camera of every take."""
     state = songs.state(song)
@@ -1153,21 +1200,7 @@ def song_video_page(songs, song: str) -> str:
         return page(song, head + info + "<p class='banner'>None of this song's takes has video, so there's "
                     f"nothing to cut between. You can still export its audio.</p><p>{export_link}</p>")
     songs.ensure_previews(song)
-    shown, missing = songs.preview_cameras(song)
-    urls = [_media_url(str(c.path.relative_to(songs.vault.root))) for c in shown]
-    player = _sources_player("", shown, _media_url(songs.rel(song, "audio.m4a")), urls, in_memory=not missing)
-    if missing:
-        # Small copies the browser can cut between quickly (song_video.py):
-        # until they're all made, some play from their full-size originals.
-        player = (f"<p class='banner' id='pv-note'>Making preview videos ({len(cams) - missing} of {len(cams)} ready)… "
-                  "the preview may stutter until they're done; the page reloads itself then. The final render "
-                  "always uses the full-quality originals.</p>"
-                  f"<script>(function poll(){{fetch('/song/preview-status?song={q}').then(function(r){{return r.json();}})"
-                  ".then(function(s){if(s.state==='making'){document.getElementById('pv-note').textContent="
-                  "'Making preview videos ('+s.done+' of '+s.total+' made)… the preview may stutter until they\'re done; "
-                  "the page reloads itself then.';setTimeout(poll,3000);}else if(!s.missing)location.reload();"
-                  "else document.getElementById('pv-note').textContent=s.missing+' preview video(s) couldn\\'t be made "
-                  "(see the vault log): those cameras play from their originals.';});})();</script>") + player
+    player = _song_player(song, [c.title for c in cams], float(state["duration"]))
     editor = timeline_editor(
         [c.title for c in cams], songs.plan(song), songs.render_status(song), songs.available,
         _media_url(songs.rel(song, "video.mp4")),

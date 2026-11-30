@@ -25,7 +25,6 @@ the Completed Takes mixer.
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import math
@@ -63,11 +62,13 @@ TARGET_LUFS = -14.0
 PEAK_CEILING_DB = -3.0  # sample peak; leaves true peak about -1 dBTP
 MAX_GAIN_DB = 30.0
 PREVIEW_DIR = "preview"
-# The video mixer's preview copies: small, a keyframe every half second, so
-# the browser can cut between ten of them every 2 s (the originals are
-# phones' full-size videos, which it can't). Renders use the originals.
-PREVIEW_HEIGHT = 360
+# The video mixer's preview (see build_preview): small copies of each camera
+# on the song's clock, joined into one video. Renders use the originals.
+PREVIEW_VERSION = 2
+PREVIEW_SIZE = (640, 360)
+PREVIEW_GRID = 0.5   # s: a keyframe every this often; preview cuts land on it
 PREVIEW_WORKERS = 3
+PREVIEW_KEEP = 4     # stitched previews kept per song
 
 
 def song_key(song: str) -> str:
@@ -130,6 +131,7 @@ class Songs:
         self._rendering: dict[str, dict] = {}  # song -> {"state", "progress", "error"?}
         self._publishing: dict[str, dict] = {}
         self._previewing: dict[str, dict] = {}  # song -> {"done", "total"} while making them
+        self._durations: dict[tuple, float] = {}  # (path, size, mtime) -> video length
         self._queue: list[str] = []
         self._wake = threading.Event()
         if self.available:
@@ -280,49 +282,48 @@ class Songs:
                                -(float(ref.get("start_s") or 0.0) + at)))
         return cams
 
-    # --- the video mixer's preview copies ---
+    # --- the video mixer's preview: one video, stitched from small copies ---
+    #
+    # Each camera gets a small copy on the song's own clock (copy time =
+    # song time: black where the camera has no picture, its drift taken
+    # out), every one encoded alike with a keyframe every PREVIEW_GRID s and
+    # no B-frames. A timeline whose cuts fall on that grid is then just
+    # those copies' pieces joined without re-encoding (the concat demuxer's
+    # inpoint/outpoint), plus the song's audio: a couple of seconds for a
+    # whole song, so the preview is rebuilt whenever the timeline changes
+    # and the browser only ever plays one ordinary video.
 
-    def _preview_plan(self, song: str) -> list[tuple[Camera, Path | None, float]]:
-        """Per camera: (it, its preview copy's path or None if it has no
-        picture in the song, where the copy starts in its original)."""
+    def _camera_span(self, cam: Camera) -> tuple[float, float]:
+        """(first, last) song time with picture from `cam`."""
+        st = cam.path.stat()
+        key = (str(cam.path), st.st_size, st.st_mtime_ns)
+        if key not in self._durations:
+            from .cameras import duration
+            self._durations[key] = duration(cam.path)
+        first = cam.file_zero_s  # where its file's time 0 falls in the song
+        return first, first + self._durations[key] * (1.0 + cam.drift)
+
+    def _copies(self, song: str) -> list[tuple[Camera, Path, tuple[float, float]]]:
         total = float((self.state(song) or {}).get("duration") or 0.0)
         out = []
         for cam in self.cameras(song):
-            start = max(0.0, cam.file_time(0.0))
-            end = cam.file_time(total) + 1.0
-            if end <= start:
-                out.append((cam, None, 0.0))
-                continue
             st = cam.path.stat()
-            key = hashlib.sha256(json.dumps([str(cam.path), st.st_size, st.st_mtime_ns, round(start, 3),
-                                             round(end, 3), PREVIEW_HEIGHT]).encode()).hexdigest()[:20]
-            out.append((cam, self.dir(song) / PREVIEW_DIR / f"{key}.mp4", start))
+            key = hashlib.sha256(json.dumps([PREVIEW_VERSION, str(cam.path), st.st_size, st.st_mtime_ns,
+                                             round(cam.file_zero_s, 4), cam.drift, round(total, 3)]).encode()).hexdigest()[:20]
+            out.append((cam, self.dir(song) / PREVIEW_DIR / f"{key}.mp4", self._camera_span(cam)))
         return out
-
-    def preview_cameras(self, song: str) -> tuple[list[Camera], int]:
-        """The song's cameras as the preview plays them: each from its
-        preview copy where that's made (placed so song time still lands
-        on the same picture), else from its original. And how many copies
-        are still to make."""
-        cams, missing = [], 0
-        for cam, copy, start in self._preview_plan(song):
-            if copy is not None and copy.is_file():
-                cams.append(dataclasses.replace(cam, path=copy, file_zero_s=cam.file_zero_s + start * (1.0 + cam.drift)))
-            else:
-                cams.append(cam)
-                missing += copy is not None
-        return cams, missing
 
     def preview_status(self, song: str) -> dict:
         with self._lock:
             status = dict(self._previewing.get(song) or {})
         if status:
             return {"state": "making", **status}
-        return {"state": "done", "missing": self.preview_cameras(song)[1]}
+        missing = sum(1 for _c, copy, _s in self._copies(song) if not copy.is_file())
+        return {"state": "done" if not missing else "missing", "missing": missing}
 
     def ensure_previews(self, song: str) -> None:
-        """Make any preview copies the song's missing, in the background."""
-        plan = [(cam, copy, start) for cam, copy, start in self._preview_plan(song) if copy is not None and not copy.is_file()]
+        """Make any of the song's camera copies that are missing, in the background."""
+        plan = [item for item in self._copies(song) if not item[1].is_file()]
         if not plan:
             return
         with self._lock:
@@ -334,38 +335,104 @@ class Songs:
     def _make_previews(self, song: str, plan: list) -> None:
         directory = self.dir(song) / PREVIEW_DIR
         directory.mkdir(parents=True, exist_ok=True)
-        wanted = {copy.name for _c, copy, _s in self._preview_plan(song) if copy is not None}
+        wanted = {copy.name for _c, copy, _s in self._copies(song)}
         for old in directory.glob("*.mp4"):
-            if old.name not in wanted:
-                old.unlink(missing_ok=True)  # for cameras or placements the song no longer has
+            if old.name not in wanted and not old.name.startswith("cut-"):
+                old.unlink(missing_ok=True)  # cameras or placements the song no longer has
         total = float((self.state(song) or {}).get("duration") or 0.0)
         nice = ["nice", "-n", "10"] if shutil.which("nice") else []
         started = time.monotonic()
+        w, h = PREVIEW_SIZE
 
         def make(item) -> None:
-            cam, copy, start = item
-            length = cam.file_time(total) + 1.0 - start
+            cam, copy, _span = item
+            start = max(0.0, cam.file_time(0.0))  # in its file, where the song starts (or its own start)
+            lead = max(0.0, cam.file_zero_s)       # song time before it has picture
+            vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                  f"setpts=(PTS-STARTPTS)*{1.0 + cam.drift:.9f},fps={edit.FPS},"
+                  f"tpad=start_duration={lead:.6f}:start_mode=add:stop_duration={total + 5:.3f}:stop_mode=add:color=black")
             tmp = copy.with_name(f".partial-{copy.name}")
             result = subprocess.run(
-                [*nice, "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", str(cam.path), "-t", f"{length:.6f}",
-                 "-an", "-vf", f"scale=-2:{PREVIEW_HEIGHT}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
-                 "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                 str(tmp)], capture_output=True, text=True)
+                [*nice, "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", str(cam.path), "-an", "-vf", vf,
+                 "-t", f"{total:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
+                 "-profile:v", "main", "-bf", "0", "-g", str(round(edit.FPS * PREVIEW_GRID)),
+                 "-keyint_min", str(round(edit.FPS * PREVIEW_GRID)), "-sc_threshold", "0",
+                 "-force_key_frames", f"expr:gte(t,n_forced*{PREVIEW_GRID})", "-video_track_timescale", "90000",
+                 "-movflags", "+faststart", str(tmp)], capture_output=True, text=True)
             if result.returncode == 0 and tmp.exists():
                 tmp.replace(copy)
             else:
                 tmp.unlink(missing_ok=True)
-                self.log(f"Couldn't make {song!r}'s preview of {cam.title}: {(result.stderr or '').strip()[-200:]}")
+                self.log(f"Couldn't make {song!r}'s preview copy of {cam.title}: {(result.stderr or '').strip()[-200:]}")
             with self._lock:
                 self._previewing[song]["done"] += 1
 
         try:
             with ThreadPoolExecutor(PREVIEW_WORKERS) as pool:
                 list(pool.map(make, plan))
-            self.log(f"Made {song!r}'s {len(plan)} preview video(s) in {time.monotonic() - started:.0f}s")
+            self.log(f"Made {song!r}'s {len(plan)} preview copies in {time.monotonic() - started:.0f}s")
         finally:
             with self._lock:
                 self._previewing.pop(song, None)
+
+    def build_preview(self, song: str, cuts: list, shares: list) -> dict:
+        """The timeline as one preview video: {"url"} (made in a couple of
+        seconds, or reused if it's been made already), or {"state":
+        "making", ...} while the camera copies are still being made. Cut
+        times are taken to the nearest PREVIEW_GRID s; a stretch whose
+        camera has no picture shows another (most screen time first), as
+        the render does."""
+        state = self.state(song)
+        if state is None:
+            raise ValueError("mix the song's audio first")
+        copies = self._copies(song)
+        if any(not copy.is_file() for _c, copy, _s in copies):
+            self.ensure_previews(song)
+            return self.preview_status(song)
+        plan = edit.checked_plan({"shares": shares, "cuts": cuts, "audio": "processed"}, len(copies))
+        grid = PREVIEW_GRID
+        total = math.floor(float(state["duration"]) / grid) * grid
+        bounds = [min(total, round(t / grid) * grid) for t, _cam in plan["cuts"]] + [total]
+        fallback = sorted(range(len(copies)), key=lambda c: -plan["shares"][c])
+        pieces: list[list] = []
+        for (start, end), (_t, cam) in zip(zip(bounds, bounds[1:]), plan["cuts"]):
+            if end <= start:
+                continue
+            for candidate in [cam] + [c for c in fallback if c != cam]:
+                first, last = copies[candidate][2]
+                if first <= start < last:
+                    cam = candidate
+                    break
+            if pieces and pieces[-1][2] == cam and abs(pieces[-1][1] - start) < 1e-9:
+                pieces[-1][1] = end
+            else:
+                pieces.append([start, end, cam])
+        key = hashlib.sha256(json.dumps([[a, b, copies[c][1].name] for a, b, c in pieces]).encode()).hexdigest()[:16]
+        directory = self.dir(song) / PREVIEW_DIR
+        out = directory / f"cut-{key}.mp4"
+        if not out.is_file():
+            listing = directory / f".cut-{key}.txt"
+            listing.write_text("".join(f"file '{copies[c][1].name}'\ninpoint {a:.3f}\noutpoint {b:.3f}\n"
+                                       for a, b, c in pieces))
+            tmp = directory / f".partial-cut-{key}.mp4"
+            try:
+                result = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing.name,
+                     "-i", str(self.dir(song) / AUDIO_M4A), "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                     "-t", f"{total:.3f}", "-movflags", "+faststart", tmp.name],
+                    cwd=directory, capture_output=True, text=True)
+            finally:
+                listing.unlink(missing_ok=True)
+            if result.returncode != 0 or not tmp.exists():
+                tmp.unlink(missing_ok=True)
+                raise ValueError(f"couldn't make the preview: {(result.stderr or '').strip()[-300:]}")
+            tmp.replace(out)
+            # Keep only the latest few.
+            for old in sorted(directory.glob("cut-*.mp4"), key=lambda p: p.stat().st_mtime)[:-PREVIEW_KEEP]:
+                old.unlink(missing_ok=True)
+        else:
+            out.touch()
+        return {"state": "done", "url": self.rel(song, f"{PREVIEW_DIR}/{out.name}")}
 
     def fill(self, song: str, shares: list[float], every: float) -> dict:
         cams = self.cameras(song)

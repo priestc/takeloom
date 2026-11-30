@@ -64,7 +64,7 @@ Browser UI:
     POST /completed/mix|preferred-take|trim|working-title|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
                                  GET /song/prepare-status|edit-status|edit-fill|publish-status?song=,
-                                 POST /song/prepare|download|publish, /song/edit?song=
+                                 POST /song/prepare|download|publish, /song/edit|preview?song=
     GET  /clients                paired devices
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
                                  camera_hub.py's node_rpc); POST /nodes/<id>/upload?name= a file for one
@@ -675,6 +675,8 @@ class _Handler(BaseHTTPRequestHandler):
                 status = songs.save_and_render(song, body)
                 log(f"Video of {song!r} saved from {self.ip}; rendering")
                 return self._json(status)
+            if what == "preview":
+                return self._json(songs.build_preview(self._song_query(), body.get("cuts") or [], body.get("shares") or []))
             if what == "download":
                 return self._json(songs.download(str(body.get("song") or ""), str(body.get("kind") or "")))
             if what == "publish":
