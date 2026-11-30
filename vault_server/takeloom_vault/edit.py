@@ -98,13 +98,13 @@ def footer_filters(entries: list[list], start: float, end: float, camera: str, h
     return ",".join(parts)
 
 
-def watermark_filter(width: int, height: int) -> str:
-    """The logo (input 1) scaled to LOGO_WIDTH of the frame, made a little
+def watermark_filter(width: int, height: int, logo_input: int = 1) -> str:
+    """The logo (input `logo_input`) scaled to LOGO_WIDTH of the frame, made a little
     translucent and laid over [v] in the top right corner, as [out]: kept
     clear of the footer along the bottom."""
     logo_w = max(64, round(width * LOGO_WIDTH))
     margin = max(8, height // 32)
-    return (f"[1:v]scale={logo_w}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={LOGO_OPACITY}[logo];"
+    return (f"[{logo_input}:v]scale={logo_w}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={LOGO_OPACITY}[logo];"
             f"[v][logo]overlay=W-w-{margin}:{margin}:format=auto[out]")
 
 

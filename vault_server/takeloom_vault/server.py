@@ -63,7 +63,7 @@ Browser UI:
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
     POST /completed/mix|preferred-take|trim|working-title|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
-                                 GET /song/prepare-status|edit-status|edit-fill|publish-status?song=,
+                                 GET /song/prepare-status|edit-status|edit-fill|publish-status|frame?song=,
                                  POST /song/prepare|download|publish, /song/edit|preview?song=
     GET  /clients                paired devices
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
@@ -82,6 +82,7 @@ from __future__ import annotations
 import datetime
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import re
@@ -654,9 +655,19 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 shares = [float(x) for x in (query.get("shares") or [""])[0].split(",") if x]
                 every = min(max(float((query.get("every") or ["30"])[0]), 2.0), 3600.0)
-                return self._json(songs.fill(song, shares, every))
+                sources = json.loads(query["sources"][0]) if query.get("sources") else None
+                return self._json(songs.fill(song, shares, every, sources))
             except ValueError as e:
+                return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        if what == "frame":
+            query = parse_qs(urlsplit(self.path).query)
+            try:
+                camera = int((query.get("camera") or [""])[0])
+                t = float(query["t"][0]) if query.get("t") else None
+                jpeg = songs.frame(song, camera, t if t is not None and math.isfinite(t) else None)
+            except (ValueError, OSError) as e:
                 raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+            return self._send(HTTPStatus.OK, jpeg, "image/jpeg", {"Cache-Control": "max-age=300"})
         raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
 
     def _song_post(self, what: str) -> None:
@@ -676,7 +687,8 @@ class _Handler(BaseHTTPRequestHandler):
                 log(f"Video of {song!r} saved from {self.ip}; rendering")
                 return self._json(status)
             if what == "preview":
-                return self._json(songs.build_preview(self._song_query(), body.get("cuts") or [], body.get("shares") or []))
+                return self._json(songs.build_preview(self._song_query(), body.get("cuts") or [], body.get("shares") or [],
+                                                      body.get("sources")))
             if what == "download":
                 return self._json(songs.download(str(body.get("song") or ""), str(body.get("kind") or "")))
             if what == "publish":

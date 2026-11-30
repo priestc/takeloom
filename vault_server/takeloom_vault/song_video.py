@@ -64,11 +64,12 @@ MAX_GAIN_DB = 30.0
 PREVIEW_DIR = "preview"
 # The video mixer's preview (see build_preview): small copies of each camera
 # on the song's clock, joined into one video. Renders use the originals.
-PREVIEW_VERSION = 2
+PREVIEW_VERSION = 3
 PREVIEW_SIZE = (640, 360)
 PREVIEW_GRID = 0.5   # s: a keyframe every this often; preview cuts land on it
 PREVIEW_WORKERS = 3
 PREVIEW_KEEP = 4     # stitched previews kept per song
+PREVIEW_DAYS = 14    # a source's copy is dropped this long after a preview last used it
 
 
 def song_key(song: str) -> str:
@@ -117,6 +118,121 @@ def normalize(src: Path, out: Path) -> dict:
 def artists_text(names: list[str]) -> str:
     names = [n for n in names if n]
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " & " + names[-1] if names else ""
+
+
+# --- sources: what the timeline cuts between ---
+#
+# The song's plan (edit.json) names sources, not cameras: {"sources": [...],
+# "shares": [per source], "cuts": [[t, source], ...]}. The first sources are
+# the cameras themselves, one each, in cameras()'s order; any after them are
+# split screens. A source is {"layout", "cells": [{"camera", "zoom", "x",
+# "y"}], "on"}: each cell a camera cropped to the cell's shape, `zoom` times
+# closer in than the largest such crop that fits, panned by x, y (0..1: where
+# the crop sits in the spare room, 0.5 centred). A camera's own source at
+# zoom 1 is the whole picture, letterboxed if it's another shape, as ever.
+# A source that's off is never cut to (nor filled in for one with no picture).
+
+LAYOUTS = {  # cells as (x, y, width, height), fractions of the frame
+    "single": [(0.0, 0.0, 1.0, 1.0)],
+    "side": [(0.0, 0.0, 0.5, 1.0), (0.5, 0.0, 0.5, 1.0)],
+    "stack": [(0.0, 0.0, 1.0, 0.5), (0.0, 0.5, 1.0, 0.5)],
+    "three": [(0.0, 0.0, 1 / 3, 1.0), (1 / 3, 0.0, 1 / 3, 1.0), (2 / 3, 0.0, 1 / 3, 1.0)],
+    "grid": [(0.0, 0.0, 0.5, 0.5), (0.5, 0.0, 0.5, 0.5), (0.0, 0.5, 0.5, 0.5), (0.5, 0.5, 0.5, 0.5)],
+}
+LAYOUT_NAMES = {"side": "Side by side", "stack": "One above the other", "three": "Three across",
+                "grid": "Four in a grid"}
+MAX_ZOOM = 4.0
+MAX_SOURCES = 64
+
+
+def default_sources(cameras: int) -> list[dict]:
+    return [{"layout": "single", "cells": [{"camera": c, "zoom": 1.0, "x": 0.5, "y": 0.5}], "on": True}
+            for c in range(cameras)]
+
+
+def _number(value, low: float, high: float, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"bad {what}")
+    return round(min(high, max(low, float(value))), 3)
+
+
+def checked_sources(raw, cameras: int) -> list[dict]:
+    """The sources, validated (see above): one per camera first, in order,
+    then split screens. None: the cameras' own. Raises ValueError."""
+    if raw is None:
+        return default_sources(cameras)
+    if not isinstance(raw, list) or len(raw) < cameras or len(raw) > MAX_SOURCES:
+        raise ValueError("bad video sources")
+    out = []
+    for i, src in enumerate(raw):
+        if not isinstance(src, dict):
+            raise ValueError("bad video source")
+        layout = src.get("layout")
+        cells = src.get("cells")
+        if layout not in LAYOUTS or (layout == "single") != (i < cameras):
+            raise ValueError("bad video source layout")
+        if not isinstance(cells, list) or len(cells) != len(LAYOUTS[layout]):
+            raise ValueError("a split screen needs a camera for each part")
+        checked = []
+        for cell in cells:
+            if not isinstance(cell, dict):
+                raise ValueError("bad split screen part")
+            cam = cell.get("camera")
+            if isinstance(cam, bool) or not isinstance(cam, int) or not 0 <= cam < cameras or (i < cameras and cam != i):
+                raise ValueError("bad source camera")
+            checked.append({"camera": cam, "zoom": _number(cell.get("zoom", 1.0), 1.0, MAX_ZOOM, "zoom"),
+                            "x": _number(cell.get("x", 0.5), 0.0, 1.0, "pan"),
+                            "y": _number(cell.get("y", 0.5), 0.0, 1.0, "pan")})
+        out.append({"layout": layout, "cells": checked, "on": src.get("on") is not False})
+    return out
+
+
+def checked_song_plan(plan: dict, cameras: int) -> dict:
+    """edit.checked_plan over the plan's sources, with them in it, and an off
+    source's share 0. Raises ValueError."""
+    sources = checked_sources(plan.get("sources"), cameras)
+    out = edit.checked_plan(plan, len(sources))
+    out["shares"] = [share if src["on"] else 0.0 for share, src in zip(out["shares"], sources)]
+    if not any(src["on"] for src in sources):
+        raise ValueError("use at least one video source")
+    out["sources"] = sources
+    return out
+
+
+def source_title(src: dict, cams: list[Camera]) -> str:
+    return " + ".join(cams[cell["camera"]].title for cell in src["cells"])
+
+
+def cell_rects(layout: str, width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """Each cell of a layout in pixels (x, y, w, h), on even numbers."""
+    def even(v: float) -> int:
+        return int(round(v / 2)) * 2
+    return [(even(fx * width), even(fy * height), even((fx + fw) * width) - even(fx * width),
+             even((fy + fh) * height) - even(fy * height)) for fx, fy, fw, fh in LAYOUTS[layout]]
+
+
+def cell_filter(cell: dict, single: bool, w: int, h: int) -> str:
+    """One camera's picture into a w x h cell: the crop its zoom and pan say,
+    scaled to fill the cell (the whole picture, letterboxed, for a camera's
+    own source at zoom 1)."""
+    if single and cell["zoom"] <= 1.0:
+        return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    aspect, zoom = w / h, cell["zoom"]
+    return (f"crop=w='min(iw,ih*{aspect:.6f})/{zoom:.4f}':h='min(iw,ih*{aspect:.6f})/{aspect:.6f}/{zoom:.4f}':"
+            f"x='(iw-ow)*{cell['x']:.4f}':y='(ih-oh)*{cell['y']:.4f}',scale={w}:{h},setsar=1")
+
+
+def compose(chains: list[tuple[str, tuple[int, int, int, int]]], width: int, height: int, out: str) -> str:
+    """A filter graph laying each (filter chain, cell rect) over black, as
+    [out]: just the one chain when it fills the frame."""
+    if len(chains) == 1 and chains[0][1] == (0, 0, width, height):
+        return f"{chains[0][0]},format=yuv420p[{out}]"
+    parts = [f"color=c=black:s={width}x{height}:r={edit.FPS}[b0]"]
+    for i, (chain, (x, y, _w, _h)) in enumerate(chains):
+        parts.append(f"{chain}[c{i}]")
+        parts.append(f"[b{i}][c{i}]overlay={x}:{y}:eof_action=pass[b{i + 1}]")
+    parts.append(f"[b{len(chains)}]format=yuv420p[{out}]")
+    return ";".join(parts)
 
 
 class Songs:
@@ -206,7 +322,6 @@ class Songs:
                      f"{level['before']} -> {level['after']} LUFS ({level['gain_db']:+} dB)"
                      + (f" ({'; '.join(notes)})" if notes else ""))
             status = {"state": "done"}
-            self.ensure_previews(song)
         except Exception as e:  # noqa: BLE001 — shown on the page
             self.log(f"Mixing {song!r}'s audio failed: {e}")
             status = {"state": "failed", "error": str(e) if isinstance(e, EditError) else f"{type(e).__name__}: {e}"}
@@ -284,46 +399,51 @@ class Songs:
 
     # --- the video mixer's preview: one video, stitched from small copies ---
     #
-    # Each camera gets a small copy on the song's own clock (copy time =
-    # song time: black where the camera has no picture, its drift taken
-    # out), every one encoded alike with a keyframe every PREVIEW_GRID s and
-    # no B-frames. A timeline whose cuts fall on that grid is then just
-    # those copies' pieces joined without re-encoding (the concat demuxer's
-    # inpoint/outpoint), plus the song's audio: a couple of seconds for a
-    # whole song, so the preview is rebuilt whenever the timeline changes
-    # and the browser only ever plays one ordinary video.
+    # Each source the timeline uses gets a small copy on the song's own
+    # clock (copy time = song time: black where it has no picture, drift
+    # taken out, zoomed and split as the source says), every one encoded
+    # alike with a keyframe every PREVIEW_GRID s and no B-frames. A timeline
+    # whose cuts fall on that grid is then just those copies' pieces joined
+    # without re-encoding (the concat demuxer's inpoint/outpoint), plus the
+    # song's audio: a couple of seconds for a whole song. Nothing is made
+    # until the page asks for a preview (Make preview), so turning sources
+    # off and framing them first costs nothing; copies are kept (by what
+    # they show) for PREVIEW_DAYS after they were last used.
 
     def _camera_span(self, cam: Camera) -> tuple[float, float]:
         """(first, last) song time with picture from `cam`."""
-        st = cam.path.stat()
-        key = (str(cam.path), st.st_size, st.st_mtime_ns)
+        return cam.file_zero_s, cam.file_zero_s + self._duration(cam.path) * (1.0 + cam.drift)
+
+    def _duration(self, path: Path) -> float:
+        st = path.stat()
+        key = (str(path), st.st_size, st.st_mtime_ns)
         if key not in self._durations:
             from .cameras import duration
-            self._durations[key] = duration(cam.path)
-        first = cam.file_zero_s  # where its file's time 0 falls in the song
-        return first, first + self._durations[key] * (1.0 + cam.drift)
+            self._durations[key] = duration(path)
+        return self._durations[key]
 
-    def _copies(self, song: str) -> list[tuple[Camera, Path, tuple[float, float]]]:
-        total = float((self.state(song) or {}).get("duration") or 0.0)
-        out = []
-        for cam in self.cameras(song):
+    def _source_span(self, src: dict, cams: list[Camera]) -> tuple[float, float]:
+        spans = [self._camera_span(cams[cell["camera"]]) for cell in src["cells"]]
+        return min(a for a, _b in spans), max(b for _a, b in spans)
+
+    def _copy_path(self, song: str, src: dict, cams: list[Camera], total: float) -> Path:
+        parts = []
+        for cell in src["cells"]:
+            cam = cams[cell["camera"]]
             st = cam.path.stat()
-            key = hashlib.sha256(json.dumps([PREVIEW_VERSION, str(cam.path), st.st_size, st.st_mtime_ns,
-                                             round(cam.file_zero_s, 4), cam.drift, round(total, 3)]).encode()).hexdigest()[:20]
-            out.append((cam, self.dir(song) / PREVIEW_DIR / f"{key}.mp4", self._camera_span(cam)))
-        return out
+            parts.append([str(cam.path), st.st_size, st.st_mtime_ns, round(cam.file_zero_s, 4), cam.drift, cell])
+        key = hashlib.sha256(json.dumps([PREVIEW_VERSION, src["layout"], parts, round(total, 3)],
+                                        sort_keys=True).encode()).hexdigest()[:20]
+        return self.dir(song) / PREVIEW_DIR / f"{key}.mp4"
 
     def preview_status(self, song: str) -> dict:
         with self._lock:
             status = dict(self._previewing.get(song) or {})
-        if status:
-            return {"state": "making", **status}
-        missing = sum(1 for _c, copy, _s in self._copies(song) if not copy.is_file())
-        return {"state": "done" if not missing else "missing", "missing": missing}
+        return {"state": "making", **status} if status else {"state": "idle"}
 
-    def ensure_previews(self, song: str) -> None:
-        """Make any of the song's camera copies that are missing, in the background."""
-        plan = [item for item in self._copies(song) if not item[1].is_file()]
+    def ensure_previews(self, song: str, plan: list[tuple[dict, Path]]) -> None:
+        """Make the copies of these (source, copy) that are missing, in the background."""
+        plan = [item for item in plan if not item[1].is_file()]
         if not plan:
             return
         with self._lock:
@@ -335,25 +455,32 @@ class Songs:
     def _make_previews(self, song: str, plan: list) -> None:
         directory = self.dir(song) / PREVIEW_DIR
         directory.mkdir(parents=True, exist_ok=True)
-        wanted = {copy.name for _c, copy, _s in self._copies(song)}
+        stale = time.time() - PREVIEW_DAYS * 86400
         for old in directory.glob("*.mp4"):
-            if old.name not in wanted and not old.name.startswith("cut-"):
-                old.unlink(missing_ok=True)  # cameras or placements the song no longer has
+            if not old.name.startswith("cut-") and old.stat().st_mtime < stale:
+                old.unlink(missing_ok=True)  # not used in a preview for a while
+        cams = self.cameras(song)
         total = float((self.state(song) or {}).get("duration") or 0.0)
         nice = ["nice", "-n", "10"] if shutil.which("nice") else []
         started = time.monotonic()
-        w, h = PREVIEW_SIZE
+        width, height = PREVIEW_SIZE
 
         def make(item) -> None:
-            cam, copy, _span = item
-            start = max(0.0, cam.file_time(0.0))  # in its file, where the song starts (or its own start)
-            lead = max(0.0, cam.file_zero_s)       # song time before it has picture
-            vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-                  f"setpts=(PTS-STARTPTS)*{1.0 + cam.drift:.9f},fps={edit.FPS},"
-                  f"tpad=start_duration={lead:.6f}:start_mode=add:stop_duration={total + 5:.3f}:stop_mode=add:color=black")
+            src, copy = item
+            cmd = [*nice, "ffmpeg", "-v", "error", "-y"]
+            chains = []
+            for k, (cell, rect) in enumerate(zip(src["cells"], cell_rects(src["layout"], width, height))):
+                cam = cams[cell["camera"]]
+                start = max(0.0, cam.file_time(0.0))  # in its file, where the song starts (or its own start)
+                lead = max(0.0, cam.file_zero_s)       # song time before it has picture
+                cmd += ["-ss", f"{start:.6f}", "-i", str(cam.path)]
+                chains.append((f"[{k}:v:0]{cell_filter(cell, src['layout'] == 'single', rect[2], rect[3])},"
+                               f"setpts=(PTS-STARTPTS)*{1.0 + cam.drift:.9f},fps={edit.FPS},"
+                               f"tpad=start_duration={lead:.6f}:start_mode=add:stop_duration={total + 5:.3f}:"
+                               "stop_mode=add:color=black", rect))
             tmp = copy.with_name(f".partial-{copy.name}")
             result = subprocess.run(
-                [*nice, "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", str(cam.path), "-an", "-vf", vf,
+                [*cmd, "-filter_complex", compose(chains, width, height, "v"), "-map", "[v]", "-an",
                  "-t", f"{total:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
                  "-profile:v", "main", "-bf", "0", "-g", str(round(edit.FPS * PREVIEW_GRID)),
                  "-keyint_min", str(round(edit.FPS * PREVIEW_GRID)), "-sc_threshold", "0",
@@ -363,7 +490,8 @@ class Songs:
                 tmp.replace(copy)
             else:
                 tmp.unlink(missing_ok=True)
-                self.log(f"Couldn't make {song!r}'s preview copy of {cam.title}: {(result.stderr or '').strip()[-200:]}")
+                self.log(f"Couldn't make {song!r}'s preview copy of {source_title(src, cams)}: "
+                         f"{(result.stderr or '').strip()[-200:]}")
             with self._lock:
                 self._previewing[song]["done"] += 1
 
@@ -375,45 +503,57 @@ class Songs:
             with self._lock:
                 self._previewing.pop(song, None)
 
-    def build_preview(self, song: str, cuts: list, shares: list) -> dict:
+    def _stretches(self, plan: dict, cams: list[Camera], total: float, snap: float) -> list[list]:
+        """[start, end, source] of the plan's timeline, cut times snapped to
+        `snap` s: a stretch whose source has no picture shows another that
+        does (the sources in use, most screen time first), as the render does."""
+        sources = plan["sources"]
+        spans = [self._source_span(src, cams) for src in sources]
+        fallback = sorted((s for s, src in enumerate(sources) if src["on"]), key=lambda s: -plan["shares"][s])
+        bounds = [min(total, round(t / snap) * snap) for t, _s in plan["cuts"]] + [total]
+        out: list[list] = []
+        for (start, end), (_t, chosen) in zip(zip(bounds, bounds[1:]), plan["cuts"]):
+            if end <= start:
+                continue
+            candidates = ([chosen] if sources[chosen]["on"] else []) + [s for s in fallback if s != chosen]
+            source = next((s for s in candidates if spans[s][0] <= start < spans[s][1]),
+                          candidates[0] if candidates else chosen)
+            if out and out[-1][2] == source and abs(out[-1][1] - start) < 1e-9:
+                out[-1][1] = end
+            else:
+                out.append([start, end, source])
+        return out
+
+    def build_preview(self, song: str, cuts: list, shares: list, sources) -> dict:
         """The timeline as one preview video: {"url"} (made in a couple of
         seconds, or reused if it's been made already), or {"state":
-        "making", ...} while the camera copies are still being made. Cut
-        times are taken to the nearest PREVIEW_GRID s; a stretch whose
-        camera has no picture shows another (most screen time first), as
-        the render does."""
+        "making", ...} while the copies of its sources are being made. Cut
+        times are taken to the nearest PREVIEW_GRID s. Saves the plan (the
+        sources as set up) for next time, without rendering it."""
         state = self.state(song)
         if state is None:
             raise ValueError("mix the song's audio first")
-        copies = self._copies(song)
-        if any(not copy.is_file() for _c, copy, _s in copies):
-            self.ensure_previews(song)
-            return self.preview_status(song)
-        plan = edit.checked_plan({"shares": shares, "cuts": cuts, "audio": "processed"}, len(copies))
+        cams = self.cameras(song)
+        plan = checked_song_plan({"sources": sources, "shares": shares, "cuts": cuts, "audio": "processed"}, len(cams))
+        self._save_plan(song, plan)
         grid = PREVIEW_GRID
         total = math.floor(float(state["duration"]) / grid) * grid
-        bounds = [min(total, round(t / grid) * grid) for t, _cam in plan["cuts"]] + [total]
-        fallback = sorted(range(len(copies)), key=lambda c: -plan["shares"][c])
-        pieces: list[list] = []
-        for (start, end), (_t, cam) in zip(zip(bounds, bounds[1:]), plan["cuts"]):
-            if end <= start:
-                continue
-            for candidate in [cam] + [c for c in fallback if c != cam]:
-                first, last = copies[candidate][2]
-                if first <= start < last:
-                    cam = candidate
-                    break
-            if pieces and pieces[-1][2] == cam and abs(pieces[-1][1] - start) < 1e-9:
-                pieces[-1][1] = end
-            else:
-                pieces.append([start, end, cam])
-        key = hashlib.sha256(json.dumps([[a, b, copies[c][1].name] for a, b, c in pieces]).encode()).hexdigest()[:16]
+        pieces = self._stretches(plan, cams, total, grid)
+        copies = {s: self._copy_path(song, plan["sources"][s], cams, float(state["duration"])) for _a, _b, s in pieces}
+        missing = [(plan["sources"][s], copy) for s, copy in copies.items() if not copy.is_file()]
+        if missing:
+            self.ensure_previews(song, missing)
+            status = self.preview_status(song)
+            return status if status["state"] == "making" else {"state": "making", "done": 0, "total": len(missing)}
+        for copy in copies.values():
+            copy.touch()
+        key = hashlib.sha256(json.dumps([[a, b, copies[s].name] for a, b, s in pieces]).encode()).hexdigest()[:16]
         directory = self.dir(song) / PREVIEW_DIR
         out = directory / f"cut-{key}.mp4"
         if not out.is_file():
             listing = directory / f".cut-{key}.txt"
-            listing.write_text("".join(f"file '{copies[c][1].name}'\ninpoint {a:.3f}\noutpoint {b:.3f}\n"
-                                       for a, b, c in pieces))
+            listing.write_text("".join(f"file '{copies[s].name}'\ninpoint {a:.3f}\noutpoint {b:.3f}\n"
+                                       for a, b, s in pieces))
             tmp = directory / f".partial-cut-{key}.mp4"
             try:
                 result = subprocess.run(
@@ -434,13 +574,45 @@ class Songs:
             out.touch()
         return {"state": "done", "url": self.rel(song, f"{PREVIEW_DIR}/{out.name}")}
 
-    def fill(self, song: str, shares: list[float], every: float) -> dict:
+    def frame(self, song: str, camera: int, t: float | None) -> bytes:
+        """A JPEG of one camera at song time `t` (or the middle of its
+        picture, if it has none then), for framing a source."""
         cams = self.cameras(song)
-        shares = edit.checked_shares(shares, len(cams))
+        if not 0 <= camera < len(cams):
+            raise ValueError("no such camera")
+        cam = cams[camera]
+        first, last = self._camera_span(cam)
         total = float((self.state(song) or {}).get("duration") or 0.0)
-        # Takes are the groups: cut between instruments, then between each one's angles.
-        groups = [c.label.split("|", 1)[0] for c in cams]
+        if t is None or not first <= t < last - 0.5:
+            t = (max(first, 0.0) + min(last, total or last)) / 2
+        seek = min(max(0.0, cam.file_time(t)), max(0.0, self._duration(cam.path) - 0.5))
+        result = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{seek:.3f}", "-i", str(cam.path), "-frames:v", "1",
+                                 "-vf", "scale=640:-2", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+                                capture_output=True)
+        if result.returncode != 0 or not result.stdout:
+            raise ValueError(f"couldn't get a picture from {cam.title}: "
+                             f"{(result.stderr or b'').decode(errors='replace').strip()[-200:]}")
+        return result.stdout
+
+    def fill(self, song: str, shares: list[float], every: float, sources=None) -> dict:
+        cams = self.cameras(song)
+        sources = checked_sources(sources, len(cams))
+        shares = edit.checked_shares(shares, len(sources))
+        shares = [share if src["on"] else 0.0 for share, src in zip(shares, sources)]
+        if not any(shares):
+            raise ValueError("give at least one video source in use a share of the time")
+        total = float((self.state(song) or {}).get("duration") or 0.0)
+        # Takes are the groups: cut between instruments, then between each
+        # one's angles; each split screen is a group of its own.
+        groups = [cams[src["cells"][0]["camera"]].label.split("|", 1)[0] if src["layout"] == "single" else f"split {i}"
+                  for i, src in enumerate(sources)]
         return {"duration": total, "cuts": edit.auto_cuts(total, shares, every, groups=groups)}
+
+    def _save_plan(self, song: str, plan: dict) -> None:
+        path = self.dir(song) / PLAN_FILE
+        tmp = path.with_name(PLAN_FILE + ".tmp")
+        tmp.write_text(json.dumps(plan, indent=2))
+        os.replace(tmp, path)
 
     def plan(self, song: str) -> dict | None:
         try:
@@ -456,11 +628,7 @@ class Songs:
     def save_and_render(self, song: str, plan: dict) -> dict:
         if self.state(song) is None:
             raise ValueError("mix the song's audio first")
-        plan = edit.checked_plan(plan, len(self.cameras(song)))
-        path = self.dir(song) / PLAN_FILE
-        tmp = path.with_name(PLAN_FILE + ".tmp")
-        tmp.write_text(json.dumps(plan, indent=2))
-        os.replace(tmp, path)
+        self._save_plan(song, checked_song_plan(plan, len(self.cameras(song))))
         if not self.available:
             raise ValueError("this vault can't render (it needs ffmpeg with libx264)")
         with self._lock:
@@ -494,9 +662,10 @@ class Songs:
 
     def _render(self, song: str, on_progress: Callable[[float], None], for_youtube: bool = False) -> Path:
         """The plan rendered as edit.py renders a session's: each stretch
-        from its camera (or, where it has no picture, the camera with the
-        most screen time that does; black if none), frame-exact, joined,
-        with the song's audio. For YouTube, the logo and footer drawn in."""
+        from its source (or, where it has no picture, the source in use
+        with the most screen time that does; black if none), frame-exact,
+        joined, with the song's audio. For YouTube, the logo and footer
+        drawn in."""
         directory = self.dir(song)
         state = self.state(song)
         if state is None:
@@ -504,20 +673,28 @@ class Songs:
         cams = self.cameras(song)
         if not cams:
             raise RuntimeError("none of this song's takes has video")
-        plan = edit.checked_plan(json.loads((directory / PLAN_FILE).read_text()), len(cams))
+        plan = checked_song_plan(json.loads((directory / PLAN_FILE).read_text()), len(cams))
+        sources = plan["sources"]
         info = [edit.probe(c.path) for c in cams]
         width, height = max(((w, h) for _d, w, h in info), key=lambda wh: wh[0] * wh[1])
         total = math.floor(float(state["duration"]) * edit.FPS) / edit.FPS
-        fallback = sorted(range(len(cams)), key=lambda c: -plan["shares"][c])
-        bounds = [min(total, round(t * edit.FPS) / edit.FPS) for t, _cam in plan["cuts"]] + [total]
+        fallback = sorted((s for s, src in enumerate(sources) if src["on"]), key=lambda s: -plan["shares"][s])
+        bounds = [min(total, round(t * edit.FPS) / edit.FPS) for t, _s in plan["cuts"]] + [total]
         stretches: list[list] = []
-        for (start, end), (_t, cam) in zip(zip(bounds, bounds[1:]), plan["cuts"]):
+        for (start, end), (_t, source) in zip(zip(bounds, bounds[1:]), plan["cuts"]):
             if end <= start:
                 continue
-            if stretches and stretches[-1][2] == cam and abs(stretches[-1][1] - start) < 1e-9:
+            if stretches and stretches[-1][2] == source and abs(stretches[-1][1] - start) < 1e-9:
                 stretches[-1][1] = end
             else:
-                stretches.append([start, end, cam])
+                stretches.append([start, end, source])
+
+        def seeks(source: int, start: float) -> list[float]:
+            return [cams[cell["camera"]].file_time(start) for cell in sources[source]["cells"]]
+
+        def starts_with_picture(source: int, start: float) -> bool:
+            return any(0 <= seek < info[cell["camera"]][0]
+                       for seek, cell in zip(seeks(source, start), sources[source]["cells"]))
 
         work = directory / (".work-youtube" if for_youtube else ".work")
         shutil.rmtree(work, ignore_errors=True)
@@ -531,36 +708,27 @@ class Songs:
         output = YOUTUBE_VIDEO if for_youtube else VIDEO_FILE
         started = time.monotonic()
         self.log(f"Rendering {song!r}'s {'YouTube ' if for_youtube else ''}video: {len(stretches)} stretches, "
-                 f"{len(cams)} cameras, {total:.0f}s")
+                 f"{sum(1 for s in sources if s['on'])} sources, {total:.0f}s")
         try:
-            black = work / "black.mp4"
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
-                            f"color=black:s={width}x{height}:r={edit.FPS}", "-t", "1", "-c:v", "libx264",
-                            "-pix_fmt", "yuv420p", str(black)], check=True, capture_output=True)
             names = []
-            for i, (start, end, cam) in enumerate(stretches):
+            for i, (start, end, chosen) in enumerate(stretches):
                 on_progress(round(start / total, 3) if total else 0)
                 frames = round((end - start) * edit.FPS)
                 part = work / f"part{i:05d}.mp4"
 
-                def overlay(title: str) -> str:
-                    if entries is None:
-                        return ""
-                    return edit.footer_filters(entries, start, end, title, height, work, f"t{i:05d}")
+                def encode(source: int | None) -> bool:
+                    title = source_title(sources[source], cams) if source is not None else ""
+                    overlay = (edit.footer_filters(entries, start, end, title, height, work, f"t{i:05d}")
+                               if entries is not None else "")
+                    return self._encode_source(nice, sources[source] if source is not None else None, cams, info,
+                                               start, frames, width, height, part, overlay, work, logo)
 
-                for candidate in [cam] + [c for c in fallback if c != cam]:
-                    seek = cams[candidate].file_time(start)
-                    if 0 <= seek < info[candidate][0] and edit.EditRenderer._encode_stretch(
-                            nice, cams[candidate].path, seek, frames, width, height, part,
-                            overlay(cams[candidate].title), work, logo):
-                        break
-                else:
-                    seek = cams[cam].file_time(start)
-                    if not (seek < 0 and seek + (end - start) > 0 and edit.EditRenderer._encode_stretch(
-                            nice, cams[cam].path, seek, frames, width, height, part, overlay(cams[cam].title), work, logo)):
-                        if not edit.EditRenderer._encode_stretch(nice, black, 0.0, frames, width, height, part,
-                                                                 overlay(""), work, logo):
-                            raise RuntimeError(f"couldn't make {start:.1f}-{end:.1f}s")
+                candidates = ([chosen] if sources[chosen]["on"] else []) + [s for s in fallback if s != chosen]
+                if not any(starts_with_picture(s, start) and encode(s) for s in candidates):
+                    # Nothing has picture as it starts: the chosen source,
+                    # black until it does (or all black).
+                    if not (sources[chosen]["on"] and encode(chosen)) and not encode(None):
+                        raise RuntimeError(f"couldn't make {start:.1f}-{end:.1f}s")
                 names.append(part.name)
             (work / "parts.txt").write_text("".join(f"file '{n}'\n" for n in names))
             on_progress(1.0)
@@ -579,6 +747,45 @@ class Songs:
         self.log(f"Rendered {song!r}'s {'YouTube ' if for_youtube else ''}video "
                  f"({total:.0f}s in {time.monotonic() - started:.0f}s)")
         return directory / output
+
+    @staticmethod
+    def _encode_source(nice: list[str], src: dict | None, cams: list[Camera], info: list, start: float, frames: int,
+                       width: int, height: int, out: Path, overlay: str, work: Path, logo: Path | None) -> bool:
+        """Exactly `frames` frames of a source from song time `start` (each
+        cell from its camera, frame-accurate, black before the camera starts
+        and its last frame held once it stops; a cell whose camera has no
+        picture in the stretch stays black), with `overlay` (the footer) and
+        `logo` on top. `src` None: black. False if none of its cameras has
+        picture in the stretch, or ffmpeg failed."""
+        length = frames / edit.FPS
+        cmd = [*nice, "ffmpeg", "-v", "error", "-y"]
+        chains = []
+        if src is not None:
+            for cell, rect in zip(src["cells"], cell_rects(src["layout"], width, height)):
+                cam = cams[cell["camera"]]
+                seek = cam.file_time(start)
+                if not (seek < info[cell["camera"]][0] and seek + length > 0):
+                    continue
+                lead = max(0.0, -seek)
+                cmd += ["-ss", f"{max(0.0, seek):.6f}", "-i", str(cam.path)]
+                chains.append((f"[{len(chains)}:v:0]fps={edit.FPS},"
+                               f"{cell_filter(cell, src['layout'] == 'single', rect[2], rect[3])},"
+                               + (f"tpad=start_duration={lead:.6f}:start_mode=add:color=black," if lead else "")
+                               + "tpad=stop_mode=clone:stop_duration=3600", rect))
+            if not chains:
+                return False
+        graph = compose(chains, width, height, "base") + f";[base]{overlay or 'null'}[v]"
+        if logo is not None:
+            cmd += ["-i", str(logo)]
+            graph += ";" + edit.watermark_filter(width, height, logo_input=len(chains))
+            label = "[out]"
+        else:
+            label = "[v]"
+        cmd += ["-filter_complex", graph, "-map", label, "-frames:v", str(frames),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                "-video_track_timescale", "90000", "-an", str(out)]
+        result = subprocess.run(cmd, capture_output=True, cwd=work)
+        return result.returncode == 0 and out.exists() and out.stat().st_size > 0
 
     # --- 3. export ---
 
