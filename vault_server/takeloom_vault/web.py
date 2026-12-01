@@ -932,9 +932,9 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
                 f"<span class='pill'>{escape(take.get('instrument', ''))} take {take.get('take_number', '')}</span>"
                 + " ".join(links)
             )
-        name = e.get("track_name", "")
+        song = e.get("track_name", "")
         song_rows.append(
-            f"<tr{' class=wt-row' if name in titles_by_song else ''}><td>{jump}</td><td>{_song_label(name, titles_by_song)}"
+            f"<tr{' class=wt-row' if song in titles_by_song else ''}><td>{jump}</td><td>{_song_label(song, titles_by_song)}"
             f"</td><td>{'<br>'.join(take_links)}</td></tr>"
         )
     if song_rows:
