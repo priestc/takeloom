@@ -17,6 +17,7 @@ from urllib.parse import quote
 from .auth import PAIRING_TTL_SECONDS, PairedClient, PairingRequest
 from .store import Vault
 from .takes import camera_refs
+from .completed import working_titles
 
 _CSS = """
 :root { color-scheme: light dark; --muted: #888; --line: #8884; --accent: #4a7dff; }
@@ -85,6 +86,13 @@ tr.take td { border-bottom: none; padding: .15em .6em .15em 2.2em; font-size: .8
 .stat .n { font-size: 1.8em; font-weight: 600; font-variant-numeric: tabular-nums; }
 td.num { font-variant-numeric: tabular-nums; }
 .lens.on, .air.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* A song with a working title: one being worked towards publishing, not a
+   practice run. Marked the same wherever songs are listed or picked. */
+.wt-name { color: #c98a00; font-weight: 600; }
+.wt-name::before { content: "★ "; }
+.wt-row, .wt-row:hover { background: #e0a80017; }
+.wt-row:hover { background: #e0a80026; }
+.wt-was { color: var(--muted); font-size: .85em; font-weight: normal; }
 """
 
 
@@ -888,6 +896,7 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
     # session_mix.flac, which begins at mix_start_frame of session.flac —
     # so an event's frame minus that is its offset into the video.
     takes_by_index = data.get("takes") or {}
+    titles_by_song = working_titles(vault.root)
     song_rows = []
     for e in events:
         if e.get("event_type") != "record_start":
@@ -923,8 +932,10 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
                 f"<span class='pill'>{escape(take.get('instrument', ''))} take {take.get('take_number', '')}</span>"
                 + " ".join(links)
             )
+        name = e.get("track_name", "")
         song_rows.append(
-            f"<tr><td>{jump}</td><td>{escape(e.get('track_name', ''))}</td><td>{'<br>'.join(take_links)}</td></tr>"
+            f"<tr{' class=wt-row' if name in titles_by_song else ''}><td>{jump}</td><td>{_song_label(name, titles_by_song)}"
+            f"</td><td>{'<br>'.join(take_links)}</td></tr>"
         )
     if song_rows:
         parts.append(
@@ -1110,6 +1121,16 @@ def clients_page(clients: list[PairedClient], pending: list[PairingRequest]) -> 
     return page("Paired devices", body)
 
 
+def _song_label(name: str, titles: dict[str, str]) -> str:
+    """A song as listed: its working title, starred, with its name under it,
+    if it has one (see .wt-name); else just its name."""
+    title = titles.get(name)
+    if not title:
+        return escape(name)
+    was = f"<div class='wt-was'>{escape(name)}</div>" if title != name else ""
+    return f"<span class='wt-name'>{escape(title)}</span>{was}"
+
+
 def message_page(title: str, message: str) -> str:
     return page(title, f"<h1>{escape(title)}</h1><p>{escape(message)}</p><p><a href='/'>Back</a></p>")
 
@@ -1157,7 +1178,7 @@ def song_video_page(songs, song: str) -> str:
     featuring, timeline): see song_video.py and song_video_page.js."""
     import json as _json
     state = songs.state(song)
-    head = f"<h1>{escape(song)}</h1>" + _song_steps(song, "video")
+    head = f"<h1>{_song_label(song, working_titles(songs.vault.root))}</h1>" + _song_steps(song, "video")
     if state is None:
         return page(song, head + "<p class='banner'>This song's audio isn't mixed yet: open it on the "
                     "<a href='/completed'>Completed takes</a> page and click <b>Video mix →</b>.</p>")
@@ -1262,7 +1283,7 @@ def song_export_page(songs, song: str) -> str:
     """Step 3: the song under its working title, by its artists: MP3, video, YouTube."""
     import json as _json
     state = songs.state(song)
-    head = f"<h1>Export: {escape(song)}</h1>" + _song_steps(song, "export")
+    head = f"<h1>Export: {_song_label(song, working_titles(songs.vault.root))}</h1>" + _song_steps(song, "export")
     if state is None:
         return page(song, head + "<p class='banner'>Mix this song's audio first (Completed takes › <b>Video mix →</b>).</p>")
     q = quote(song, safe="")

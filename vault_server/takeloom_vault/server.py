@@ -61,6 +61,7 @@ Browser UI:
     GET  /completed              every completed take, by song, with a mixer (completed.py; its
                                  data from GET /completed/data)
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
+    GET  /completed/working-titles  {"titles": {song: working title}}, to mark those songs wherever songs are picked
     POST /completed/mix|preferred-take|trim|working-title|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
                                  GET /song/prepare-status|edit-status|publish-status|preview-status|frame?song=,
@@ -419,6 +420,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._html(web.completed_page(auth.pending_requests()))
         if path == "/completed/titled":
             return self._json({"songs": self.server.library.titled_songs()})
+        if path == "/completed/working-titles":
+            from .completed import working_titles
+            return self._json({"titles": working_titles(self.server.vault.root)})
         if path == "/completed/data":
             songs, projects = self.server.library.songs()
             return self._json({"songs": songs, "projects": projects, "pending": len(self.server.library.edits()),

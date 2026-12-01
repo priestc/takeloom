@@ -81,7 +81,12 @@
     var body = $("ct-songs");
     body.innerHTML = "";
     var shown = 0;
-    data.songs.forEach(function (song) {
+    // Songs with a working title (being worked towards publishing) first,
+    // by that title; then the rest as they come.
+    var titledFirst = data.songs.filter(function (s) { return s.working_title; })
+      .sort(function (a, b) { return a.working_title.localeCompare(b.working_title); })
+      .concat(data.songs.filter(function (s) { return !s.working_title; }));
+    titledFirst.forEach(function (song) {
       if (title && song.name.toLowerCase().indexOf(title) < 0 &&
           (song.working_title || "").toLowerCase().indexOf(title) < 0) return;
       if (inProject && !inProject.has(song.name)) return;
@@ -91,10 +96,12 @@
         ev.stopPropagation(); expanded[song.name] = !open; renderList();
       }});
       var badges = el("td", {}, song.takes.map(function (t) { return badge(t.instrument); }));
-      var row = el("tr", {"class": "song" + (mixer && mixer.song.name === song.name ? " on" : ""),
+      var row = el("tr", {"class": "song" + (mixer && mixer.song.name === song.name ? " on" : "") +
+                                   (song.working_title ? " wt-row" : ""),
                           onclick: function () { loadSong(song.name, false); }}, [
         // Its working title once it has one (given in the mixer), else its name.
-        el("td", {}, [toggle, el("b", {text: song.working_title || song.name, title: song.name}),
+        el("td", {}, [toggle, el("b", {text: song.working_title || song.name, title: song.name,
+                                       "class": song.working_title ? "wt-name" : ""}),
           el("div", {"class": "muted small", style: "margin-left:1.3em",
                      text: "Backing: " + (SOURCES[song.backing_source] || "—")})]),
         badges
@@ -128,6 +135,7 @@
         song.working_title = j.working_title;
         input.value = j.working_title;
         renderList();
+        if (mixer && mixer.song.name === song.name) $("mx-name").className = j.working_title ? "wt-name" : "";
         input.classList.add("wt-saved");
         input.title = "Saved";
       }, function (e) {
@@ -344,7 +352,7 @@
       return;
     }
     var song = mixer.song;
-    box.appendChild(el("h2", {text: song.name}));
+    box.appendChild(el("h2", {}, [el("span", {id: "mx-name", text: song.name, "class": song.working_title ? "wt-name" : ""})]));
     var wt = workingTitle(song);
     wt.style.width = "auto";
     wt.style.flex = "1";

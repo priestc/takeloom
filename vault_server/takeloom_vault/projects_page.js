@@ -101,7 +101,7 @@
       var preview = previews[i];
       var next = preview && preview.next_up ? Object.keys(preview.next_up).map(function (k) {
         return k + ": " + (preview.next_up[k] || "—"); }).join(" · ") : "";
-      var nameCell = el("td", {}, [el("b", {text: t.name}),
+      var nameCell = el("td", {}, [isSet ? el("b", {text: t.name}) : songLabel(t.name),
         takes.length ? el("span", {"class": "muted small", text: "  takes: " + takes.join(", ")}) : null,
         next ? el("div", {"class": "muted small", text: "next up " + next}) : null]);
       var actions = el("td", {style: "white-space:nowrap"}, [
@@ -116,12 +116,14 @@
       body.appendChild(el("tr", {}, [el("td", {"class": "muted", text: String(i + 1)}), nameCell,
         el("td", {"class": "muted small"}, [source, depth ? el("span", {}, [" · depth ", depth]) : null]),
         el("td", {"class": "muted small", text: fmt(t.duration_seconds)}), actions]));
+      if (!isSet && titles[t.name]) body.lastChild.className = "wt-row";
       if (isSet && openSongs[i]) {
         body.appendChild(el("tr", {}, [el("td"), el("td", {colspan: "4"}, (t.song_set || []).map(function (s, k) {
           return el("div", {"class": "small"}, [el("button", {text: "×", title: "Remove from the set", onclick: function () {
             if (t.song_set.length <= 1) { status("A song set needs at least one song: delete the set instead.", true); return; }
             t.song_set.splice(k, 1); t.duration_seconds = avgDuration(t.song_set);
-            t.depth = Math.min(t.depth || 1, t.song_set.length); save(true); render(); }}), " " + songName(s) + (s.duration ? "  " + fmt(s.duration) : "")]);
+            t.depth = Math.min(t.depth || 1, t.song_set.length); save(true); render(); }}), " ",
+            songLabel(songName(s), s.duration ? el("span", {"class": "muted", text: "  " + fmt(s.duration)}) : null)]);
         }))]));
       }
     });
@@ -175,8 +177,9 @@
   function debounce(key, fn) { clearTimeout(timers[key]); timers[key] = setTimeout(fn, 250); }
   function suggest(list, items, onPick) {
     list.innerHTML = "";
-    items.slice(0, 12).forEach(function (it) {
-      list.appendChild(el("div", {"class": "sugg", text: it.text, onmousedown: function (ev) { ev.preventDefault(); onPick(it); list.innerHTML = ""; }}));
+    titledFirst(items, function (it) { return it.text; }).slice(0, 12).forEach(function (it) {
+      list.appendChild(el("div", {"class": "sugg", onmousedown: function (ev) { ev.preventDefault(); onPick(it); list.innerHTML = ""; }},
+                          [it.track ? songLabel(it.text) : document.createTextNode(it.text)]));
     });
   }
   function onArtist() {
@@ -218,12 +221,13 @@
     });
     status("Searching the inspiration server…");
     rpc("search_inspiration_by_filter", {filter_criteria: c, all_matches: $("ss-all").checked}).then(function (j) {
-      found = j.tracks || [];
+      found = titledFirst(j.tracks || [], songName);
       var box = $("ss-results");
       box.innerHTML = "";
       found.forEach(function (t, i) {
         box.appendChild(el("label", {"class": "small", style: "display:block"},
-          [el("input", {type: "checkbox", checked: "checked", "data-i": String(i)}), " " + songName(t) + (t.duration ? "  " + fmt(t.duration) : "")]));
+          [el("input", {type: "checkbox", checked: "checked", "data-i": String(i)}), " ",
+           songLabel(songName(t), t.duration ? el("span", {"class": "muted", text: "  " + fmt(t.duration)}) : null)]));
       });
       status(found.length + " match" + (found.length === 1 ? "" : "es") + ".");
     }, function (e) { status("Search failed: " + e.message, true); });
@@ -249,6 +253,22 @@
   // working title (GET /completed/titled), added as the same setlist entry
   // it is elsewhere, backing track and takes included.
   var titled = [];
+  // {song name: working title}: those songs are marked (.wt-name) and put
+  // first wherever songs are listed or picked here.
+  var titles = {};
+  function loadTitles() {
+    return fetch("/completed/working-titles").then(function (r) { return r.json(); })
+      .then(function (j) { titles = j.titles || {}; render(); }, function () {});
+  }
+  function songLabel(name, extra) {
+    var t = titles[name];
+    if (!t) return el("span", {}, [el("b", {text: name}), extra || null]);
+    return el("span", {}, [el("b", {"class": "wt-name", text: t, title: name}),
+      t !== name ? el("span", {"class": "wt-was", text: "  " + name}) : null, extra || null]);
+  }
+  function titledFirst(list, nameOf) {
+    return list.filter(function (x) { return titles[nameOf(x)]; }).concat(list.filter(function (x) { return !titles[nameOf(x)]; }));
+  }
   function loadTitled() {
     fetch("/completed/titled").then(function (r) { return r.json(); }).then(function (j) {
       titled = j.songs || [];
@@ -267,7 +287,7 @@
     shown.forEach(function (s) {
       var already = !!have[s.name];
       var label = el("label", {"class": "small", style: "display:block" + (already ? ";opacity:.5" : "")}, [
-        el("input", {type: "checkbox", "data-name": s.name}), " ", el("b", {text: s.working_title}),
+        el("input", {type: "checkbox", "data-name": s.name}), " ", el("b", {"class": "wt-name", text: s.working_title}),
         el("span", {"class": "muted", text: "  " + (s.name !== s.working_title ? s.name + " · " : "") +
           s.instruments.join(", ") + (already ? " · already in this setlist" : "")})]);
       if (already) label.querySelector("input").disabled = true;
@@ -317,5 +337,6 @@
     });
   });
   loadNodes().then(loadProjects);
+  loadTitles();
   setInterval(function () { loadNodes().then(function (changed) { if (changed && node) loadProjects(); }); }, 5000);
 })();
