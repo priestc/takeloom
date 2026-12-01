@@ -180,7 +180,16 @@ function drawShows() {
       className: 'cam' + (showing === i ? ' on' : ''), style: 'border-color:' + color(i), textContent: camName(i),
       title: title + (i < 9 ? ` (key ${i + 1})` : ''), onclick: () => show(i)}));
   });
-  for (const [key, buttons] of groups) {
+  // In the mix's order, with the instruments that have no footage (heard, never seen).
+  for (const t of C.takes) {
+    const buttons = groups.get(t.key);
+    groups.delete(t.key);
+    box.append(el('div', {className: 'sv-group'}, el('div', {className: 'small muted', textContent: t.label}),
+      buttons ? el('div', {className: 'sv-cams'}, ...buttons)
+              : el('div', {className: 'small muted', style: 'padding:.2em 0', textContent: 'No footage',
+                           title: 'Heard in the mix, but its take has no video'})));
+  }
+  for (const [key, buttons] of groups) {  // (a camera of a take not in the mix: shouldn't happen)
     box.append(el('div', {className: 'sv-group'}, el('div', {className: 'small muted', textContent: takeLabel(key)}),
                   el('div', {className: 'sv-cams'}, ...buttons)));
   }
@@ -548,7 +557,8 @@ Lane($('sv-paces'), {
 
 function defaultTarget() {
   if (showing !== 'program') return {take: C.groups[showing]};
-  return C.takes.length ? {take: C.takes[0].key} : {source: 0};
+  const t = C.takes.find((t) => t.video);
+  return t ? {take: t.key} : {source: 0};
 }
 function targetLabel(f) { return 'source' in f ? titles()[f.source] : takeLabel(f.take); }
 function targetColor(f) {
@@ -567,7 +577,7 @@ const featureLane = Lane($('sv-features'), {
       changed();
     }});
     const takes = el('optgroup', {label: 'Instrument (cutting between its cameras)'});
-    for (const t of C.takes) takes.append(el('option', {value: 'take:' + t.key, textContent: t.label}));
+    for (const t of C.takes.filter((t) => t.video)) takes.append(el('option', {value: 'take:' + t.key, textContent: t.label}));
     const shots = el('optgroup', {label: 'One source (the whole time)'});
     titles().forEach((t, i) => { if (srcOn(i)) shots.append(el('option', {value: 'source:' + i, textContent: t})); });
     sel.append(takes, shots);

@@ -1179,12 +1179,13 @@ def song_video_page(songs, song: str) -> str:
     except ValueError:
         plan = None  # from before the cameras changed
     keys = [take_key(c) for c in cams]
-    tracks = [t for t in state["tracks"] if t.get("filename") in keys]
-    # The takes as instruments to feature, told apart when one's played twice.
-    labels = [t.get("label") or t["filename"] for t in tracks]
-    takes = [{"key": t["filename"], "label": label if labels.count(label) == 1
-              else f"{label} {labels[:i + 1].count(label)}"}
-             for i, (t, label) in enumerate(zip(tracks, labels))]
+    # Every take in the mix as an instrument, told apart when one's played
+    # twice; "video": whether it has cameras (to show and feature) or is
+    # only heard.
+    labels = [t.get("label") or t["filename"] for t in state["tracks"]]
+    takes = [{"key": t["filename"], "video": t["filename"] in keys,
+              "label": label if labels.count(label) == 1 else f"{label} {labels[:i + 1].count(label)}"}
+             for i, (t, label) in enumerate(zip(state["tracks"], labels))]
     api = {k: f"/song/{k}?song={q}" for k in ("fill", "plan", "preview", "camera-copies", "edit", "edit-status")}
     config = _json.dumps({
         "song": song, "total": float(state["duration"]), "plan": plan,
