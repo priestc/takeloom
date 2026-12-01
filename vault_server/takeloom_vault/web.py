@@ -713,110 +713,32 @@ def _edit_editor(name: str, rel: str, videos: list[tuple[str, str, str]], editor
               "underneath.")
 
 
-# The song video mixer's sources (song_video.py): which go into the cut,
-# each one's zoom and pan, and split screens made from several. Loaded
-# before timeline_editor's script, whose edList, edFill and edRender use it
-# when ED.src is set.
-_SOURCES_JS = r"""
-var SRC=ED.src,srcEditing=-1;
-function srcEsc(t){return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
-function srcTitle(s){return s.cells.map(function(c){return SRC.cameras[c.camera];}).join(' + ');}
-function srcSync(){ED.titles=SRC.sources.map(srcTitle);}
-function srcOn(i){return SRC.sources[i].on!==false;}
-function srcDesc(s){if(s.layout!=='single')return SRC.layouts[s.layout].name;
-var z=s.cells[0].zoom;return z>1?'Zoom '+z.toFixed(2).replace(/\.?0+$/,'')+'×':'Whole picture';}
-function srcList(){srcSync();var t=document.getElementById('ed-shares');
-t.innerHTML='<tr><th>Use</th><th>Source</th><th>Share of the time</th><th>Framing</th><th></th></tr>';
-SRC.sources.forEach(function(s,i){var r=t.insertRow(),on=srcOn(i);
-var cb=document.createElement('input');cb.type='checkbox';cb.checked=on;cb.title='Use this source in the video';
-cb.onchange=function(){s.on=cb.checked;srcList();edFill();};r.insertCell().appendChild(cb);
-r.insertCell().innerHTML=edSwatch(i);
-var x=document.createElement('input');x.type='number';x.min='0';x.max='10';x.step='1';x.value=edShares[i];x.style.width='4em';
-x.disabled=!on;x.onchange=function(){edShares[i]=Math.max(0,+x.value||0);edFill();};r.insertCell().appendChild(x);
-var b=document.createElement('button');b.textContent=srcDesc(s)+' …';b.onclick=function(){srcEdit(i);};r.insertCell().appendChild(b);
-var d=r.insertCell();if(s.layout!=='single'){var rm=document.createElement('button');rm.textContent='Remove';
-rm.onclick=function(){SRC.sources.splice(i,1);edShares.splice(i,1);
-if(srcEditing===i)srcClose();else if(srcEditing>i)srcEditing--;srcList();edFill();};d.appendChild(rm);}
-if(!on)r.style.opacity='.5';if(i===srcEditing)r.style.outline='2px solid var(--line)';});}
-function srcAdd(){var layout=document.getElementById('src-layout').value,n=SRC.layouts[layout].cells.length,seen={},first=[],rest=[];
-SRC.groups.forEach(function(g,c){(seen[g]?rest:first).push(c);seen[g]=1;});var pool=first.concat(rest),cells=[];
-for(var k=0;k<n;k++)cells.push({camera:pool[k%pool.length],zoom:1,x:.5,y:.5});
-SRC.sources.push({layout:layout,cells:cells,on:true});edShares.push(1);srcEdit(SRC.sources.length-1);edFill();}
-function srcChanged(){srcList();if(STAGE.changed)STAGE.changed(edCuts);}
-function srcClose(){srcEditing=-1;document.getElementById('src-edit').innerHTML='';srcList();}
-function srcEdit(i){srcEditing=i;srcList();var s=SRC.sources[i],p=document.getElementById('src-edit');p.innerHTML='';
-var h=document.createElement('p');h.innerHTML='<b>Framing: '+srcEsc(srcTitle(s))+'</b> <span class="muted small">'+
-(s.layout==='single'?'Zoom in, then drag on the picture to choose what shows.':
-'Pick a camera for each part, zoom in, and drag on each picture to choose what shows in its part.')+'</span>';p.appendChild(h);
-if(s.layout!=='single'){var ls=document.createElement('select');
-Object.keys(SRC.layouts).forEach(function(k){if(k==='single')return;var o=document.createElement('option');o.value=k;o.textContent=SRC.layouts[k].name;ls.appendChild(o);});
-ls.value=s.layout;ls.onchange=function(){s.layout=ls.value;var n=SRC.layouts[s.layout].cells.length;
-while(s.cells.length<n)s.cells.push({camera:s.cells.length%SRC.cameras.length,zoom:1,x:.5,y:.5});s.cells.length=n;srcChanged();srcEdit(i);};
-var lp=document.createElement('p');lp.textContent='Layout ';lp.appendChild(ls);p.appendChild(lp);}
-var wrap=document.createElement('div');wrap.style.cssText='display:flex;flex-wrap:wrap;gap:1.2em;align-items:flex-start';
-s.cells.forEach(function(c,k){wrap.appendChild(srcCell(s,c,k));});p.appendChild(wrap);
-var done=document.createElement('button');done.textContent='Done';done.onclick=srcClose;var dp=document.createElement('p');dp.appendChild(done);p.appendChild(dp);}
-function srcCell(s,c,k){var L=SRC.layouts[s.layout].cells[k],A=(L[2]*16)/(L[3]*9),box=document.createElement('div');
-if(s.layout!=='single'){var cs=document.createElement('select');SRC.cameras.forEach(function(t,j){var o=document.createElement('option');o.value=j;o.textContent=t;cs.appendChild(o);});
-cs.value=c.camera;cs.onchange=function(){c.camera=+cs.value;img.src=url();srcChanged();};
-var cp=document.createElement('div');cp.className='small';cp.textContent=['Left','Right','Top','Bottom','Middle','Top left','Top right','Bottom left','Bottom right'][
-{side:[0,1],stack:[2,3],three:[0,4,1],grid:[5,6,7,8]}[s.layout][k]]+' ';cp.appendChild(cs);box.appendChild(cp);}
-var fr=document.createElement('div');fr.style.cssText='position:relative;width:min(360px,90vw);overflow:hidden;background:#000;cursor:move;touch-action:none;margin:.3em 0';
-var img=document.createElement('img');img.style.cssText='display:block;width:100%;min-height:4em;user-select:none';img.draggable=false;
-var rect=document.createElement('div');rect.style.cssText='position:absolute;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.55);pointer-events:none;box-sizing:border-box';
-fr.appendChild(img);fr.appendChild(rect);box.appendChild(fr);
-function url(){return SRC.frame+'&camera='+c.camera+'&t='+(STAGE.time?STAGE.time().toFixed(1):'');}
-function geo(){var iw=img.naturalWidth||16,ih=img.naturalHeight||9;
-if(s.layout==='single'&&c.zoom<=1)return{iw:iw,ih:ih,w:iw,h:ih};var bw=Math.min(iw,ih*A);return{iw:iw,ih:ih,w:bw/c.zoom,h:bw/A/c.zoom};}
-function draw(){var g=geo();rect.style.left=(g.iw-g.w)*c.x/g.iw*100+'%';rect.style.top=(g.ih-g.h)*c.y/g.ih*100+'%';
-rect.style.width=g.w/g.iw*100+'%';rect.style.height=g.h/g.ih*100+'%';}
-function move(e){var g=geo(),b=fr.getBoundingClientRect(),cx=(e.clientX-b.left)/b.width*g.iw,cy=(e.clientY-b.top)/b.height*g.ih;
-c.x=g.iw>g.w+.5?Math.round(1000*Math.min(1,Math.max(0,(cx-g.w/2)/(g.iw-g.w))))/1000:.5;
-c.y=g.ih>g.h+.5?Math.round(1000*Math.min(1,Math.max(0,(cy-g.h/2)/(g.ih-g.h))))/1000:.5;draw();}
-var dragging=false;fr.onpointerdown=function(e){dragging=true;fr.setPointerCapture(e.pointerId);move(e);};
-fr.onpointermove=function(e){if(dragging)move(e);};fr.onpointerup=fr.onpointercancel=function(){if(dragging){dragging=false;srcChanged();}};
-img.onload=draw;img.onerror=function(){img.alt='Couldn\'t get a picture from this camera';};img.src=url();
-var zp=document.createElement('div');zp.className='small';zp.textContent='Zoom ';var z=document.createElement('input');
-z.type='range';z.min='1';z.max=String(SRC.maxZoom);z.step='0.05';z.value=c.zoom;z.style.verticalAlign='middle';
-var zl=document.createElement('span');function zt(){zl.textContent=' '+(+c.zoom).toFixed(2)+'×';}zt();
-z.oninput=function(){c.zoom=+z.value;zt();draw();};z.onchange=srcChanged;
-var rs=document.createElement('button');rs.textContent='Reset';rs.onclick=function(){c.zoom=1;c.x=.5;c.y=.5;z.value=1;zt();draw();srcChanged();};
-zp.appendChild(z);zp.appendChild(zl);zp.appendChild(document.createTextNode(' '));zp.appendChild(rs);box.appendChild(zp);return box;}
-"""
-
-
 def timeline_editor(titles: list[str], plan: dict | None, status: dict, available: bool, final_url: str,
                     api: dict, pub: dict | None = None, intro: str = "", next_html: str = "",
-                    every: int = 20, sources: dict | None = None) -> str:
+                    every: int = 20) -> str:
     """The timeline editor (edit.py's plan): each camera's share of the time
     on screen (none is special), automatic cuts from those (edit.auto_cuts,
     on the server), a clickable strip to change any stretch, and Render;
     with publishing to YouTube if `pub`. Drives the STAGE player on the
-    page. `api`: where it fetches ("fill" ends in ? or &, for its query),
-    for a session (above) or a song (song_video.py). `next_html` is shown
-    once there's a rendered video. `every`: the cut length Fill timeline
-    starts with, in seconds. `sources` (a song's, song_video.py: {"sources",
-    "cameras", "groups", "layouts", "frame", "maxZoom"}) makes the rows
-    sources to turn on and off, frame and split (_SOURCES_JS), not cameras."""
+    page. `api`: where it fetches ("fill" ends in ? or &, for its query).
+    `next_html` is shown once there's a rendered video. `every`: the cut
+    length Fill timeline starts with, in seconds. (A song's video has its
+    own mixer: song_video_page.)"""
     import json as _json
     done = status.get("state") == "done"
     final = (f"<p id='ed-final'>Final video: <a href='{final_url}'>{escape(final_url.rsplit('/', 1)[-1])}</a></p>"
              if done else "<p id='ed-final'></p>")
     config = _json.dumps({
         "titles": titles, "colors": _EDIT_COLORS, "plan": plan, "api": api, "next": next_html,
-        "status": status, "available": available, "final": final_url, "pub": pub, "src": sources,
+        "status": status, "available": available, "final": final_url, "pub": pub,
     }).replace("</", "<\\/")
-    what = "source" if sources else "camera"
+    what = "camera"
     return (
         "<h2>Edit</h2>"
         f"<p class='muted small'>{escape(intro)} Give each {what} a share of the time on screen (equal to start with; "
         f"0 leaves it out). Click a stretch of the timeline to switch it to the next {what} (the player shows "
         "it), then Render.</p>"
         "<table id='ed-shares' class='songs'></table>"
-        + ("<div id='src-edit'></div><p>Add a split screen: <select id='src-layout'>"
-           + "".join(f"<option value='{k}'>{escape(v['name'])}</option>" for k, v in sources["layouts"].items()
-                     if k != "single")
-           + "</select> <button onclick='srcAdd()'>Add</button></p>" if sources else "") +
         f"<p>Change camera every <input id='ed-every' type='number' min='2' value='{every}' style='width:4em'> s "
         "<button onclick='edFill()'>Fill timeline</button> <span id='ed-fill' class='muted small'></span></p>"
         "<div id='ed-bar' style='display:flex;height:34px;border-radius:6px;overflow:hidden;"
@@ -830,7 +752,6 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
         "<button id='yt-publish' onclick='ytPublish()'>Publish to YouTube</button> "
         "<span id='yt-status' class='muted'></span></p>" if pub else "")
         + f"<script>var ED={config};</script>"
-        + (f"<script>{_SOURCES_JS}</script>" if sources else "") +
         "<script>"
         "var edCuts=[],edShares=[];"
         "function edDur(){return STAGE.duration();}"
@@ -839,12 +760,11 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
         "function edFmt(t){t=Math.round(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}"
         "function edSwatch(c){return \"<span class='pill' style='background:\"+ED.colors[c%ED.colors.length]+\";color:#fff'>\"+"
         "ED.titles[c].replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</span>';}"
-        "function edList(){if(ED.src)return srcList();var t=document.getElementById('ed-shares');t.innerHTML='<tr><th>Camera</th><th>Share of the time</th></tr>';"
+        "function edList(){var t=document.getElementById('ed-shares');t.innerHTML='<tr><th>Camera</th><th>Share of the time</th></tr>';"
         "edShares.forEach(function(w,c){var r=t.insertRow();r.insertCell().innerHTML=edSwatch(c);"
         "var x=document.createElement('input');x.type='number';x.min='0';x.max='10';x.step='1';x.value=w;x.style.width='4em';"
         "x.onchange=function(){edShares[c]=Math.max(0,+x.value||0);edFill();};r.insertCell().appendChild(x);});}"
-        "function edFill(){var q='shares='+edShares.map(function(w,i){return ED.src&&!srcOn(i)?0:w;}).join(',')+'&every='+document.getElementById('ed-every').value"
-        "+(ED.src?'&sources='+encodeURIComponent(JSON.stringify(ED.src.sources)):'');"
+        "function edFill(){var q='shares='+edShares.join(',')+'&every='+document.getElementById('ed-every').value;"
         "document.getElementById('ed-fill').textContent='…';"
         "fetch(ED.api.fill+q).then(function(r){return r.json();})"
         ".then(function(j){document.getElementById('ed-fill').textContent=j.error||'';if(j.cuts){edCuts=j.cuts;edDraw();}});}"
@@ -853,7 +773,7 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
         "s.style.flex=Math.max(e-c[0],0)+' 0 0';s.style.background=ED.colors[c[1]%ED.colors.length];"
         "s.style.borderRight='1px solid rgba(255,255,255,.6)';"
         "s.title=ED.titles[c[1]]+'  '+edFmt(c[0])+'–'+edFmt(e);"
-        "s.onclick=function(){var n=ED.titles.length,k=c[1];do{k=(k+1)%n;}while(ED.src&&!srcOn(k)&&k!==c[1]);c[1]=k;edDraw();edShow(c[0],c[1]);};b.appendChild(s);});}"
+        "s.onclick=function(){c[1]=(c[1]+1)%ED.titles.length;edDraw();edShow(c[0],c[1]);};b.appendChild(s);});}"
         "function edShow(t,cam){STAGE.seek(t);if(!STAGE.following())STAGE.manual(cam);}"
         "function edState(s){var el=document.getElementById('ed-status'),btn=document.getElementById('ed-render');"
         "btn.disabled=!ED.available||s.state=='queued'||s.state=='rendering';"
@@ -865,8 +785,7 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
         "if(s.state=='queued'||s.state=='rendering')setTimeout(edPoll,2000);}"
         "function edPoll(){fetch(ED.api.status).then(function(r){return r.json();}).then(edState);}"
         "function edRender(){fetch(ED.api.render,{method:'POST',"
-        "headers:{'Content-Type':'application/json'},body:JSON.stringify({shares:edShares,cuts:edCuts,audio:STAGE.audio(),"
-        "sources:ED.src?ED.src.sources:undefined})})"
+        "headers:{'Content-Type':'application/json'},body:JSON.stringify({shares:edShares,cuts:edCuts,audio:STAGE.audio()})})"
         ".then(function(r){return r.json();}).then(edState);}"
         "function ytState(s){var el=document.getElementById('yt-status'),b=document.getElementById('yt-publish'),P=ED.pub;"
         "var rendered=document.getElementById('ed-final').textContent.length>0;"
@@ -1205,75 +1124,36 @@ def _song_steps(song: str, at: str) -> str:
         f"<b>{label}</b>" if key == at else f"<a href='{href}'>{label}</a>" for key, label, href in steps) + "</p>"
 
 
-def _song_player(song: str, titles: list[str], total: float, auto: bool) -> str:
-    """The song video mixer's player: one video, the timeline as it stands
-    stitched on the vault from small copies of its sources (song_video.py's
-    build_preview). Made only when asked (Make preview), so the sources can
-    be set up first; after that, the timeline or a source changing marks it
-    out of date until it's made again, swapped in where it was playing.
-    `auto`: make it straight away (a plan was saved before). The STAGE
-    interface timeline_editor drives."""
-    import json as _json
-    config = _json.dumps({"song": song, "titles": titles, "total": total, "auto": auto}).replace("</", "<\\/")
-    return (
-        "<div id='stage' style='position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:6px;overflow:hidden'>"
-        "<video id='sp-video' playsinline preload='auto' style='width:100%;height:100%;object-fit:contain'></video>"
-        "<div id='sp-wait' style='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;"
-        "color:#fff;font-size:1.1em;text-align:center;padding:1em'></div></div>"
-        "<div style='display:flex;gap:.6em;align-items:center;margin:.4em 0'>"
-        "<button id='st-play' onclick='STAGE.toggle()' style='min-width:3em'>▶</button>"
-        "<button id='sp-build' class='ok' onclick='STAGE.build()'>Make preview</button>"
-        "<input id='st-seek' type='range' min='0' max='1000' value='0' style='flex:1'>"
-        "<span id='st-time' class='small muted'>0:00</span></div>"
-        "<p class='small'><span id='sp-cam' class='muted'></span> <span id='sp-status' class='muted'></span></p>"
-        f"<script>var SP={config};</script>"
-        "<script>var STAGE=(function(){"
-        "var v=document.getElementById('sp-video'),seekEl=document.getElementById('st-seek'),wait=document.getElementById('sp-wait'),"
-        "st=document.getElementById('sp-status'),camEl=document.getElementById('sp-cam'),btn=document.getElementById('sp-build');"
-        "var camAt=null,cuts=null,seq=0,drag=false,want=0,playWanted=false,current='',made=false;"
-        "function titles(){return window.ED?ED.titles:SP.titles;}"
-        "function fmt(t){t=Math.max(0,Math.round(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}"
-        "function now(){return v.getAttribute('src')?v.currentTime:want;}"
-        "function shares(){return (window.edShares&&edShares.length==titles().length)?edShares:titles().map(function(){return 1;});}"
-        "function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})"
-        ".then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||r.statusText);return j;});});}"
-        # Ask for the timeline as a video; while the camera copies are still
-        # being made, say so and ask again.
-        "function build(){if(!cuts)return;var my=++seq;made=true;btn.disabled=true;st.textContent='Making the preview…';"
-        "post('/song/preview?song='+encodeURIComponent(SP.song),{cuts:cuts,shares:shares(),sources:window.ED&&ED.src?ED.src.sources:undefined})"
-        ".then(function(j){if(my!==seq)return;"
-        "if(j.state==='making'){var m='Getting the sources ready for the preview ('+j.done+' of '+j.total+')…';"
-        "if(!v.getAttribute('src'))wait.textContent=m;st.textContent=m;setTimeout(function(){if(my===seq)build();},3000);return;}"
-        "swap('/media/'+j.url.split('/').map(encodeURIComponent).join('/'));},"
-        "function(e){if(my===seq){st.textContent='Couldn\\'t make the preview: '+e.message;btn.disabled=false;}});}"
-        "function swap(url){btn.textContent='Update preview';if(url===current){st.textContent='';return;}current=url;"
-        "var t=now(),go=playWanted;v.src=url;wait.textContent='';"
-        "v.addEventListener('loadedmetadata',function f(){v.removeEventListener('loadedmetadata',f);v.currentTime=t;if(go)v.play().catch(function(){});"
-        "st.textContent='';},{once:true});}"
-        "function changed(c){cuts=c.map(function(x){return [x[0],x[1]];});seq++;btn.disabled=false;"
-        "if(made){st.textContent='The preview is out of date: click Update preview to see the changes.';}}"
-        "function frame(){var T=now();if(!drag&&SP.total)seekEl.value=Math.round(1000*T/SP.total);"
-        "document.getElementById('st-time').textContent=fmt(T)+' / '+fmt(SP.total);"
-        "document.getElementById('st-play').textContent=playWanted?'❚❚':'▶';"
-        "if(camAt&&v.getAttribute('src'))camEl.textContent='Now: '+(titles()[camAt(T)]||'');requestAnimationFrame(frame);}"
-        "function seek(T){T=Math.max(0,Math.min(SP.total,T));want=T;if(v.getAttribute('src'))v.currentTime=T;}"
-        "function play(){playWanted=true;if(v.getAttribute('src'))v.play().catch(function(){});}"
-        "function pause(){playWanted=false;v.pause();}"
-        "seekEl.addEventListener('input',function(){drag=true;seek(seekEl.value/1000*SP.total);});"
-        "seekEl.addEventListener('change',function(){drag=false;});"
-        "v.addEventListener('ended',function(){playWanted=false;});"
-        "wait.textContent='Set up the sources and the timeline below, then click Make preview.';requestAnimationFrame(frame);"
-        "return{duration:function(){return SP.total;},seek:seek,play:play,pause:pause,"
-        "toggle:function(){playWanted?pause():play();},setCamAt:function(f){camAt=f;},setAudio:function(){},"
-        "audio:function(){return 'processed';},manual:function(){},following:function(){return true;},"
-        "ready:function(cb){cb();if(SP.auto&&cuts)build();},element:function(){return document.getElementById('stage');},changed:changed,"
-        "build:build,time:now};"
-        "})();</script>"
-    )
+_SONG_VIDEO_JS = Path(__file__).with_name("song_video_page.js")
+_SONG_VIDEO_CSS = """
+#sv-stage { position: relative; width: 100%; aspect-ratio: 16/9; max-height: 52vh; margin: 0 auto; background: #000; border-radius: 6px; overflow: hidden; }
+#sv-stage video { width: 100%; height: 100%; max-height: none; object-fit: contain; border-radius: 0; }
+#sv-wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; text-align: center; padding: 1em; }
+.sv-bar { display: flex; gap: .6em; align-items: center; margin: .4em 0; }
+.sv-bar input[type=range] { flex: 1; }
+.sv-shows { display: flex; gap: .35em; flex-wrap: wrap; align-items: center; margin: .3em 0 .6em; }
+.sv-shows button { font-size: .85em; padding: .15em .6em; border-width: 2px; }
+.sv-lane { position: relative; height: 26px; border: 1px solid var(--line); border-radius: 4px; background: #8881; user-select: none; touch-action: none; }
+.sv-lane.edit { cursor: crosshair; }
+.sv-lane .r { position: absolute; top: 0; bottom: 0; color: #fff; font-size: .75em; line-height: 26px; padding: 0 .35em; overflow: hidden; white-space: nowrap; box-sizing: border-box; cursor: pointer; }
+.sv-lane .r.sel { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 2; }
+.sv-lane .r.tmp { opacity: .6; pointer-events: none; }
+.sv-lane .cut { position: absolute; top: 0; bottom: 0; border-right: 1px solid rgba(255,255,255,.6); box-sizing: border-box; cursor: pointer; }
+.sv-lane .shade { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, #8886 0 4px, transparent 4px 8px); pointer-events: none; }
+.sv-lane .ph { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #e33; pointer-events: none; z-index: 3; }
+.sv-panel:not(:empty) { display: flex; gap: .5em; align-items: center; flex-wrap: wrap; font-size: .9em; padding: .4em 0; }
+.sv-panel input.t { width: 5em; }
+.sv-row { margin: .7em 0; }
+.sv-row .head { display: flex; gap: .6em; align-items: baseline; margin-bottom: .2em; }
+.sv-step { display: none; } .sv-step.on { display: block; }
+.sv-nav { margin-top: 1.2em; }
+"""
 
 
 def song_video_page(songs, song: str) -> str:
-    """Step 2: the session video mixer, with every camera of every take."""
+    """Step 2: the song's video mixer, itself in steps (footage, pacing,
+    featuring, timeline): see song_video.py and song_video_page.js."""
+    import json as _json
     state = songs.state(song)
     head = f"<h1>{escape(song)}</h1>" + _song_steps(song, "video")
     if state is None:
@@ -1289,30 +1169,90 @@ def song_video_page(songs, song: str) -> str:
     if not cams:
         return page(song, head + info + "<p class='banner'>None of this song's takes has video, so there's "
                     f"nothing to cut between. You can still export its audio.</p><p>{export_link}</p>")
-    from .song_video import LAYOUT_NAMES, LAYOUTS, checked_song_plan, default_sources, source_title, MAX_ZOOM
+    from .song_video import (DEFAULT_EVERY, LAYOUT_NAMES, LAYOUTS, MAX_EVERY, MAX_ZOOM, MIN_EVERY, checked_song_plan,
+                             default_sources, take_key)
     saved = songs.plan(song)
     try:
-        plan = checked_song_plan(saved, len(cams)) if saved else None
+        plan = checked_song_plan(saved, cams) if saved else None
     except ValueError:
         plan = None  # from before the cameras changed
-    sources = plan["sources"] if plan else default_sources(len(cams))
-    titles = [source_title(src, cams) for src in sources]
-    player = _song_player(song, titles, float(state["duration"]), plan is not None)
-    src_config = {
-        "sources": sources, "cameras": [c.title for c in cams], "groups": [c.label.split("|", 1)[0] for c in cams],
+    keys = [take_key(c) for c in cams]
+    tracks = [t for t in state["tracks"] if t.get("filename") in keys]
+    labels = [t.get("label") or t["filename"] for t in tracks]
+    takes = [{"key": t["filename"], "label": label + (f" ({t['musician']})" if labels.count(label) > 1
+                                                       and t.get("musician") else "")}
+             for t, label in zip(tracks, labels)]
+    api = {k: f"/song/{k}?song={q}" for k in ("fill", "plan", "preview", "camera-copies", "edit", "edit-status")}
+    config = _json.dumps({
+        "song": song, "total": float(state["duration"]), "plan": plan,
+        "sources": plan["sources"] if plan else default_sources(len(cams)),
+        "cameras": [c.title for c in cams], "groups": keys, "takes": takes,
+        "spans": [[round(a, 3), round(b, 3)] for a, b in songs.camera_spans(song)],
         "layouts": {k: {"name": LAYOUT_NAMES.get(k, ""), "cells": cells} for k, cells in LAYOUTS.items()},
-        "frame": f"/song/frame?song={q}", "maxZoom": MAX_ZOOM,
-    }
-    editor = timeline_editor(
-        titles, plan, songs.render_status(song), songs.available,
-        _media_url(songs.rel(song, "video.mp4")),
-        {"fill": f"/song/edit-fill?song={q}&", "status": f"/song/edit-status?song={q}", "render": f"/song/edit?song={q}"},
-        None, intro="One video of the song from every camera of every take, cut automatically, with the song's "
-                    "own mixed audio underneath, cutting between the instruments and each one's angles in turn. "
-                    "Untick a source to leave it out, zoom into one or pan across it with its framing button, "
-                    "or add split screens that show several cameras at once.",
-        next_html=export_link, every=2, sources=src_config)
-    return page(song, head + info + player + editor)
+        "frame": f"/song/frame?song={q}", "maxZoom": MAX_ZOOM, "colors": _EDIT_COLORS,
+        "every": DEFAULT_EVERY, "minEvery": MIN_EVERY, "maxEvery": MAX_EVERY,
+        "audio": _media_url(songs.rel(song, "audio.m4a")), "final": _media_url(songs.rel(song, "video.mp4")),
+        "status": songs.render_status(song), "available": songs.available, "next": export_link, "api": api,
+    }).replace("</", "<\\/")
+    layouts = "".join(f"<option value='{k}'>{escape(v)}</option>" for k, v in LAYOUT_NAMES.items())
+    body = (
+        head + info + f"<style>{_SONG_VIDEO_CSS}</style>"
+        "<div id='sv-stage'><video id='sv-video' muted playsinline preload='auto'></video><div id='sv-wait'></div></div>"
+        f"<audio id='sv-audio' preload='auto' src='{_media_url(songs.rel(song, 'audio.m4a'))}' style='display:none'></audio>"
+        "<div class='sv-bar'><button id='sv-play' style='min-width:3em'>▶</button>"
+        "<input id='sv-seek' type='range' min='0' max='1000' value='0'>"
+        "<span id='sv-time' class='small muted'>0:00</span></div>"
+        "<div class='sv-shows'><span class='small muted'>Show</span> <span id='sv-shows' class='sv-shows' "
+        "style='margin:0'></span> <button id='sv-build'>Make preview</button> "
+        "<span id='sv-status' class='small muted'></span></div>"
+        "<div class='small'><b>Timeline</b> <span id='sv-now' class='muted'></span></div>"
+        "<div id='sv-cuts' class='sv-lane'></div>"
+        "<p class='small muted' style='margin:.3em 0 0'>Keys: space plays and pauses, ← → skip 5 s, "
+        "1–9 show a camera, 0 the timeline.</p>"
+        "<div class='tabs' id='sv-tabs' style='margin-top:1em'></div>"
+
+        "<div class='sv-step tab' data-step='Footage'>"
+        "<p class='small muted'>What's usable. Watch each camera (click its name, or press its number), and drag "
+        "across its bar where its footage can't be used: out of focus, knocked, someone in the way. The timeline "
+        "won't cut to it there. Hatched is where a camera has no picture. Click a marked stretch to change or "
+        "delete it.</p>"
+        "<div id='sv-cams'></div>"
+        "<h3>Sources</h3>"
+        "<p class='small muted'>What the timeline cuts between: each camera, and any split screens. Untick one to "
+        "leave it out altogether; its share is how much of the time it gets next to the others. Framing zooms "
+        "in and pans.</p>"
+        "<table id='sv-sources' class='songs'></table><div id='src-edit'></div>"
+        f"<p>Add a split screen: <select id='src-layout'>{layouts}</select> <button id='src-add'>Add</button></p>"
+        "</div>"
+
+        "<div class='sv-step tab' data-step='Pacing'>"
+        "<p>Cut to a new shot every <input id='sv-every' type='number' step='0.5' style='width:4.5em'> "
+        "seconds.</p>"
+        "<p class='small muted'>To give a section of the song its own pace (slower for a quiet verse, quicker "
+        "for a big chorus), drag across the bar below over it, or play to where it starts and click "
+        "<b>+ At the playhead</b>.</p>"
+        "<div id='sv-paces'></div></div>"
+
+        "<div class='sv-step tab' data-step='Featuring'>"
+        "<p class='small muted'>Parts of the song that belong to one instrument or one shot. Drag across the bar "
+        "over a drum solo, say, and feature the drums: the timeline cuts only between the drums' cameras there, "
+        "at the pace. Feature a single source (a piano roll on the camera over the keys) and it's on screen for "
+        "the whole part.</p>"
+        "<div id='sv-features'></div></div>"
+
+        "<div class='sv-step tab' data-step='Timeline &amp; render'>"
+        "<p class='small muted'>The timeline (under the player) is made from the footage, pacing and featuring, "
+        "and made again whenever they change. Click a stretch of it to switch it to the next source; changing "
+        "an earlier step makes it again, undoing those clicks, so make them last.</p>"
+        "<p><button id='sv-remake'>Make the timeline again</button> <span id='sv-fill' class='small muted'></span></p>"
+        "<p><button class='ok' id='sv-render'>Render final video</button> "
+        "<span id='sv-render-status' class='muted'></span></p>"
+        "<p id='sv-final'></p><p id='sv-next'></p></div>"
+
+        f"<script>var SV={config};</script>"
+        f"<script>{_SONG_VIDEO_JS.read_text()}</script>"
+    )
+    return page(song, body)
 
 
 def song_export_page(songs, song: str) -> str:

@@ -7,8 +7,12 @@ the Completed Takes mixer.
    songs/<song>/audio.flac (for export) and audio.m4a (the video's sound,
    and the video mixer's clock), with state.json: which takes, at what
    gain and offset, and who played them (each take's session's musician).
-2. **Video mix** (/song/video): the session video mixer (web.py's
-   _edit_editor; edit.py's plan, edit.json), with every camera of every
+2. **Video mix** (/song/video; web.py's song_video_page, its workings
+   song_video_page.js), in steps: the footage (each camera watched, where
+   it can't be used marked, the sources framed and split), the pacing, the
+   parts that feature one instrument or source, and the timeline made from
+   them (auto_timeline), previewed and rendered. The plan is edit.json (as
+   edit.py's, with sources and those settings), with every camera of every
    take's session as a source, each lined up with the song: song time T is
    the take's own time T + trim start + its offset, which is a time on its
    session's timeline, which is a time in each camera's file
@@ -187,16 +191,171 @@ def checked_sources(raw, cameras: int) -> list[dict]:
     return out
 
 
-def checked_song_plan(plan: dict, cameras: int) -> dict:
-    """edit.checked_plan over the plan's sources, with them in it, and an off
-    source's share 0. Raises ValueError."""
-    sources = checked_sources(plan.get("sources"), cameras)
+def take_key(cam: Camera) -> str:
+    """The take a camera of the song belongs to (its filename): an instrument."""
+    return cam.label.split("|", 1)[0]
+
+
+def source_take(src: dict, cams: list[Camera]) -> str | None:
+    """The take a source shows, or None for a split screen across takes."""
+    keys = {take_key(cams[cell["camera"]]) for cell in src["cells"]}
+    return keys.pop() if len(keys) == 1 else None
+
+
+# --- the settings the timeline is made from ---
+#
+# Besides its sources, shares and cuts, the plan keeps what the cuts were
+# made from (auto_timeline), each a list of [start, end, ...] in song time:
+#   "every": the pace, s between cuts, unless a section says otherwise;
+#   "paces": [start, end, every]: a section with its own pace;
+#   "unusable": [start, end, camera]: a camera's footage not to cut to there
+#       (out of focus, blocked, someone in the way);
+#   "features": [start, end, {"take": filename} | {"source": index}]: a part
+#       that goes to one instrument (cutting between its sources) or to one
+#       source, whatever else is going on.
+
+DEFAULT_EVERY = 2.0
+MIN_EVERY, MAX_EVERY = 1.0, 600.0
+MAX_RANGES = 500
+MIN_GAP = 0.5  # s: section edges closer than this are taken as one
+
+
+def _span(item, what: str) -> tuple[float, float]:
+    a, b = _number(item[0], 0.0, 1e6, what), _number(item[1], 0.0, 1e6, what)
+    if b - a < 0.1:
+        raise ValueError(f"a {what} needs an end after its start")
+    return a, b
+
+
+def checked_settings(plan: dict, cams: list[Camera], sources: list[dict]) -> dict:
+    """The plan's pace, paces, unusable stretches and features (see above),
+    validated, missing ones empty. Raises ValueError."""
+    takes = {take_key(c) for c in cams}
+
+    def items(key: str) -> list:
+        raw = plan.get(key) or []
+        if not isinstance(raw, list) or len(raw) > MAX_RANGES or not all(
+                isinstance(item, list) and len(item) == 3 for item in raw):
+            raise ValueError(f"bad {key}")
+        return raw
+
+    unusable = []
+    for item in items("unusable"):
+        cam = item[2]
+        if isinstance(cam, bool) or not isinstance(cam, int) or not 0 <= cam < len(cams):
+            raise ValueError("bad unusable camera")
+        unusable.append([*_span(item, "unusable stretch"), cam])
+    paces = [[*_span(item, "pace section"), _number(item[2], MIN_EVERY, MAX_EVERY, "pace")] for item in items("paces")]
+    features = []
+    for item in items("features"):
+        target = item[2]
+        if isinstance(target, dict) and set(target) == {"source"}:
+            s = target["source"]
+            if isinstance(s, bool) or not isinstance(s, int) or not 0 <= s < len(sources):
+                raise ValueError("a featured part's source isn't there any more")
+            target = {"source": s}
+        elif isinstance(target, dict) and set(target) == {"take"} and target["take"] in takes:
+            target = {"take": target["take"]}
+        else:
+            raise ValueError("a featured part needs an instrument or a source")
+        features.append([*_span(item, "featured part"), target])
+    return {"every": _number(plan.get("every", DEFAULT_EVERY), MIN_EVERY, MAX_EVERY, "pace"),
+            "paces": sorted(paces), "unusable": sorted(unusable, key=lambda r: (r[2], r[0])),
+            "features": sorted(features, key=lambda r: r[0])}
+
+
+def checked_song_plan(plan: dict, cams: list[Camera]) -> dict:
+    """edit.checked_plan over the plan's sources, with them and the settings
+    above in it. Raises ValueError."""
+    sources = checked_sources(plan.get("sources"), len(cams))
     out = edit.checked_plan(plan, len(sources))
-    out["shares"] = [share if src["on"] else 0.0 for share, src in zip(out["shares"], sources)]
     if not any(src["on"] for src in sources):
         raise ValueError("use at least one video source")
     out["sources"] = sources
+    out.update(checked_settings(plan, cams, sources))
     return out
+
+
+def auto_timeline(plan: dict, cams: list[Camera], spans: list[tuple[float, float]], total: float) -> list[list]:
+    """The cuts made from a checked plan's settings: the song split at every
+    section's and featured part's edges, each piece into stretches of about
+    its pace, each stretch to a source in use by its share of the time
+    (smooth weighted round-robin: between the instruments first, never the
+    same one twice running while another can be had, then between that
+    one's sources). A stretch skips sources that are unusable in it or have
+    no picture for it, unless none is left. In a featured part only its
+    instrument's sources take turns; a featured source has it all."""
+    sources, shares = plan["sources"], plan["shares"]
+    on = [s for s, src in enumerate(sources) if src["on"]]
+    rotation = [s for s in on if shares[s] > 0] or on
+    takes = [source_take(src, cams) for src in sources]
+    group = [takes[s] if src["layout"] == "single" else f"split {s}" for s, src in enumerate(sources)]
+    weight = [shares[s] if shares[s] > 0 else 1.0 for s in range(len(sources))]
+    bad: dict[int, list[tuple[float, float]]] = {}
+    for a, b, cam in plan["unusable"]:
+        bad.setdefault(cam, []).append((a, b))
+
+    def usable(s: int, a: float, b: float) -> bool:
+        for cell in sources[s]["cells"]:
+            first, last = spans[cell["camera"]]
+            if a < first - 0.25 or b > last + 0.25:
+                return False
+            if any(x < b and a < y for x, y in bad.get(cell["camera"], ())):
+                return False
+        return True
+
+    credit: dict[str, float] = {}
+    inner: dict[int, float] = {}
+    last_group = None
+
+    def pick(cands: list[int]) -> int:
+        nonlocal last_group
+        members: dict[str, list[int]] = {}
+        for s in cands:
+            members.setdefault(group[s], []).append(s)
+        group_weight = {g: sum(weight[s] for s in ms) for g, ms in members.items()}
+        for g, w in group_weight.items():
+            credit[g] = credit.get(g, 0.0) + w
+        choices = list(members)
+        if len(choices) > 1 and last_group in choices:
+            choices.remove(last_group)
+        g = max(choices, key=lambda k: credit[k])
+        credit[g] -= sum(group_weight.values())
+        for s in members[g]:
+            inner[s] = inner.get(s, 0.0) + weight[s]
+        s = max(members[g], key=lambda k: inner[k])
+        inner[s] -= group_weight[g]
+        last_group = g
+        return s
+
+    edges = {p for a, b, *_ in plan["paces"] + plan["features"] for p in (a, b) if 0 < p < total}
+    points = [0.0]
+    for p in sorted(edges):
+        if p - points[-1] >= MIN_GAP and total - p >= MIN_GAP:
+            points.append(p)
+    points.append(total)
+    cuts: list[list] = []
+    for a, b in zip(points, points[1:]):
+        mid = (a + b) / 2
+        feature = next((f[2] for f in reversed(plan["features"]) if f[0] <= mid < f[1]), None)
+        pace = next((p[2] for p in reversed(plan["paces"]) if p[0] <= mid < p[1]), plan["every"])
+        only = None
+        cands = rotation
+        if feature and "source" in feature and sources[feature["source"]]["on"]:
+            only = feature["source"]
+        elif feature and "take" in feature:
+            cands = [s for s in on if takes[s] == feature["take"]] or rotation
+        n = 1 if only is not None else max(1, round((b - a) / pace))
+        for k in range(n):
+            x, y = a + (b - a) * k / n, a + (b - a) * (k + 1) / n
+            if only is not None:
+                s = only
+                last_group = group[s]
+            else:
+                s = pick([c for c in cands if usable(c, x, y)] or cands)
+            if not cuts or cuts[-1][1] != s:
+                cuts.append([round(x, 3), s])
+    return cuts or [[0.0, rotation[0]]]
 
 
 def source_title(src: dict, cams: list[Camera]) -> str:
@@ -247,6 +406,7 @@ class Songs:
         self._rendering: dict[str, dict] = {}  # song -> {"state", "progress", "error"?}
         self._publishing: dict[str, dict] = {}
         self._previewing: dict[str, dict] = {}  # song -> {"done", "total"} while making them
+        self._failed: set[Path] = set()  # preview copies ffmpeg couldn't make (not tried again till a restart)
         self._durations: dict[tuple, float] = {}  # (path, size, mtime) -> video length
         self._queue: list[str] = []
         self._wake = threading.Event()
@@ -443,7 +603,7 @@ class Songs:
 
     def ensure_previews(self, song: str, plan: list[tuple[dict, Path]]) -> None:
         """Make the copies of these (source, copy) that are missing, in the background."""
-        plan = [item for item in plan if not item[1].is_file()]
+        plan = [item for item in plan if not item[1].is_file() and item[1] not in self._failed]
         if not plan:
             return
         with self._lock:
@@ -490,6 +650,8 @@ class Songs:
                 tmp.replace(copy)
             else:
                 tmp.unlink(missing_ok=True)
+                with self._lock:
+                    self._failed.add(copy)
                 self.log(f"Couldn't make {song!r}'s preview copy of {source_title(src, cams)}: "
                          f"{(result.stderr or '').strip()[-200:]}")
             with self._lock:
@@ -524,27 +686,66 @@ class Songs:
                 out.append([start, end, source])
         return out
 
-    def build_preview(self, song: str, cuts: list, shares: list, sources) -> dict:
-        """The timeline as one preview video: {"url"} (made in a couple of
-        seconds, or reused if it's been made already), or {"state":
-        "making", ...} while the copies of its sources are being made. Cut
-        times are taken to the nearest PREVIEW_GRID s. Saves the plan (the
-        sources as set up) for next time, without rendering it."""
+    def _missing(self, song: str, plan: list[tuple[dict, Path]], cams: list[Camera]) -> dict | None:
+        """None if every (source, copy) is made, else {"state": "making",
+        "done", "total"} having started on them. Raises ValueError if one
+        couldn't be made."""
+        missing = [(src, copy) for src, copy in plan if not copy.is_file()]
+        if not missing:
+            return None
+        failed = [src for src, copy in missing if copy in self._failed]
+        if len(failed) == len(missing):
+            raise ValueError(f"couldn't make a preview copy of {source_title(failed[0], cams)} (see the vault's log)")
+        self.ensure_previews(song, missing)
+        status = self.preview_status(song)
+        return status if status["state"] == "making" else {"state": "making", "done": 0, "total": len(missing)}
+
+    def camera_spans(self, song: str) -> list[tuple[float, float]]:
+        """(first, last) song time with picture, for each camera."""
+        return [self._camera_span(cam) for cam in self.cameras(song)]
+
+    def camera_copies(self, song: str) -> dict:
+        """Each camera's whole picture as a small copy on the song's clock,
+        to watch while choosing footage: {"state": "done", "urls": [vault
+        path or None, ...]} (None: ffmpeg couldn't make it), or {"state":
+        "making", ...} while they're being made."""
         state = self.state(song)
         if state is None:
             raise ValueError("mix the song's audio first")
         cams = self.cameras(song)
-        plan = checked_song_plan({"sources": sources, "shares": shares, "cuts": cuts, "audio": "processed"}, len(cams))
+        plan = [(src, self._copy_path(song, src, cams, float(state["duration"]))) for src in default_sources(len(cams))]
+        if any(copy not in self._failed for _src, copy in plan):
+            making = self._missing(song, [item for item in plan if item[1] not in self._failed], cams)
+            if making:
+                return making
+        urls = []
+        for _src, copy in plan:
+            if copy.is_file():
+                copy.touch()
+                urls.append(self.rel(song, f"{PREVIEW_DIR}/{copy.name}"))
+            else:
+                urls.append(None)
+        return {"state": "done", "urls": urls}
+
+    def build_preview(self, song: str, body: dict) -> dict:
+        """The timeline as one preview video: {"url"} (made in a couple of
+        seconds, or reused if it's been made already), or {"state":
+        "making", ...} while the copies of its sources are being made. Cut
+        times are taken to the nearest PREVIEW_GRID s. Saves the plan for
+        next time, without rendering it."""
+        state = self.state(song)
+        if state is None:
+            raise ValueError("mix the song's audio first")
+        cams = self.cameras(song)
+        plan = checked_song_plan({**body, "audio": "processed"}, cams)
         self._save_plan(song, plan)
         grid = PREVIEW_GRID
         total = math.floor(float(state["duration"]) / grid) * grid
         pieces = self._stretches(plan, cams, total, grid)
         copies = {s: self._copy_path(song, plan["sources"][s], cams, float(state["duration"])) for _a, _b, s in pieces}
-        missing = [(plan["sources"][s], copy) for s, copy in copies.items() if not copy.is_file()]
-        if missing:
-            self.ensure_previews(song, missing)
-            status = self.preview_status(song)
-            return status if status["state"] == "making" else {"state": "making", "done": 0, "total": len(missing)}
+        making = self._missing(song, [(plan["sources"][s], copy) for s, copy in copies.items()], cams)
+        if making:
+            return making
         for copy in copies.values():
             copy.touch()
         key = hashlib.sha256(json.dumps([[a, b, copies[s].name] for a, b, s in pieces]).encode()).hexdigest()[:16]
@@ -594,19 +795,26 @@ class Songs:
                              f"{(result.stderr or b'').decode(errors='replace').strip()[-200:]}")
         return result.stdout
 
-    def fill(self, song: str, shares: list[float], every: float, sources=None) -> dict:
+    def fill(self, song: str, body: dict) -> dict:
+        """Make the timeline from the plan's settings (auto_timeline) and
+        save it all: {"duration", "cuts"}."""
+        state = self.state(song)
+        if state is None:
+            raise ValueError("mix the song's audio first")
         cams = self.cameras(song)
-        sources = checked_sources(sources, len(cams))
-        shares = edit.checked_shares(shares, len(sources))
-        shares = [share if src["on"] else 0.0 for share, src in zip(shares, sources)]
-        if not any(shares):
-            raise ValueError("give at least one video source in use a share of the time")
-        total = float((self.state(song) or {}).get("duration") or 0.0)
-        # Takes are the groups: cut between instruments, then between each
-        # one's angles; each split screen is a group of its own.
-        groups = [cams[src["cells"][0]["camera"]].label.split("|", 1)[0] if src["layout"] == "single" else f"split {i}"
-                  for i, src in enumerate(sources)]
-        return {"duration": total, "cuts": edit.auto_cuts(total, shares, every, groups=groups)}
+        plan = checked_song_plan({**body, "cuts": [[0.0, 0]], "audio": "processed"}, cams)
+        total = float(state["duration"])
+        plan["cuts"] = auto_timeline(plan, cams, self.camera_spans(song), total)
+        self._save_plan(song, plan)
+        return {"duration": total, "cuts": plan["cuts"]}
+
+    def save(self, song: str, body: dict) -> dict:
+        """Save the plan as it stands (a stretch switched by hand, a source
+        framed), without rendering it."""
+        if self.state(song) is None:
+            raise ValueError("mix the song's audio first")
+        self._save_plan(song, checked_song_plan({**body, "audio": "processed"}, self.cameras(song)))
+        return {"state": "saved"}
 
     def _save_plan(self, song: str, plan: dict) -> None:
         path = self.dir(song) / PLAN_FILE
@@ -628,7 +836,7 @@ class Songs:
     def save_and_render(self, song: str, plan: dict) -> dict:
         if self.state(song) is None:
             raise ValueError("mix the song's audio first")
-        self._save_plan(song, checked_song_plan(plan, len(self.cameras(song))))
+        self._save_plan(song, checked_song_plan(plan, self.cameras(song)))
         if not self.available:
             raise ValueError("this vault can't render (it needs ffmpeg with libx264)")
         with self._lock:
@@ -673,7 +881,7 @@ class Songs:
         cams = self.cameras(song)
         if not cams:
             raise RuntimeError("none of this song's takes has video")
-        plan = checked_song_plan(json.loads((directory / PLAN_FILE).read_text()), len(cams))
+        plan = checked_song_plan(json.loads((directory / PLAN_FILE).read_text()), cams)
         sources = plan["sources"]
         info = [edit.probe(c.path) for c in cams]
         width, height = max(((w, h) for _d, w, h in info), key=lambda wh: wh[0] * wh[1])

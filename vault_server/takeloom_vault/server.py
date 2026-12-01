@@ -63,8 +63,8 @@ Browser UI:
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
     POST /completed/mix|preferred-take|trim|working-title|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
-                                 GET /song/prepare-status|edit-status|edit-fill|publish-status|frame?song=,
-                                 POST /song/prepare|download|publish, /song/edit|preview?song=
+                                 GET /song/prepare-status|edit-status|publish-status|preview-status|frame?song=,
+                                 POST /song/prepare|download|publish, /song/edit|preview|fill|plan|camera-copies?song=
     GET  /clients                paired devices
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
                                  camera_hub.py's node_rpc); POST /nodes/<id>/upload?name= a file for one
@@ -650,15 +650,6 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(songs.publish_status(song))
         if what == "preview-status":
             return self._json(songs.preview_status(song))
-        if what == "edit-fill":
-            query = parse_qs(urlsplit(self.path).query)
-            try:
-                shares = [float(x) for x in (query.get("shares") or [""])[0].split(",") if x]
-                every = min(max(float((query.get("every") or ["30"])[0]), 2.0), 3600.0)
-                sources = json.loads(query["sources"][0]) if query.get("sources") else None
-                return self._json(songs.fill(song, shares, every, sources))
-            except ValueError as e:
-                return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
         if what == "frame":
             query = parse_qs(urlsplit(self.path).query)
             try:
@@ -687,8 +678,13 @@ class _Handler(BaseHTTPRequestHandler):
                 log(f"Video of {song!r} saved from {self.ip}; rendering")
                 return self._json(status)
             if what == "preview":
-                return self._json(songs.build_preview(self._song_query(), body.get("cuts") or [], body.get("shares") or [],
-                                                      body.get("sources")))
+                return self._json(songs.build_preview(self._song_query(), body))
+            if what == "fill":
+                return self._json(songs.fill(self._song_query(), body))
+            if what == "plan":
+                return self._json(songs.save(self._song_query(), body))
+            if what == "camera-copies":
+                return self._json(songs.camera_copies(self._song_query()))
             if what == "download":
                 return self._json(songs.download(str(body.get("song") or ""), str(body.get("kind") or "")))
             if what == "publish":
