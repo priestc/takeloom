@@ -1133,6 +1133,8 @@ _SONG_VIDEO_CSS = """
 .sv-bar input[type=range] { flex: 1; }
 .sv-shows { display: flex; gap: .35em; flex-wrap: wrap; align-items: center; margin: .3em 0 .6em; }
 .sv-shows button { font-size: .85em; padding: .15em .6em; border-width: 2px; }
+.sv-group { border: 1px solid var(--line); border-radius: 6px; padding: .2em .5em .4em; }
+.sv-group .sv-cams { display: flex; gap: .3em; }
 .sv-lane { position: relative; height: 26px; border: 1px solid var(--line); border-radius: 4px; background: #8881; user-select: none; touch-action: none; }
 .sv-lane.edit { cursor: crosshair; }
 .sv-lane .r { position: absolute; top: 0; bottom: 0; color: #fff; font-size: .75em; line-height: 26px; padding: 0 .35em; overflow: hidden; white-space: nowrap; box-sizing: border-box; cursor: pointer; }
@@ -1203,9 +1205,8 @@ def song_video_page(songs, song: str) -> str:
         "<div class='sv-bar'><button id='sv-play' style='min-width:3em'>▶</button>"
         "<input id='sv-seek' type='range' min='0' max='1000' value='0'>"
         "<span id='sv-time' class='small muted'>0:00</span></div>"
-        "<div class='sv-shows'><span class='small muted'>Show</span> <span id='sv-shows' class='sv-shows' "
-        "style='margin:0'></span> <button id='sv-build'>Make preview</button> "
-        "<span id='sv-status' class='small muted'></span></div>"
+        "<div id='sv-shows' class='sv-shows'></div><button id='sv-build'>Make preview</button>"
+        "<div id='sv-status' class='small muted' style='margin:-.3em 0 .4em'></div>"
         "<div class='small'><b>Timeline</b> <span id='sv-now' class='muted'></span></div>"
         "<div id='sv-cuts' class='sv-lane'></div>"
         "<p class='small muted' style='margin:.3em 0 0'>Keys: space plays and pauses, ← → skip 5 s, "

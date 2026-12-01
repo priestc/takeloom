@@ -57,6 +57,9 @@ function post(url, body) {
 const media = (rel) => '/media/' + rel.split('/').map(encodeURIComponent).join('/');
 const srcTitle = (s) => s.cells.map((c) => C.cameras[c.camera]).join(' + ');
 const titles = () => S.sources.map(srcTitle);
+const camName = (i) => 'Cam ' + (i + 1);
+// A source as the player names it: its instrument and camera number(s).
+const shortTitle = (s) => s.cells.map((c) => takeLabel(C.groups[c.camera]) + ' · ' + camName(c.camera)).join(' + ');
 const srcOn = (i) => S.sources[i].on !== false;
 const takeLabel = (key) => (C.takes.find((t) => t.key === key) || {label: key}).label;
 const settings = () => ({sources: S.sources, shares: S.shares, every: S.every, unusable: S.unusable,
@@ -162,16 +165,25 @@ function build() {
   });
 }
 function drawShows() {
-  const box = $('sv-shows');
+  // The edit, then each instrument's cameras, named by number (the keys
+  // that show them); the full name is on hover.
+  const box = $('sv-shows'), b = $('sv-build');
   box.innerHTML = '';
-  box.append(el('button', {className: 'cam' + (showing === 'program' ? ' on' : ''),
-                           textContent: 'Timeline' + (program && stale ? ' (out of date)' : ''),
-                           title: 'The cuts as they stand (0)', onclick: () => show('program')}));
+  box.append(el('div', {className: 'sv-group'}, el('div', {className: 'small muted', textContent: 'The edit'}),
+    el('div', {}, el('button', {className: 'cam' + (showing === 'program' ? ' on' : ''),
+                                textContent: 'Timeline' + (program && stale ? ' (out of date)' : ''),
+                                title: 'The cuts as they stand (key 0)', onclick: () => show('program')}), ' ', b)));
+  const groups = new Map();
   C.cameras.forEach((title, i) => {
-    box.append(el('button', {className: 'cam' + (showing === i ? ' on' : ''), style: 'border-color:' + color(i),
-                             textContent: (i < 9 ? (i + 1) + ' ' : '') + title, onclick: () => show(i)}));
+    if (!groups.has(C.groups[i])) groups.set(C.groups[i], []);
+    groups.get(C.groups[i]).push(el('button', {
+      className: 'cam' + (showing === i ? ' on' : ''), style: 'border-color:' + color(i), textContent: camName(i),
+      title: title + (i < 9 ? ` (key ${i + 1})` : ''), onclick: () => show(i)}));
   });
-  const b = $('sv-build');
+  for (const [key, buttons] of groups) {
+    box.append(el('div', {className: 'sv-group'}, el('div', {className: 'small muted', textContent: takeLabel(key)}),
+                  el('div', {className: 'sv-cams'}, ...buttons)));
+  }
   b.textContent = program ? 'Update preview' : 'Make preview';
   b.disabled = !cuts || (!!program && !stale);
 }
@@ -204,7 +216,7 @@ function tick() {
     }
   }
   const s = sourceAt(T);
-  $('sv-now').textContent = s == null ? '' : 'now ' + titles()[s] + (cuts ? ` · ${cuts.length} shots` : '');
+  $('sv-now').textContent = s == null ? '' : 'now ' + shortTitle(S.sources[s]) + (cuts ? ` · ${cuts.length} shots` : '');
   for (const ph of document.querySelectorAll('.sv-lane .ph')) ph.style.left = pct(T);
   requestAnimationFrame(tick);
 }
