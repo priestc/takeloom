@@ -60,6 +60,12 @@ class BackendError(Exception):
 # one starting to play — long enough to reset hands, short enough that the
 # session keeps its momentum. The session capture rolls straight through it.
 AUTO_ADVANCE_GAP_SECONDS = 2.0
+# The setlist a session takes when it's to work on the takes asked for in
+# the vault's Completed Takes mixer ("Request new take"): always listed
+# first, and filled from the vault, for the session's instrument, as the
+# session opens (Backend._fill_requested_setlist). Same name as the vault's
+# completed.REQUESTED_SETLIST.
+REQUESTED_SETLIST = "Requested takes"
 
 # "Train"'s two capture windows ("play your highest/lowest note") — long
 # enough to average out a shaky start and settle on a steady pitch.
@@ -247,11 +253,14 @@ class Backend(ABC):
         comes up again just gets another take (the next take number,
         which becomes the preferred one — see processing/splicer.py).
         instrument_name is unused, kept so callers don't change if a
-        per-instrument rule comes back.
+        per-instrument rule comes back. The Requested takes setlist always
+        starts at the top: it's only filled as its session opens.
 
         The single shared "what's next" primitive every recording-driving
         context (headless takeloom server, the CLI) uses instead of each
         reimplementing this search."""
+        if project_name == REQUESTED_SETLIST:
+            return 0
         setlist = Setlist.from_dict(self.get_setlist(project_name))
         return start_index if 0 <= start_index < len(setlist.tracks) else None
 
@@ -2550,8 +2559,38 @@ class LocalBackend(Backend):
     # --- projects / setlists ---
 
     def list_projects(self) -> list[str]:
+        """Every setlist, Requested takes first (made if it isn't there yet)."""
         config = self.get_config()
-        return [p.stem for p in Project.list_projects(Path(config.projects_dir))]
+        projects_dir = Path(config.projects_dir)
+        if not (projects_dir / f"{REQUESTED_SETLIST}.json").exists():
+            try:
+                Project.create_new(projects_dir, REQUESTED_SETLIST, Path(config.session_vault_path))
+            except OSError as e:
+                print(f"takeloom: couldn't make the {REQUESTED_SETLIST} setlist: {e}")
+        names = [p.stem for p in Project.list_projects(projects_dir)]
+        return sorted(names, key=lambda n: n != REQUESTED_SETLIST)
+
+    def _fill_requested_setlist(self, config: StudioConfig, client, instrument_name: str, log=None) -> int:
+        """Make the Requested takes setlist the songs a new take's been asked
+        for on this instrument (its label), from the vault. Returns how
+        many. Raises BackendError if the vault can't say, or none are."""
+        inst = config.get_instrument(instrument_name)
+        if inst is None:
+            raise BackendError(f"Instrument '{instrument_name}' not found.")
+        label = inst.label or inst.full_name
+        tracks = client.requested_takes(label) if client is not None else None
+        if tracks is None:
+            raise BackendError("Couldn't get the requested takes from the vault"
+                               + ("" if client is not None else ": no vault is set up") + ".")
+        if not tracks:
+            raise BackendError(f"No takes are requested on {label}: ask for some in the vault's Completed takes "
+                               "mixer (Request new take), or pick another setlist.")
+        self.list_projects()  # makes it, the first time
+        setlist = self.get_setlist(REQUESTED_SETLIST)
+        self.save_setlist(REQUESTED_SETLIST, {**setlist, "tracks": tracks})
+        if log:
+            log(f"Requested takes on {label}: " + ", ".join(t["name"] for t in tracks))
+        return len(tracks)
 
     def pull_setlists(self) -> int:
         """vault.pull_setlists — never while a session is open (its
@@ -4799,9 +4838,10 @@ class LocalBackend(Backend):
 
             try:
                 project = session.project
-                if not (0 <= req.track_index < len(project.setlist.tracks)):
+                # Requested takes was only filled just now: from the top.
+                index = 0 if opened_here and req.project_name == REQUESTED_SETLIST else req.track_index
+                if not (0 <= index < len(project.setlist.tracks)):
                     raise BackendError("Invalid track selection.")
-                index = req.track_index
                 track = self._resolve_filter_slot_for_session(session, config, project.setlist.tracks[index], index)
 
                 if session.playing and session.current_track is not None:
@@ -6674,6 +6714,13 @@ class LocalBackend(Backend):
             or self._active_auto_detect is not None
         ):
             raise BackendError("Another recording is already in progress.")
+        if project_name == REQUESTED_SETLIST:
+            # Filled before anything's torn down, so "none requested" leaves
+            # monitoring as it was.
+            from .vault import remote_vault
+            config = self.get_config()
+            self._fill_requested_setlist(config, remote_vault(config), instrument_name,
+                                         lambda msg: self._emit("recording_status", {"status": msg}))
         self._close_active_monitor()  # always opens its own engine, never reuses the ambient one
 
         config = self.get_config()

@@ -189,6 +189,19 @@ class VaultClient:
             return None
         return [e for e in edits if isinstance(e, dict) and e.get("id")] if isinstance(edits, list) else None
 
+    def requested_takes(self, instrument_label: str) -> list[dict] | None:
+        """The setlist entries of the songs a new take's been asked for on
+        this instrument label (the vault's Completed Takes mixer, "Request
+        new take"), in the order asked — for the "Requested takes" setlist.
+        None if the vault couldn't be reached, or predates them
+        (takeloom-vault < 0.33)."""
+        from urllib.parse import quote
+        try:
+            tracks = self._json("GET", f"/api/requested-takes?instrument={quote(instrument_label, safe='')}").get("tracks")
+        except VaultError:
+            return None
+        return [t for t in tracks if isinstance(t, dict) and t.get("name")] if isinstance(tracks, list) else None
+
     def ack_setlist_edits(self, ids: list[str]) -> bool:
         """Take edits this machine has made and uploaded off the vault's queue."""
         if not ids:

@@ -1033,6 +1033,8 @@ def projects_page(pending: list[PairingRequest]) -> str:
         "the vault. <span id='pj-status'></span></p>"
         + _node_picker("pj") +
         "<div id='pj-main'>"
+        "<p id='pj-session-row' style='display:none'>The next session on this node (started from its Stream Deck) "
+        "works on <select id='pj-session'></select> <span id='pj-session-st' class='muted small'></span></p>"
         "<p>Setlist <select id='pj-project'></select> <button id='pj-new'>+ New setlist</button> "
         "<span id='pj-count' class='muted small'></span></p>"
         "<table><thead><tr><th>#</th><th>Song</th><th>Source</th><th>Length</th><th></th></tr></thead>"

@@ -14,6 +14,10 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/setlist-edits           -> {"edits": [...]}: changes queued from the Completed Takes
                                            page for takeloom to make to its setlists (completed.py)
     POST   /api/setlist-edits/ack       {"ids": [...]} -> {"removed"}: made, and uploaded
+    GET    /api/requested-takes?instrument=<label> -> {"setlist", "tracks"}: the setlist entries of
+                                         the songs a new take's been asked for on that instrument (the
+                                         Completed Takes mixer's "Request new take"), for a node's
+                                         "Requested takes" setlist
     GET    /api/compressor-settings     -> {"settings": {label: {...}}, "configured"}: each instrument
                                            label's compressor, set on the Completed Takes page (compressor.py)
     PUT    /api/compressor-settings     {"settings"} -> the same: a node's own, kept only if none set yet
@@ -62,7 +66,7 @@ Browser UI:
                                  data from GET /completed/data)
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
     GET  /completed/working-titles  {"titles": {song: working title}}, to mark those songs wherever songs are picked
-    POST /completed/mix|preferred-take|trim|working-title|compressor,  GET /completed/backing/<file>
+    POST /completed/mix|preferred-take|trim|working-title|request-take|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
                                  GET /song/prepare-status|edit-status|publish-status|preview-status|frame?song=,
                                  POST /song/prepare|download|publish, /song/edit|preview|fill|plan|camera-copies?song=
@@ -102,7 +106,7 @@ from .edit import EditRenderer
 from .render import Renderer
 from .youtube import Publisher
 from . import compressor
-from .completed import EditError, Library
+from .completed import REQUESTED_SETLIST, EditError, Library
 from .compressor import CompressorError
 from .store import Vault, VaultPathError
 from .takes import TakeVideoCache, TakeVideoError
@@ -153,7 +157,7 @@ class _HTTPError(Exception):
 BROWSER_NODE_OPS: dict[str, float] = {
     "hostname": 10, "is_recording": 10, "session_cameras": 15, "camera_batteries": 15, "camera_versions": 15,
     "get_program_camera": 10, "set_program_camera": 15, "get_camera_framing": 10, "set_camera_framing": 15,
-    "list_projects": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
+    "list_projects": 15, "get_session_setlist": 15, "set_session_setlist": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
     "get_filter_slot_previews": 60, "add_local_backing_track": 600, "add_youtube_backing_track": 1800,
     "add_inspiration_track_by_id": 600, "add_song_set_slot": 120, "find_inspiration_track": 60,
     "search_inspiration_artists": 30, "search_inspiration_titles": 30, "search_inspiration_by_filter": 120,
@@ -490,6 +494,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._camera_upload(method, m.group(1), m.group(2), "", label, in_session=True)
         if path == "/sessions" and method == "GET":
             return self._json({"sessions": vault.all_session_logs()})
+        if path == "/requested-takes" and method == "GET":
+            instrument = (parse_qs(urlsplit(self.path).query).get("instrument") or [""])[0]
+            if not instrument:
+                raise _HTTPError(HTTPStatus.BAD_REQUEST, "?instrument=<label> required")
+            return self._json({"setlist": REQUESTED_SETLIST, "tracks": self.server.library.requested_entries(instrument)})
         if path == "/setlist-edits" and method == "GET":
             return self._json({"edits": self.server.library.edits()})
         if path == "/setlist-edits/ack" and method == "POST":
@@ -610,6 +619,12 @@ class _Handler(BaseHTTPRequestHandler):
                 title = library.set_working_title(song, str(body.get("working_title") or ""))
                 log(f"From {self.ip}: {song!r}'s working title -> {title!r}")
                 return self._json({"working_title": title})
+            if what == "request-take":
+                song, instrument = str(body.get("track_name") or ""), str(body.get("instrument") or "")
+                wanted = body.get("requested") is not False
+                requested = library.request_take(song, instrument, wanted)
+                log(f"From {self.ip}: {'asked for' if wanted else 'no longer asking for'} a new {instrument} take of {song!r}")
+                return self._json({"requested": requested})
             if what == "preferred-take":
                 edit = library.set_preferred_take(
                     str(body.get("take_filename") or ""), str(body.get("instrument") or ""),

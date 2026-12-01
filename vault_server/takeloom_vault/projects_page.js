@@ -48,7 +48,22 @@
 
   // --- projects ---
 
+  // What the node's next Stream Deck session works on: a setlist, or the
+  // takes requested in the Completed takes mixer (its Requested takes setlist).
+  var REQUESTED = "Requested takes";
+  function loadSessionSetlist() {
+    rpc("get_session_setlist").then(function (j) {
+      var sel = $("pj-session");
+      sel.innerHTML = "";
+      j.setlists.forEach(function (p) {
+        sel.appendChild(el("option", {value: p, text: p === REQUESTED ? "Work on requested takes" : p}));
+      });
+      sel.value = j.setlist;
+      $("pj-session-row").style.display = "";
+    }, function () { $("pj-session-row").style.display = "none"; });  // an older node
+  }
   function loadProjects() {
+    loadSessionSetlist();
     return rpc("list_projects").then(function (j) {
       var sel = $("pj-project"), keep = project || localStorage.getItem("tl-project") || "";
       sel.innerHTML = "";
@@ -88,7 +103,9 @@
     if (titled.length) renderTitled();
     if (!setlist) return;
     var tracks = setlist.tracks || [];
-    $("pj-count").textContent = tracks.length + " track" + (tracks.length === 1 ? "" : "s");
+    $("pj-count").textContent = tracks.length + " track" + (tracks.length === 1 ? "" : "s") +
+      (project === REQUESTED ? " · made from the takes requested in the Completed takes mixer, for the " +
+       "session's instrument, each time a session starts on it: changes here don't last" : "");
     var setSel = $("ss-target");
     setSel.innerHTML = "";
     setSel.appendChild(el("option", {value: "", text: "a new song set"}));
@@ -316,6 +333,12 @@
   }
 
   $("pj-node").addEventListener("change", function () { node = $("pj-node").value; project = ""; loadProjects(); });
+  $("pj-session").addEventListener("change", function () {
+    var st = $("pj-session-st");
+    st.textContent = "Saving…";
+    rpc("set_session_setlist", {setlist: $("pj-session").value}).then(function () { st.textContent = "Saved"; },
+      function (e) { st.textContent = "Couldn't: " + e.message; loadSessionSetlist(); });
+  });
   $("pj-project").addEventListener("change", function () { project = $("pj-project").value; openSongs = {}; loadSetlist(); });
   $("pj-new").addEventListener("click", newProject);
   $("pj-reload").addEventListener("click", function () { loadNodes().then(loadProjects); });

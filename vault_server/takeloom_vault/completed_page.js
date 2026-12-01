@@ -95,7 +95,9 @@
       var toggle = el("span", {"class": "tri", text: open ? "▾" : "▸", onclick: function (ev) {
         ev.stopPropagation(); expanded[song.name] = !open; renderList();
       }});
-      var badges = el("td", {}, song.takes.map(function (t) { return badge(t.instrument); }));
+      var badges = el("td", {}, song.takes.map(function (t) { return badge(t.instrument); }).concat(
+        (song.requested || []).length ? [el("div", {"class": "small", style: "color:#c98a00",
+          text: "take requested: " + song.requested.join(", ")})] : []));
       var row = el("tr", {"class": "song" + (mixer && mixer.song.name === song.name ? " on" : "") +
                                    (song.working_title ? " wt-row" : ""),
                           onclick: function () { loadSong(song.name, false); }}, [
@@ -329,6 +331,30 @@
     if (mixer.playing) requestAnimationFrame(tick);
   }
 
+  // "Request new take": asks for another take of this song on this
+  // instrument; it shows up in a session started on "Requested takes" on
+  // that instrument, and is answered (dropped) once a new take reaches the vault.
+  function requestButton(song, label) {
+    var on = (song.requested || []).indexOf(label) >= 0;
+    return el("button", {"class": "small" + (on ? " req-on" : ""), style: "font-size:.75em;padding:.1em .4em",
+      text: on ? "✓ Take requested" : "Request new take",
+      title: on ? "A new take is asked for: click to stop asking" : "Ask for a new take of this song on " + label,
+      onclick: function () { requestTake(song, label, !on); }});
+  }
+  function requestTake(song, label, wanted) {
+    post("/completed/request-take", {track_name: song.name, instrument: label, requested: wanted}).then(function (j) {
+      data.songs.forEach(function (s) { if (s.name === song.name) s.requested = j.requested; });
+      song.requested = j.requested;
+      if (mixer && mixer.song.name === song.name) { renderMixer(); applyGains(); }
+      renderList();
+    }, function (e) { status("Couldn't: " + e.message); });
+  }
+  function allLabels() {
+    var seen = {};
+    data.songs.forEach(function (s) { s.takes.forEach(function (t) { seen[t.instrument] = 1; }); });
+    return Object.keys(seen).sort();
+  }
+
   function takeChooser(label, takes, current) {
     var sel = el("select", {"class": "takesel"});
     takes.forEach(function (t) { sel.appendChild(el("option", {value: t.filename, text: "take " + t.take_number})); });
@@ -386,6 +412,7 @@
         el("label", {}, [solo, document.createTextNode(" Solo")]),
         badge(s.label),
         s.backing ? el("div", {"class": "muted small", text: "track"}) : takeChooser(s.label, s.take.alternates, s.take.filename),
+        s.backing ? null : requestButton(song, s.label),
         s.take && s.take.glitches ? el("div", {"class": "small", style: "color:#b00020",
           title: "The audio dropped out while this take was recorded: it may be out of time after that point.",
           text: "⚠ " + s.take.glitches + " dropout" + (s.take.glitches === 1 ? "" : "s")}) : null
@@ -393,8 +420,23 @@
     });
     // Labels with takes on file but none preferred: just the chooser, to pick one again.
     Object.keys(song.unpreferred || {}).forEach(function (label) {
-      strips.appendChild(el("div", {"class": "strip empty"}, [badge(label), takeChooser(label, song.unpreferred[label], null)]));
+      strips.appendChild(el("div", {"class": "strip empty"}, [badge(label), takeChooser(label, song.unpreferred[label], null),
+                                                              requestButton(song, label)]));
     });
+    // An instrument that hasn't played it yet, asked for.
+    var have = {};
+    mixer.strips.forEach(function (s) { have[s.label] = 1; });
+    Object.keys(song.unpreferred || {}).forEach(function (l) { have[l] = 1; });
+    (song.requested || []).forEach(function (l) {
+      if (!have[l]) { have[l] = 1; strips.appendChild(el("div", {"class": "strip empty"}, [badge(l), requestButton(song, l)])); }
+    });
+    var others = allLabels().filter(function (l) { return !have[l]; });
+    if (others.length) {
+      var pick = el("select", {}, [el("option", {value: "", text: "Request a take on…"})].concat(
+        others.map(function (l) { return el("option", {value: l, text: l}); })));
+      pick.addEventListener("change", function () { if (pick.value) requestTake(song, pick.value, true); });
+      strips.appendChild(el("div", {"class": "strip empty"}, [pick]));
+    }
     box.appendChild(strips);
     var nextNote = el("span", {id: "mx-export", "class": "small"});
     box.appendChild(el("div", {"class": "buttons"}, [

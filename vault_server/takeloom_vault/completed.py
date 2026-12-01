@@ -41,6 +41,13 @@ from .store import SESSION_LOG, Vault, _atomic_write
 
 EDITS_FILE = "setlist_edits.json"
 WORKING_TITLES_FILE = "working_titles.json"
+# Takes asked for from the mixer ("Request new take"): [{"song", "instrument",
+# "requested_at"}]. One is open until a take of that song on that instrument
+# reaches the vault after it was asked for; then it's dropped. A node starts
+# a session on them with its "Requested takes" setlist, which it fills from
+# requested_entries as the session opens (takeloom's backend.py).
+REQUESTS_FILE = "requested_takes.json"
+REQUESTED_SETLIST = "Requested takes"
 TAKE_AUDIO_EXTS = (".mp3", ".flac")
 # Backing-track formats sent to the browser as they are; anything else (an
 # .opus, say) is decoded to FLAC first.
@@ -377,6 +384,9 @@ class Library:
             song["mix"] = self.mix(song["name"])
             song["working_title"] = titles.get(song["name"], "")
             out.append(song)
+        open_ = self._open_requests(out, files)
+        for song in out:
+            song["requested"] = sorted({r["instrument"] for r in open_ if r["song"] == song["name"]})
         projects: dict[str, list[str]] = {}
         for r in records:
             if r["project"] is None:
@@ -412,6 +422,66 @@ class Library:
                 found[name] = {"name": name, "working_title": titles[name], "instruments": sorted(takes),
                                "entry": entry}
         return sorted(found.values(), key=lambda s: s["working_title"].lower())
+
+    # --- requested takes ---
+
+    def _requests(self) -> list[dict]:
+        try:
+            data = json.loads((self.vault.root / REQUESTS_FILE).read_text())
+        except (OSError, ValueError):
+            return []
+        return [r for r in data if isinstance(r, dict) and r.get("song") and r.get("instrument")] \
+            if isinstance(data, list) else []
+
+    def _open_requests(self, songs: list[dict], files: dict[str, float]) -> list[dict]:
+        """The requests not yet answered by a take (see REQUESTS_FILE), in
+        the order asked for; answered ones are dropped from the file."""
+        by_name = {s["name"]: s for s in songs}
+        with self._lock:
+            requests = self._requests()
+            still = []
+            for r in requests:
+                song = by_name.get(r["song"])
+                takes = []
+                if song:
+                    for t in song["takes"]:
+                        if t["instrument"] == r["instrument"]:
+                            takes += [t["filename"]] + [a["filename"] for a in t.get("alternates") or []]
+                    takes += [t["filename"] for t in song["unpreferred"].get(r["instrument"]) or []]
+                if not any(files.get(f, 0) > float(r.get("requested_at") or 0) for f in takes):
+                    still.append(r)
+            if len(still) != len(requests):
+                _atomic_write(self.vault.root / REQUESTS_FILE, json.dumps(still, indent=2).encode())
+        return still
+
+    def request_take(self, song: str, instrument: str, requested: bool) -> list[str]:
+        """Ask for (or stop asking for) a new take of `song` on `instrument`
+        (an instrument label). Returns the song's open requests' instruments."""
+        if not song or not instrument:
+            raise EditError("Which song, and which instrument?")
+        with self._lock:
+            requests = [r for r in self._requests() if not (r["song"] == song and r["instrument"] == instrument)]
+            if requested:
+                requests.append({"song": song, "instrument": instrument, "requested_at": time.time()})
+            _atomic_write(self.vault.root / REQUESTS_FILE, json.dumps(requests, indent=2).encode())
+        return sorted(r["instrument"] for r in requests if r["song"] == song)
+
+    def requested_entries(self, instrument: str) -> list[dict]:
+        """The setlist entries of the songs a take's been asked for on
+        `instrument`, in the order asked: each the song's record with the
+        most instruments (as titled_songs; never the Requested takes
+        setlist's own copy), copied as is, so takes go where they always do."""
+        songs, _projects = self.songs()  # drops answered requests
+        wanted = [r["song"] for r in self._requests() if r["instrument"] == instrument]
+        best: dict[str, dict] = {}
+        for r in self._records():
+            entry = r["entry"]
+            if entry["name"] not in wanted or entry.get("is_inspiration_filter") or r["project"] == REQUESTED_SETLIST:
+                continue
+            count = len(entry.get("preferred_takes") or {})
+            if entry["name"] not in best or count > len(best[entry["name"]].get("preferred_takes") or {}):
+                best[entry["name"]] = entry
+        return [best[name] for name in dict.fromkeys(wanted) if name in best]
 
     # --- queued setlist edits ---
 

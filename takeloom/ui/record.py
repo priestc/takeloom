@@ -19,7 +19,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 from ..audio.pitch import TunerSmoother
 from ..audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
-from ..backend import BackendError, StartRecordingRequest
+from ..backend import REQUESTED_SETLIST, BackendError, StartRecordingRequest
 from ..config import StudioConfig
 from ..inspiration import average_duration
 from ..project import Setlist, TrackEntry
@@ -1577,6 +1577,9 @@ class RecordFrame(ttk.Frame):
             messagebox.showerror("Cannot start", "Select a setlist first.")
             return None
 
+        if self._project_name == REQUESTED_SETLIST:
+            # Filled from the vault for this instrument as the session opens; from the top.
+            return StartRecordingRequest(project_name=self._project_name, instrument_name=instrument_name, track_index=0)
         if self._selected_track_index is not None:
             return StartRecordingRequest(
                 project_name=self._project_name, instrument_name=instrument_name,

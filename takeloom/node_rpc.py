@@ -24,6 +24,18 @@ def dispatch(backend: Backend, op: str, args: dict) -> dict:
     if op == "save_config":
         backend.save_config(StudioConfig.from_dict(args["config"]))
         return {}
+    if op == "get_session_setlist":
+        # What a session started here from the Stream Deck plays (the last
+        # used setlist), and what it could: the vault's Setlists page.
+        return {"setlist": backend.get_config().last_selected_project, "setlists": backend.list_projects()}
+    if op == "set_session_setlist":
+        name = str(args.get("setlist") or "")
+        if name not in backend.list_projects():
+            raise BackendError(f"There is no setlist named {name!r} on this node.")
+        config = backend.get_config()
+        config.last_selected_project = name
+        backend.save_config(config)
+        return {"setlist": name}
     if op == "begin_vault_pairing":
         return backend.begin_vault_pairing(args["address"])
     if op == "poll_vault_pairing":
