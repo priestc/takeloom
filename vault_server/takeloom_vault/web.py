@@ -1178,10 +1178,11 @@ def song_video_page(songs, song: str) -> str:
         plan = None  # from before the cameras changed
     keys = [take_key(c) for c in cams]
     tracks = [t for t in state["tracks"] if t.get("filename") in keys]
+    # The takes as instruments to feature, told apart when one's played twice.
     labels = [t.get("label") or t["filename"] for t in tracks]
-    takes = [{"key": t["filename"], "label": label + (f" ({t['musician']})" if labels.count(label) > 1
-                                                       and t.get("musician") else "")}
-             for t, label in zip(tracks, labels)]
+    takes = [{"key": t["filename"], "label": label if labels.count(label) == 1
+              else f"{label} {labels[:i + 1].count(label)}"}
+             for i, (t, label) in enumerate(zip(tracks, labels))]
     api = {k: f"/song/{k}?song={q}" for k in ("fill", "plan", "preview", "camera-copies", "edit", "edit-status")}
     config = _json.dumps({
         "song": song, "total": float(state["duration"]), "plan": plan,
