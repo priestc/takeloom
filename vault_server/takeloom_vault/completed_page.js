@@ -93,16 +93,17 @@
       var badges = el("td", {}, song.takes.map(function (t) { return badge(t.instrument); }));
       var row = el("tr", {"class": "song" + (mixer && mixer.song.name === song.name ? " on" : ""),
                           onclick: function () { loadSong(song.name, false); }}, [
-        el("td", {}, [toggle, el("b", {text: song.name})]),
-        el("td", {}, [workingTitle(song)]),
-        el("td", {"class": "muted small", text: SOURCES[song.backing_source] || "—"}),
+        // Its working title once it has one (given in the mixer), else its name.
+        el("td", {}, [toggle, el("b", {text: song.working_title || song.name, title: song.name}),
+          el("div", {"class": "muted small", style: "margin-left:1.3em",
+                     text: "Backing: " + (SOURCES[song.backing_source] || "—")})]),
         badges
       ]);
       body.appendChild(row);
       if (open) {
         song.takes.forEach(function (t) {
           body.appendChild(el("tr", {"class": "take"}, [
-            el("td", {colspan: "4"}, [badge(t.instrument),
+            el("td", {colspan: "2"}, [badge(t.instrument),
               el("span", {text: " take " + t.take_number + " · " + ago(t.recorded_at) + (t.has_video ? " · video" : "") +
                 (t.available ? "" : " · audio not in the vault")})])
           ]));
@@ -112,8 +113,9 @@
     $("ct-count").textContent = shown + (shown === data.songs.length ? "" : " of " + data.songs.length);
   }
 
-  // A song's working title: its name on YouTube (the upload's title and
-  // the video's footer). Saved as it's changed; Enter saves too.
+  // A song's working title: its name in the list and on YouTube (the
+  // upload's title and the video's footer). Given in the mixer; saved as
+  // it's changed, Enter saves too.
   function workingTitle(song) {
     var input = el("input", {type: "text", maxlength: "100", placeholder: "Working title", "class": "wt",
                              onclick: function (ev) { ev.stopPropagation(); },
@@ -122,8 +124,10 @@
     input.addEventListener("change", function () {
       input.classList.remove("wt-saved", "wt-failed");
       post("/completed/working-title", {track_name: song.name, working_title: input.value}).then(function (j) {
+        data.songs.forEach(function (s) { if (s.name === song.name) s.working_title = j.working_title; });
         song.working_title = j.working_title;
         input.value = j.working_title;
+        renderList();
         input.classList.add("wt-saved");
         input.title = "Saved";
       }, function (e) {
@@ -341,6 +345,10 @@
     }
     var song = mixer.song;
     box.appendChild(el("h2", {text: song.name}));
+    var wt = workingTitle(song);
+    wt.style.width = "auto";
+    wt.style.flex = "1";
+    box.appendChild(el("div", {"class": "transport"}, [el("label", {"class": "small", text: "Working title"}), wt]));
     var seek = el("input", {type: "range", id: "mx-seek", step: "0.01", min: "0", max: "1", value: "0"});
     seek.addEventListener("input", function () { seek.dragging = true; $("mx-time").textContent = fmt(seek.value - mixer.trimStart); });
     seek.addEventListener("change", function () {
