@@ -124,7 +124,43 @@ def apply_compressor(data: np.ndarray, sample_rate: int, settings: CompressorSet
     allocate a copy nobody asked for."""
     if not settings.enabled:
         return data
+    if len(data) >= _OFFLINE_WORKER_MIN_FRAMES:
+        try:
+            return _offline_worker().submit(_compress_all, data, sample_rate, settings).result()
+        except Exception:  # noqa: BLE001 — a worker that can't start: do it here, as before
+            _reset_offline_worker()
+    return _compress_all(data, sample_rate, settings)
+
+
+def _compress_all(data: np.ndarray, sample_rate: int, settings: CompressorSettings) -> np.ndarray:
     out = np.empty_like(data)
     for ch in range(data.shape[1]):
         out[:, ch:ch + 1] = Compressor(sample_rate, settings).process(data[:, ch:ch + 1])
     return out
+
+
+# Compressor.process is a per-sample Python loop: a whole song takes about
+# 4 seconds, all of it holding the GIL. Done in this process mid-session
+# (the next song's other takes loading as one ends) it starved the audio
+# callback for those seconds: choppy audio at every song change. So any
+# offline run longer than this goes to a worker process (one, kept for
+# the app's life): same result, and this process's audio thread never
+# waits on it.
+_OFFLINE_WORKER_MIN_FRAMES = 48000
+_worker = None
+
+
+def _offline_worker():
+    global _worker
+    if _worker is None:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        _worker = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+    return _worker
+
+
+def _reset_offline_worker() -> None:
+    global _worker
+    if _worker is not None:
+        _worker.shutdown(wait=False, cancel_futures=True)
+    _worker = None
