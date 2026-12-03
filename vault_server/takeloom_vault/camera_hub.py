@@ -520,6 +520,8 @@ class CameraHub:
         with self._lock:
             self._nodes.append(node)
         self._log(f"Recording node {node.label} ({ip}) connected")
+        threading.Thread(target=self.refresh_instruments, args=(node,), daemon=True,
+                         name="node-instruments").start()
         node.send_json({"kind": "cameras", "cameras": self.cameras()})
         try:
             while True:
@@ -584,6 +586,52 @@ class CameraHub:
     def node(self, node_id: str) -> _Node | None:
         with self._lock:
             return next((n for n in self._nodes if n.id == node_id), None)
+
+    # --- each node's configured instruments ---
+    #
+    # Asked of a node as it connects (and as the Setlists page loads), and
+    # kept, by node, in NODE_INSTRUMENTS_FILE: so a node that's asleep (the
+    # laptop, mostly) still counts. Only these labels are offered for
+    # overflow setlists and requested takes — not every label a take
+    # has ever had.
+
+    NODE_INSTRUMENTS_FILE = "node_instruments.json"
+
+    def _known_instruments(self) -> dict[str, list[str]]:
+        try:
+            data = json.loads((self.vault.root / self.NODE_INSTRUMENTS_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        return {str(k): [str(x) for x in v if x] for k, v in data.items() if isinstance(v, list)} \
+            if isinstance(data, dict) else {}
+
+    def refresh_instruments(self, node: "_Node", timeout: float = 10.0) -> None:
+        try:
+            result = self.node_rpc(node.id, "list_instruments", {}, timeout=timeout)
+        except Exception:  # noqa: BLE001 — an older node, or gone: keep what's known
+            return
+        labels = sorted({str(i.get("label") or i.get("full_name") or "") for i in result.get("instruments") or []
+                         if isinstance(i, dict)} - {""})
+        from .store import _atomic_write
+        with self._lock:
+            known = self._known_instruments()
+            if known.get(node.label) == labels:
+                return
+            known[node.label] = labels
+            _atomic_write(self.vault.root / self.NODE_INSTRUMENTS_FILE,
+                          json.dumps(known, indent=2, sort_keys=True).encode())
+
+    def configured_instruments(self, refresh: bool = True) -> list[str]:
+        """Every instrument label configured on any node (as each last said)."""
+        if refresh:
+            with self._lock:
+                nodes = list(self._nodes)
+            threads = [threading.Thread(target=self.refresh_instruments, args=(n, 5.0), daemon=True) for n in nodes]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(6.0)
+        return sorted({label for labels in self._known_instruments().values() for label in labels})
 
     def node_rpc(self, node_id: str, op: str, args: dict, timeout: float = 30.0) -> dict:
         """Run `op` on a recording node and return its result: RpcError

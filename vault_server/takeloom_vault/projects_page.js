@@ -59,14 +59,16 @@
 
   // --- each instrument's overflow setlist (the vault's) ---
 
-  var overflow = {overflow: {}, setlists: []};
+  var overflow = {overflow: {}, setlists: [], instruments: []};
   function loadOverflow() {
     return fetch("/completed/overflow-setlists").then(function (r) { return r.json(); })
-      .then(function (j) { overflow = j; renderOverflow(); }, function () {});
+      .then(function (j) { overflow = j; renderOverflow(); renderRequestInstruments(); }, function () {});
   }
+  // Only instruments configured on a node (as each node last said: the
+  // vault keeps the laptop's while it's asleep), not every label a take has had.
   function allInstrumentLabels() {
     var seen = {}, out = [];
-    requests.instruments.concat(nodeInstruments.map(function (i) { return i.label; }), Object.keys(overflow.overflow))
+    (overflow.instruments || []).concat(nodeInstruments.map(function (i) { return i.label; }))
       .forEach(function (l) { if (l && !seen[l]) { seen[l] = 1; out.push(l); } });
     return out.sort();
   }
@@ -75,7 +77,8 @@
     body.innerHTML = "";
     var labels = allInstrumentLabels();
     if (!labels.length) {
-      body.appendChild(el("tr", {}, [el("td", {colspan: "3", "class": "muted", text: "No instruments yet."})]));
+      body.appendChild(el("tr", {}, [el("td", {colspan: "3", "class": "muted",
+        text: "No node has said which instruments it has yet: they're asked as each node connects."})]));
       return;
     }
     labels.forEach(function (label) {
@@ -130,13 +133,12 @@
     renderRequestInstruments();
   }
   function renderRequestInstruments() {
-    var sel = $("rq-inst"), keep = sel.value, seen = {};
+    var sel = $("rq-inst"), keep = sel.value;
     sel.innerHTML = "";
-    requests.instruments.concat(nodeInstruments.map(function (i) { return i.label; })).forEach(function (l) {
-      if (l && !seen[l]) { seen[l] = 1; sel.appendChild(el("option", {value: l, text: l})); }
-    });
-    if (seen[keep]) sel.value = keep;
+    allInstrumentLabels().forEach(function (l) { sel.appendChild(el("option", {value: l, text: l})); });
+    if (allInstrumentLabels().indexOf(keep) >= 0) sel.value = keep;
   }
+
   function requestTake(song, label, wanted) {
     rqStatus("Saving…");
     return fetch("/completed/request-take", {method: "POST", headers: {"Content-Type": "application/json"},

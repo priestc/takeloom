@@ -70,8 +70,10 @@ Browser UI:
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
     GET  /completed/requests     {"requests": {label: [song]}, "songs", "instruments"}: the takes asked
                                  for, by instrument (the Setlists page's Requested takes section)
-    GET  /completed/overflow-setlists  {"overflow": {label: setlist}, "setlists"}: what each instrument
-                                 plays once its requested takes are done (POST /completed/overflow-setlist)
+    GET  /completed/overflow-setlists  {"overflow": {label: setlist}, "setlists", "instruments"}: what each
+                                 instrument plays once its requested takes are done (POST
+                                 /completed/overflow-setlist); "instruments" every label configured
+                                 on a node (camera_hub.py's configured_instruments)
     GET  /completed/working-titles  {"titles": {song: working title}}, to mark those songs wherever songs are picked
     POST /completed/mix|preferred-take|trim|working-title|request-take|overflow-setlist|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
@@ -435,7 +437,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(self.server.library.requests_overview())
         if path == "/completed/overflow-setlists":
             library = self.server.library
-            return self._json({"overflow": library.overflow_setlists(), "setlists": library.setlist_names()})
+            return self._json({"overflow": library.overflow_setlists(), "setlists": library.setlist_names(),
+                               "instruments": self.server.camera_hub.configured_instruments()})
         if path == "/completed/working-titles":
             from .completed import working_titles
             return self._json({"titles": working_titles(self.server.vault.root)})
