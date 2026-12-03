@@ -23,8 +23,8 @@ the Completed Takes mixer.
    (final_mixes/<song>.mp3) and the video, each tagged with them, and
    sending to YouTube: the title is the working title, the description
    takeloom's template (as a session's upload, youtube.py) with the artists
-   credited; the logo and a footer naming the song, the artists and each
-   stretch's camera are drawn in for YouTube only.
+   credited; the on-screen credits (credits.py) are drawn in for YouTube
+   only.
 """
 
 from __future__ import annotations
@@ -893,8 +893,7 @@ class Songs:
         """The plan rendered as edit.py renders a session's: each stretch
         from its source (or, where it has no picture, the source in use
         with the most screen time that does; black if none), frame-exact,
-        joined, with the song's audio. For YouTube, the logo and footer
-        drawn in."""
+        joined, with the song's audio. For YouTube, the credits drawn in."""
         directory = self.dir(song)
         state = self.state(song)
         if state is None:
@@ -936,7 +935,6 @@ class Songs:
                                   self.instruments_text(song))
             entries = [(a, b, block) for a, b in credits.windows(
                 0.0, total, streaming.load(self.vault.root)[0]["credits_seconds"])]
-        logo = edit.LOGO if for_youtube and edit.LOGO.is_file() else None
         nice = ["nice", "-n", "10"] if shutil.which("nice") else []
         output = YOUTUBE_VIDEO if for_youtube else VIDEO_FILE
         started = time.monotonic()
@@ -954,7 +952,7 @@ class Songs:
                     overlay = (credits.filters(entries, start, end, width, height, work, f"t{i:05d}")
                                if entries is not None else "")
                     return self._encode_source(nice, sources[source] if source is not None else None, cams, info,
-                                               start, frames, width, height, part, overlay, work, logo)
+                                               start, frames, width, height, part, overlay, work)
 
                 candidates = ([chosen] if sources[chosen]["on"] else []) + [s for s in fallback if s != chosen]
                 if not any(starts_with_picture(s, start) and encode(s) for s in candidates):
@@ -983,12 +981,12 @@ class Songs:
 
     @staticmethod
     def _encode_source(nice: list[str], src: dict | None, cams: list[Camera], info: list, start: float, frames: int,
-                       width: int, height: int, out: Path, overlay: str, work: Path, logo: Path | None) -> bool:
+                       width: int, height: int, out: Path, overlay: str, work: Path) -> bool:
         """Exactly `frames` frames of a source from song time `start` (each
         cell from its camera, frame-accurate, black before the camera starts
         and its last frame held once it stops; a cell whose camera has no
-        picture in the stretch stays black), with `overlay` (the footer) and
-        `logo` on top. `src` None: black. False if none of its cameras has
+        picture in the stretch stays black), with `overlay` (the credits) on
+        top. `src` None: black. False if none of its cameras has
         picture in the stretch, or ffmpeg failed."""
         length = frames / edit.FPS
         cmd = [*nice, "ffmpeg", "-v", "error", "-y"]
@@ -1008,12 +1006,7 @@ class Songs:
             if not chains:
                 return False
         graph = compose(chains, width, height, "base") + f";[base]{overlay or 'null'}[v]"
-        if logo is not None:
-            cmd += ["-i", str(logo)]
-            graph += ";" + edit.watermark_filter(width, height, logo_input=len(chains))
-            label = "[out]"
-        else:
-            label = "[v]"
+        label = "[v]"
         cmd += ["-filter_complex", graph, "-map", label, "-frames:v", str(frames),
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-video_track_timescale", "90000", "-an", str(out)]
@@ -1122,7 +1115,7 @@ class Songs:
         directory = self.dir(song)
         try:
             video = directory / VIDEO_FILE
-            if self.available and (edit.LOGO.is_file() or self.draws_text):
+            if self.available and self.draws_text:
                 video = self._render(song, lambda f: progress(f, "preparing"), for_youtube=True)
             progress(0.0)
             result = youtube.upload(video, title, description, privacy, creds, progress)

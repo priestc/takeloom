@@ -1,7 +1,6 @@
 """Publishing a session's edit to YouTube, from the vault.
 
-What's uploaded is the edit with the footer and the Takeloom logo
-watermark drawn in (edit.py's render_for_youtube, rendered just before the
+What's uploaded is the edit with the on-screen credits drawn in (edit.py's render_for_youtube, rendered just before the
 upload and deleted after): they're only ever on YouTube, never in edit.mp4
 itself.
 
