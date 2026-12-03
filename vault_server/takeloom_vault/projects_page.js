@@ -48,47 +48,55 @@
 
   // --- projects ---
 
-  // What the node's next Stream Deck session works on: a setlist, or the
-  // takes requested in the Completed takes mixer (its Requested takes setlist).
-  var REQUESTED = "Requested takes";
-  var nodeInstruments = [];  // [{full_name, label}]: the node's, for the per-instrument setlists
-  function setlistOption(p) { return el("option", {value: p, text: p === REQUESTED ? "Work on requested takes" : p}); }
-  function loadSessionSetlist() {
-    rpc("get_session_setlist").then(function (j) {
-      var sel = $("pj-session");
-      sel.innerHTML = "";
-      j.setlists.forEach(function (p) { sel.appendChild(setlistOption(p)); });
-      sel.value = j.setlist;
-      $("pj-session-row").style.display = "";
-      nodeInstruments = j.instruments || [];
-      renderInstrumentSetlists(j.setlists, j.instrument_setlists || {}, j.setlist);
-      renderRequestInstruments();
-    }, function () { $("pj-session-row").style.display = "none"; });  // an older node
+  // Up next (a session's setlist, made by the vault as it opens) and its
+  // earlier version, Requested takes: copies, not edited here.
+  var COPIES = ["Up next", "Requested takes"];
+  var nodeInstruments = [];  // [{full_name, label}]: the node's
+  function loadNodeInstruments() {
+    rpc("list_instruments").then(function (j) { nodeInstruments = j.instruments || []; renderOverflow(); renderRequestInstruments(); },
+                                 function () {});  // an older node
   }
-  // Each of the node's instruments: the setlist its sessions start on
-  // ("" = the one above, the last used).
-  function renderInstrumentSetlists(setlists, own, lastUsed) {
-    var body = $("pj-inst-setlists");
+
+  // --- each instrument's overflow setlist (the vault's) ---
+
+  var overflow = {overflow: {}, setlists: []};
+  function loadOverflow() {
+    return fetch("/completed/overflow-setlists").then(function (r) { return r.json(); })
+      .then(function (j) { overflow = j; renderOverflow(); }, function () {});
+  }
+  function allInstrumentLabels() {
+    var seen = {}, out = [];
+    requests.instruments.concat(nodeInstruments.map(function (i) { return i.label; }), Object.keys(overflow.overflow))
+      .forEach(function (l) { if (l && !seen[l]) { seen[l] = 1; out.push(l); } });
+    return out.sort();
+  }
+  function renderOverflow() {
+    var body = $("ov-list");
     body.innerHTML = "";
-    if (!nodeInstruments.length) {
-      body.appendChild(el("tr", {}, [el("td", {colspan: "3", "class": "muted", text: "No instruments are set up on this node."})]));
+    var labels = allInstrumentLabels();
+    if (!labels.length) {
+      body.appendChild(el("tr", {}, [el("td", {colspan: "3", "class": "muted", text: "No instruments yet."})]));
       return;
     }
-    nodeInstruments.forEach(function (inst) {
-      var mine = "";
-      Object.keys(own).forEach(function (k) { if (k.toLowerCase() === inst.full_name.toLowerCase()) mine = own[k]; });
-      var sel = el("select", {}, [el("option", {value: "", text: "the one above (" + (lastUsed === REQUESTED ? "requested takes" : lastUsed || "none") + ")"})]
-        .concat(setlists.map(setlistOption)));
-      sel.value = setlists.indexOf(mine) >= 0 ? mine : "";
+    labels.forEach(function (label) {
+      var mine = overflow.overflow[label] || "";
+      var sel = el("select", {}, [el("option", {value: "", text: "none: just its requested takes"})]
+        .concat(overflow.setlists.map(function (p) { return el("option", {value: p, text: p}); })));
+      if (mine && overflow.setlists.indexOf(mine) < 0) sel.appendChild(el("option", {value: mine, text: mine + " (gone)"}));
+      sel.value = mine;
       var st = el("span", {"class": "muted small"});
       sel.addEventListener("change", function () {
         st.textContent = "Saving…";
-        rpc("set_instrument_setlist", {instrument: inst.full_name, setlist: sel.value}).then(function () { st.textContent = "Saved"; },
-          function (e) { st.textContent = "Couldn't: " + e.message; loadSessionSetlist(); });
+        fetch("/completed/overflow-setlist", {method: "POST", headers: {"Content-Type": "application/json"},
+                                               body: JSON.stringify({instrument: label, setlist: sel.value})})
+          .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
+          .then(function (j) { overflow.overflow = j.overflow; st.textContent = "Saved"; },
+                function (e) { st.textContent = "Couldn't: " + e.message; loadOverflow(); });
       });
-      body.appendChild(el("tr", {}, [el("td", {}, [el("b", {text: inst.label}),
-        inst.label !== inst.full_name ? el("span", {"class": "muted", text: "  " + inst.full_name}) : null]),
-        el("td", {}, [sel]), el("td", {}, [st])]));
+      var n = (requests.requests[label] || []).length;
+      body.appendChild(el("tr", {}, [el("td", {}, [el("b", {text: label})]),
+        el("td", {"class": "muted small", text: n ? n + " requested, then" : "nothing requested, so"}),
+        el("td", {}, [sel, " ", st])]));
     });
   }
 
@@ -98,7 +106,7 @@
   function rqStatus(text, bad) { var s = $("rq-status"); s.textContent = text || ""; s.style.color = bad ? "#d33" : ""; }
   function loadRequests() {
     return fetch("/completed/requests").then(function (r) { return r.json(); }).then(function (j) {
-      requests = j; renderRequests();
+      requests = j; renderRequests(); renderOverflow();
     }).catch(function (e) { $("rq-list").textContent = "Couldn't load them: " + e.message; });
   }
   function songTitle(name) {
@@ -189,7 +197,7 @@
   }
 
   function loadProjects() {
-    loadSessionSetlist();
+    loadNodeInstruments();
     return rpc("list_projects").then(function (j) {
       var sel = $("pj-project"), keep = project || localStorage.getItem("tl-project") || "";
       sel.innerHTML = "";
@@ -230,8 +238,8 @@
     if (!setlist) return;
     var tracks = setlist.tracks || [];
     $("pj-count").textContent = tracks.length + " track" + (tracks.length === 1 ? "" : "s") +
-      (project === REQUESTED ? " · made from the takes requested in the Completed takes mixer, for the " +
-       "session's instrument, each time a session starts on it: changes here don't last" : "");
+      (COPIES.indexOf(project) >= 0 ? " · made by the vault for each session as it opens (requested takes, then the " +
+       "overflow setlist): changes here don't last" : "");
     var setSel = $("ss-target");
     setSel.innerHTML = "";
     setSel.appendChild(el("option", {value: "", text: "a new song set"}));
@@ -455,23 +463,17 @@
   function newProject() {
     var name = (prompt("New setlist's name:") || "").trim();
     if (!name) return;
-    rpc("create_project", {name: name}).then(function (j) { project = j.name || name; return loadProjects(); }, function (e) { status("Couldn't create it: " + e.message, true); });
+    rpc("create_project", {name: name}).then(function (j) { project = j.name || name; setTimeout(loadOverflow, 4000); return loadProjects(); }, function (e) { status("Couldn't create it: " + e.message, true); });
   }
 
   $("pj-node").addEventListener("change", function () { node = $("pj-node").value; project = ""; loadProjects(); });
-  $("pj-session").addEventListener("change", function () {
-    var st = $("pj-session-st");
-    st.textContent = "Saving…";
-    rpc("set_session_setlist", {setlist: $("pj-session").value}).then(function () { st.textContent = "Saved"; loadSessionSetlist(); },
-      function (e) { st.textContent = "Couldn't: " + e.message; loadSessionSetlist(); });
-  });
   $("rq-go").addEventListener("click", addRequest);
   $("rq-song").addEventListener("keydown", function (ev) { if (ev.key === "Enter") addRequest(); });
   $("rq-song").addEventListener("input", onRequestSong);
   $("rq-song").addEventListener("blur", function () { setTimeout(function () { $("rq-song-list").innerHTML = ""; }, 150); });
   $("pj-project").addEventListener("change", function () { project = $("pj-project").value; openSongs = {}; loadSetlist(); });
   $("pj-new").addEventListener("click", newProject);
-  $("pj-reload").addEventListener("click", function () { loadRequests(); loadNodes().then(loadProjects); });
+  $("pj-reload").addEventListener("click", function () { loadRequests(); loadOverflow(); loadNodes().then(loadProjects); });
   $("add-file-go").addEventListener("click", addFile);
   $("add-yt-go").addEventListener("click", addYoutube);
   $("insp-artist").addEventListener("input", onArtist);
@@ -492,5 +494,6 @@
   loadNodes().then(loadProjects);
   loadTitles();
   loadRequests();
+  loadOverflow();
   setInterval(function () { loadNodes().then(function (changed) { if (changed && node) loadProjects(); }); }, 5000);
 })();

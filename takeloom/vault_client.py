@@ -189,6 +189,23 @@ class VaultClient:
             return None
         return [e for e in edits if isinstance(e, dict) and e.get("id")] if isinstance(edits, list) else None
 
+    def session_setlist(self, instrument_label: str) -> dict | None:
+        """What a session on this instrument label plays (Up next): {"tracks":
+        the requested takes' entries then the overflow setlist's,
+        "requested": how many are requested, "overflow": its overflow
+        setlist's name}. None if the vault couldn't be reached, or predates
+        it (takeloom-vault < 0.36)."""
+        from urllib.parse import quote
+        try:
+            j = self._json("GET", f"/api/session-setlist?instrument={quote(instrument_label, safe='')}")
+        except VaultError:
+            return None
+        tracks = j.get("tracks")
+        if not isinstance(tracks, list):
+            return None
+        return {"tracks": [t for t in tracks if isinstance(t, dict) and t.get("name")],
+                "requested": j.get("requested") or 0, "overflow": j.get("overflow") or ""}
+
     def requested_takes(self, instrument_label: str) -> list[dict] | None:
         """The setlist entries of the songs a new take's been asked for on
         this instrument label (the vault's Completed Takes mixer, "Request

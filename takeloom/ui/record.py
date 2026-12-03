@@ -19,10 +19,10 @@ from tkinter import messagebox, simpledialog, ttk
 
 from ..audio.pitch import TunerSmoother
 from ..audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
-from ..backend import REQUESTED_SETLIST, BackendError, StartRecordingRequest
+from ..backend import BackendError, StartRecordingRequest
 from ..config import StudioConfig
 from ..inspiration import average_duration
-from ..project import Setlist, TrackEntry
+from ..project import SESSION_SETLIST, Setlist, TrackEntry
 from ..recording_driver import RecordingDeckDriver
 from ..utils import format_duration
 from .add_to_setlist_chooser import AddToSetlistChooser
@@ -406,30 +406,21 @@ class RecordFrame(ttk.Frame):
         self.tuner_meter.grid_remove()
         row += 1
 
-        default_project = self.config_obj.last_selected_project
-        if default_project not in self._project_names:
-            default_project = self._project_names[0] if self._project_names else ""
-        ttk.Label(left, text="Setlist").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
-        project_row = ttk.Frame(left)
-        project_row.grid(row=row, column=1, sticky="w")
-        self.project_var = tk.StringVar(value=default_project)
-        self.project_combo = ttk.Combobox(
-            project_row, textvariable=self.project_var, values=self._project_names, state="readonly", width=22,
-        )
-        self.project_combo.pack(side="left")
-        self.project_combo.bind("<<ComboboxSelected>>", self._on_project_change)
-        ttk.Button(project_row, text="+ New Setlist", command=self._on_new_project).pack(side="left", padx=(6, 0))
+        # Never picked here: every session plays Up next, which the vault
+        # makes for the identified instrument (its requested takes, then
+        # its overflow setlist — set on the vault's Setlists page).
+        ttk.Label(left, text="Setlist").grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=4)
+        self.project_var = tk.StringVar(value=SESSION_SETLIST)
+        self.up_next_var = tk.StringVar(
+            value="Up next: from the vault once the instrument's identified — its requested takes, then its "
+                  "overflow setlist (the vault's Setlists page).")
+        ttk.Label(left, textvariable=self.up_next_var, wraplength=320, foreground="#444444").grid(
+            row=row, column=1, sticky="w", pady=4)
         row += 1
 
         if not self.config_obj.instruments:
             ttk.Label(
                 left, text="No instruments configured. Set them up on the Studio Setup tab first.",
-                foreground="#b00020",
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
-            row += 1
-        if not self._project_names:
-            ttk.Label(
-                left, text=f"No projects found in {self.config_obj.projects_dir}.",
                 foreground="#b00020",
             ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
             row += 1
@@ -688,7 +679,6 @@ class RecordFrame(ttk.Frame):
         setlist_header = ttk.Frame(setlist_tab)
         setlist_header.grid(row=0, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(setlist_header, text="Setlist", font=("TkDefaultFont", 11, "bold")).pack(side="left")
-        ttk.Button(setlist_header, text="+ Add to Setlist", command=self._on_add_to_setlist).pack(side="right")
 
         self.setlist_total_var = tk.StringVar(value="")
         ttk.Label(setlist_tab, textvariable=self.setlist_total_var, foreground="#666666").grid(
@@ -1003,31 +993,33 @@ class RecordFrame(ttk.Frame):
             self._fetch_filter_previews()
         self._refresh_setlist()
 
-    def _switch_to_instrument_setlist(self, instrument_name: str, then=None) -> None:
-        """An instrument with a setlist of its own (set on the vault's
-        Setlists page) starts its session on it: picked here as it's
-        identified, then `then()` once it's loaded (or straight away if
-        there's nothing to switch to). Read from the backend's config,
-        which the vault may have changed since this tab loaded."""
+    def _prepare_up_next(self, instrument_name: str, then=None) -> None:
+        """Get Up next from the vault for the instrument just identified,
+        and show it; then `then()` (a MIDI keyboard's automatic start) once
+        it's loaded. The session remakes it as it opens anyway: this is
+        so what's coming can be seen first."""
         backend = self.app_state.backend
-        names = list(self._project_names)
+        self.up_next_var.set("Up next: getting it from the vault…")
 
-        def done(name, error) -> None:
-            if error or not name or name not in self._project_names or name == self.project_var.get() \
-                    or self._phase != "idle":
-                if then is not None:
-                    then()
+        def done(summary, error) -> None:
+            if not self.winfo_exists():
                 return
+            if error:
+                self.up_next_var.set(f"Up next: {error}")
+            elif summary.get("offline"):
+                self.up_next_var.set("Up next: couldn't reach the vault — as it was last time.")
+            else:
+                requested, overflow = summary.get("requested") or 0, summary.get("overflow") or ""
+                self.up_next_var.set(
+                    f"Up next: {requested} requested take{'' if requested == 1 else 's'}"
+                    + (f", then the overflow setlist '{overflow}'" if overflow else ", no overflow setlist") + ".")
             self._after_setlist_loaded = then
-            self.project_var.set(name)
+            self.project_var.set(SESSION_SETLIST)
             self._on_project_change()
 
-        def own_setlist():
-            config = backend.get_config()
-            if not any(k.lower() == instrument_name.lower() for k in config.instrument_setlists):
-                return None
-            return config.setlist_for_instrument(instrument_name, names)
-        self._run_backend(own_setlist, done)
+        if self._phase != "idle":
+            return
+        self._run_backend(lambda: backend.prepare_session_setlist(instrument_name), done)
 
     def _persist_last_selection(self) -> None:
         """Remembered so the Record tab reopens on the same project next
@@ -1171,7 +1163,7 @@ class RecordFrame(ttk.Frame):
             self.redetect_button.state(["!disabled" if self._phase == "idle" else "disabled"])
             self._refresh_setlist()
             self._update_start_button_state()
-            self._switch_to_instrument_setlist(full_name or name, then)
+            self._prepare_up_next(full_name or name, then)
         elif phase == "stopped":
             self.auto_detect_status_var.set("")
         self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
@@ -1247,13 +1239,8 @@ class RecordFrame(ttk.Frame):
         return self._setlist_rows[-1].index
 
     def _on_row_press(self, index: int) -> None:
-        if self._setlist_interactive and self._setlist:
-            self._select_row(index)
-        if self._phase != "idle" or not self._setlist:
-            self._drag_index = None
-            return  # don't let the setlist reorder out from under an active take
-        self._drag_index = index
-        self._drag_moved = False
+        # Up next is the vault's: not picked from, reordered or edited here.
+        self._drag_index = None
 
     def _on_row_motion(self, event: object) -> None:
         if self._drag_index is None or not self._setlist or not self._setlist.tracks:
@@ -1278,24 +1265,7 @@ class RecordFrame(ttk.Frame):
         self._drag_moved = False
 
     def _on_row_right_click(self, index: int, event: object) -> None:
-        if self._phase != "idle" or not self._setlist:
-            return  # don't let the setlist change out from under an active take
-        if index < 0 or index >= len(self._setlist.tracks):
-            return
-        self._select_row(index)
-
-        track = self._setlist.tracks[index]
-        menu = tk.Menu(self, tearoff=0)
-        if track.is_song_set:
-            menu.add_command(label="Edit songs...", command=lambda: self._on_edit_song_set(index))
-            menu.add_command(label=f"Set depth ({track.depth})...", command=lambda: self._on_set_song_set_depth(index))
-        elif not track.is_inspiration_filter:
-            menu.add_command(label="Rename...", command=lambda: self._on_rename_track(index))
-        menu.add_command(label="Delete", command=lambda: self._on_delete_track(index))
-        try:
-            menu.tk_popup(event.x_root, event.y_root)  # type: ignore[attr-defined]
-        finally:
-            menu.grab_release()
+        pass  # Up next is the vault's: not edited here
 
     def _on_edit_song_set(self, index: int) -> None:
         if not self._setlist or index >= len(self._setlist.tracks):
@@ -1399,8 +1369,6 @@ class RecordFrame(ttk.Frame):
             self.video_check_button.state(["!disabled"] if can_check else ["disabled"])
 
     def _set_controls_enabled(self, enabled: bool) -> None:
-        combo_state = "readonly" if enabled else "disabled"
-        self.project_combo.configure(state=combo_state)
         self._setlist_interactive = enabled
         self.refresh_devices_button.state(["!disabled"] if enabled else ["disabled"])
         self.redetect_button.state(
@@ -1617,16 +1585,8 @@ class RecordFrame(ttk.Frame):
             messagebox.showerror("Cannot start", "Select a setlist first.")
             return None
 
-        if self._project_name == REQUESTED_SETLIST:
-            # Filled from the vault for this instrument as the session opens; from the top.
-            return StartRecordingRequest(project_name=self._project_name, instrument_name=instrument_name, track_index=0)
-        if self._selected_track_index is not None:
-            return StartRecordingRequest(
-                project_name=self._project_name, instrument_name=instrument_name,
-                track_index=self._selected_track_index,
-            )
-        messagebox.showerror("Cannot start", "Select a track from the Setlist first.")
-        return None
+        # Always Up next from the top: the vault remakes it as the session opens.
+        return StartRecordingRequest(project_name=SESSION_SETLIST, instrument_name=instrument_name, track_index=0)
 
     def _start_recording(self, streaming: bool = False) -> None:
         req = self._build_selected_request()

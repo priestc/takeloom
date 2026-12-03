@@ -70,7 +70,7 @@ import soundfile as sf
 
 from ..audio.formats import LOSSY_EXT, encode_mp3
 from ..config import StudioConfig
-from ..project import Project, TakeInfo
+from ..project import REQUESTED_SONGS_SETLIST, SESSION_SETLIST, Project, TakeInfo, TrackEntry
 from ..take_video import take_video_ref, write_take_video_ref
 from ..utils import atomic_write_text, take_filename, next_take_number, ensure_dir
 from ..vault import record_inspiration_take, remote_vault, vault_root
@@ -88,6 +88,49 @@ MIN_KEPT_TAKE_SECONDS = 10 * 60
 # isn't a take worth surfacing.
 MIN_RECOVERED_TAKE_SECONDS = 1.0
 
+
+
+class SessionTakeHomes:
+    """Where a session's takes are filed. An ordinary setlist's session:
+    its own entries. An Up next session (SESSION_SETLIST, remade by the
+    vault every session): the entry the log's setlist_snapshot had at
+    that index, found by name in its origin_setlist (added there if it
+    isn't yet; REQUESTED_SONGS_SETLIST if it came from nowhere) — so the
+    take lands in a setlist that lasts, whatever Up next holds by now."""
+
+    def __init__(self, data: dict, projects_dir: Path, root: Path) -> None:
+        snapshot = data.get("setlist_snapshot")
+        self.snapshot = snapshot if data.get("project") == SESSION_SETLIST and isinstance(snapshot, list) else None
+        self.projects_dir = projects_dir
+        self.root = root
+        self.opened: dict[str, Project] = {}
+
+    def origin(self, name: str) -> Project:
+        if name not in self.opened:
+            path = self.projects_dir / f"{name}.json"
+            self.opened[name] = Project.open(path, self.root) if path.exists() \
+                else Project.create_new(self.projects_dir, name, self.root)
+        return self.opened[name]
+
+    def slot(self, project: Project, index: int) -> TrackEntry | None:
+        if self.snapshot is None:
+            return project.setlist.tracks[index] if 0 <= index < len(project.setlist.tracks) else None
+        if not (0 <= index < len(self.snapshot)) or not isinstance(self.snapshot[index], dict):
+            return None
+        entry = TrackEntry.from_dict(self.snapshot[index])
+        if entry.is_inspiration_filter:
+            return entry  # a song set's takes go in the shared index, never on the slot
+        home = self.origin(entry.origin_setlist or REQUESTED_SONGS_SETLIST)
+        found = next((t for t in home.setlist.tracks if t.name == entry.name and not t.is_inspiration_filter), None)
+        if found is None:
+            entry.origin_setlist = ""
+            home.setlist.add_track(entry)
+            found = entry
+        return found
+
+    def save(self) -> None:
+        for home in self.opened.values():
+            home.save_setlist()
 
 @dataclass
 class CompletedTake:
@@ -308,6 +351,10 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     video_offset_ms = config.video_latency_compensation_ms
 
     project = Project.open(projects_dir / f"{data['project']}.json", root)
+    # A session on the Up next setlist (SESSION_SETLIST, remade every
+    # session): its entries as they were (the log's snapshot), each take
+    # filed in the setlist the entry came from (origin_setlist).
+    homes = SessionTakeHomes(data, projects_dir, root)
     instrument = data["instrument"]
     instrument_label = data.get("instrument_label", "")
     input_label = data.get("input_label", "")
@@ -453,9 +500,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                 end = min(take.end_frame + shift, total)
                 if end <= start:
                     continue
-                if not (0 <= take.track_index < len(project.setlist.tracks)):
+                slot = homes.slot(project, take.track_index)
+                if slot is None:
                     continue
-                slot = project.setlist.tracks[take.track_index]
                 # take.track_name (logged on this take's record_start/
                 # back_to_start events) is the slot's own name for an
                 # ordinary track — but for a song set slot, it's whatever
@@ -638,6 +685,7 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                 saved += 1
 
     project.save_setlist()
+    homes.save()
 
     # Snapshot written back into session_log.json itself — see
     # session_takes' own docstring above for why get_session_detail needs

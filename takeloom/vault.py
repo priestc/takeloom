@@ -693,6 +693,33 @@ def pull_setlists(config: StudioConfig, log: LogFn | None = None) -> int:
     return counts["pulled"]
 
 
+def sync_setlists(config: StudioConfig, log: LogFn | None = None) -> dict:
+    """Setlists both ways: up, every one changed here since the vault got
+    it; down, every one newer there. What a session does as it opens, so
+    the vault makes Up next from the setlists as they are. Never raises."""
+    from .vault_client import VaultError
+    log = log or (lambda msg: None)
+    counts = {"uploaded": 0, "pruned": 0, "failed": 0, "conflicts": 0, "pulled": 0}
+    client = remote_vault(config)
+    if client is None:
+        return counts
+
+    def upload(path: Path, relative: str) -> bool:
+        try:
+            client.upload_file(path, relative)
+            counts["uploaded"] += 1
+            return True
+        except VaultError as e:
+            counts["failed"] += 1
+            log(f"Vault sync: couldn't upload {relative}: {e}")
+            return False
+    try:
+        _sync_setlists(config, client, log, counts, upload, pull=True)
+    except Exception as e:  # noqa: BLE001 — best-effort
+        log(f"Couldn't sync the setlists with the vault: {type(e).__name__}: {e}")
+    return counts
+
+
 def _files_used_by_track(project: Project, track: TrackEntry, config: StudioConfig) -> set[tuple[Path, str]]:
     """(local_path, vault-relative-path-string) pairs a track needs on
     local disk to be playable/recordable — its own backing track and

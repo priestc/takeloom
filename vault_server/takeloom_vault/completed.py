@@ -47,7 +47,17 @@ WORKING_TITLES_FILE = "working_titles.json"
 # a session on them with its "Requested takes" setlist, which it fills from
 # requested_entries as the session opens (takeloom's backend.py).
 REQUESTS_FILE = "requested_takes.json"
-REQUESTED_SETLIST = "Requested takes"
+REQUESTED_SETLIST = "Requested takes"  # what a session on them used to play: a copy, like Up next
+# Every session plays "Up next" (takeloom's project.py SESSION_SETLIST),
+# made here as it opens (session_entries): the takes requested of the
+# session's instrument, then its overflow setlist ({label: setlist} in
+# OVERFLOW_FILE, set on the Setlists page). Each entry's origin_setlist is
+# the setlist its takes are filed in; REQUESTED_SONGS for a song in none.
+SESSION_SETLIST = "Up next"
+REQUESTED_SONGS = "Requested songs"
+OVERFLOW_FILE = "overflow_setlists.json"
+# Copies, remade every session: never where a song's takes are looked up.
+COPY_SETLISTS = (SESSION_SETLIST, REQUESTED_SETLIST)
 TAKE_AUDIO_EXTS = (".mp3", ".flac")
 # Backing-track formats sent to the browser as they are; anything else (an
 # .opus, say) is decoded to FLAC first.
@@ -508,25 +518,74 @@ class Library:
     def requested_entries(self, instrument: str) -> list[dict]:
         """The setlist entries of the songs a take's been asked for on
         `instrument`, in the order asked: each the song's record with the
-        most instruments (as titled_songs; never the Requested takes
-        setlist's own copy), copied as is, so takes go where they always do."""
-        songs, _projects = self.songs()  # drops answered requests
+        most instruments (as titled_songs; never one of the COPY_SETLISTS),
+        copied as is, so takes go where they always do; origin_setlist
+        says where that is."""
+        self.songs()  # drops answered requests
         wanted = [r["song"] for r in self._requests() if r["instrument"] == instrument]
         best: dict[str, dict] = {}
         for r in self._records():
             entry = r["entry"]
-            if entry["name"] not in wanted or entry.get("is_inspiration_filter") or r["project"] == REQUESTED_SETLIST:
+            if entry["name"] not in wanted or entry.get("is_inspiration_filter") or r["project"] in COPY_SETLISTS:
                 continue
             count = len(entry.get("preferred_takes") or {})
             if entry["name"] not in best or count > len(best[entry["name"]].get("preferred_takes") or {}):
-                best[entry["name"]] = entry
+                best[entry["name"]] = {**entry, "origin_setlist": r["project"] or REQUESTED_SONGS}
         # One from the inspiration server that's in no setlist yet: a new
         # entry, as takeloom's inspiration.build_inspiration_track_entry
         # makes them (the node downloads its backing track as the session opens).
         for r in self._requests():
             if r["instrument"] == instrument and r["song"] not in best and isinstance(r.get("track"), dict):
-                best[r["song"]] = inspiration_entry(r["track"], r["song"])
+                best[r["song"]] = {**inspiration_entry(r["track"], r["song"]), "origin_setlist": REQUESTED_SONGS}
         return [best[name] for name in dict.fromkeys(wanted) if name in best]
+
+    # --- overflow setlists, and Up next ---
+
+    def setlist_names(self) -> list[str]:
+        """The setlists on the vault (as the nodes last sent them), but the copies."""
+        projects = self.vault.root / "projects"
+        names = sorted(p.stem for p in projects.glob("*.json") if not p.name.startswith(".")) \
+            if projects.is_dir() else []
+        return [n for n in names if n not in COPY_SETLISTS]
+
+    def overflow_setlists(self) -> dict[str, str]:
+        try:
+            data = json.loads((self.vault.root / OVERFLOW_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if v} if isinstance(data, dict) else {}
+
+    def set_overflow_setlist(self, instrument: str, setlist: str) -> dict[str, str]:
+        """`instrument` (a label) plays `setlist` once its requested takes
+        are done; "" for none. Returns them all."""
+        if not instrument:
+            raise EditError("Which instrument?")
+        if setlist and setlist not in self.setlist_names():
+            raise EditError(f"There's no setlist named {setlist!r} on the vault.")
+        with self._lock:
+            data = self.overflow_setlists()
+            data.pop(instrument, None)
+            if setlist:
+                data[instrument] = setlist
+            _atomic_write(self.vault.root / OVERFLOW_FILE, json.dumps(data, indent=2, sort_keys=True).encode())
+        return data
+
+    def session_entries(self, instrument: str) -> dict:
+        """What a session on `instrument` (a label) plays, Up next:
+        {"tracks": its requested takes' entries, then its overflow
+        setlist's (but any already requested), "requested": how many are
+        requested, "overflow": the overflow setlist's name, or ""}."""
+        requested = self.requested_entries(instrument)
+        overflow = self.overflow_setlists().get(instrument, "")
+        tracks = list(requested)
+        if overflow:
+            have = {t["name"] for t in requested}
+            for r in self._records():
+                entry = r["entry"]
+                if r["project"] == overflow and (entry.get("is_inspiration_filter") or entry["name"] not in have):
+                    tracks.append({**entry, "origin_setlist": overflow})
+                    have.add(entry["name"])
+        return {"tracks": tracks, "requested": len(requested), "overflow": overflow}
 
     # --- queued setlist edits ---
 

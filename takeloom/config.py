@@ -292,11 +292,6 @@ class StudioConfig:
     # each Instrument entry below instead.
     last_selected_project: str = ""  # prefilled on the Record tab at startup
     last_selected_instrument: str = ""
-    # {instrument full_name: setlist}: the setlist a session on that
-    # instrument starts on (set on the vault's Setlists page). One that
-    # isn't set, or names a setlist that's gone, falls back to
-    # last_selected_project (setlist_for_instrument).
-    instrument_setlists: dict[str, str] = field(default_factory=dict)
     # The old hand-tuned round trip, no longer set anywhere: takes are lined
     # up by each node's measured latency (take_alignment.py). Only a
     # fallback for a setup that hasn't been measured yet (backend.py's
@@ -422,15 +417,6 @@ class StudioConfig:
             if inst.full_name.lower() == name.lower():
                 return inst
         return None
-
-    def setlist_for_instrument(self, name: str, setlists: list[str] | None = None) -> str:
-        """The setlist a session on instrument `name` (a full_name) starts
-        on: its own (instrument_setlists), if it has one that's among
-        `setlists` (when given), else the last-used one."""
-        own = next((v for k, v in self.instrument_setlists.items() if k.lower() == (name or "").lower()), "")
-        if own and (setlists is None or own in setlists):
-            return own
-        return self.last_selected_project
 
     def resolve_input(self, label: str) -> InputLabel | None:
         """Find the InputLabel for a given label string."""

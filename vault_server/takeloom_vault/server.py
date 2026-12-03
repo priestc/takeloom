@@ -14,6 +14,9 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/setlist-edits           -> {"edits": [...]}: changes queued from the Completed Takes
                                            page for takeloom to make to its setlists (completed.py)
     POST   /api/setlist-edits/ack       {"ids": [...]} -> {"removed"}: made, and uploaded
+    GET    /api/session-setlist?instrument=<label> -> {"setlist", "tracks", "requested", "overflow"}: what
+                                         a session on that instrument plays (a node's "Up next"): its
+                                         requested takes, then its overflow setlist (completed.py)
     GET    /api/requested-takes?instrument=<label> -> {"setlist", "tracks"}: the setlist entries of
                                          the songs a new take's been asked for on that instrument (the
                                          Completed Takes mixer's "Request new take"), for a node's
@@ -67,8 +70,10 @@ Browser UI:
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
     GET  /completed/requests     {"requests": {label: [song]}, "songs", "instruments"}: the takes asked
                                  for, by instrument (the Setlists page's Requested takes section)
+    GET  /completed/overflow-setlists  {"overflow": {label: setlist}, "setlists"}: what each instrument
+                                 plays once its requested takes are done (POST /completed/overflow-setlist)
     GET  /completed/working-titles  {"titles": {song: working title}}, to mark those songs wherever songs are picked
-    POST /completed/mix|preferred-take|trim|working-title|request-take|compressor,  GET /completed/backing/<file>
+    POST /completed/mix|preferred-take|trim|working-title|request-take|overflow-setlist|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
                                  GET /song/prepare-status|edit-status|publish-status|preview-status|frame?song=,
                                  POST /song/prepare|download|publish, /song/edit|preview|fill|plan|camera-copies?song=
@@ -108,7 +113,7 @@ from .edit import EditRenderer
 from .render import Renderer
 from .youtube import Publisher
 from . import compressor
-from .completed import REQUESTED_SETLIST, EditError, Library
+from .completed import REQUESTED_SETLIST, SESSION_SETLIST, EditError, Library
 from .compressor import CompressorError
 from .store import Vault, VaultPathError
 from .takes import TakeVideoCache, TakeVideoError
@@ -159,7 +164,7 @@ class _HTTPError(Exception):
 BROWSER_NODE_OPS: dict[str, float] = {
     "hostname": 10, "is_recording": 10, "session_cameras": 15, "camera_batteries": 15, "camera_versions": 15,
     "get_program_camera": 10, "set_program_camera": 15, "get_camera_framing": 10, "set_camera_framing": 15,
-    "list_projects": 15, "get_session_setlist": 15, "set_session_setlist": 15, "set_instrument_setlist": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
+    "list_projects": 15, "list_instruments": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
     "get_filter_slot_previews": 60, "add_local_backing_track": 600, "add_youtube_backing_track": 1800,
     "add_inspiration_track_by_id": 600, "add_song_set_slot": 120, "find_inspiration_track": 60,
     "search_inspiration_artists": 30, "search_inspiration_titles": 30, "search_inspiration_by_filter": 120,
@@ -428,6 +433,9 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"songs": self.server.library.titled_songs()})
         if path == "/completed/requests":
             return self._json(self.server.library.requests_overview())
+        if path == "/completed/overflow-setlists":
+            library = self.server.library
+            return self._json({"overflow": library.overflow_setlists(), "setlists": library.setlist_names()})
         if path == "/completed/working-titles":
             from .completed import working_titles
             return self._json({"titles": working_titles(self.server.vault.root)})
@@ -498,6 +506,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._camera_upload(method, m.group(1), m.group(2), "", label, in_session=True)
         if path == "/sessions" and method == "GET":
             return self._json({"sessions": vault.all_session_logs()})
+        if path == "/session-setlist" and method == "GET":
+            instrument = (parse_qs(urlsplit(self.path).query).get("instrument") or [""])[0]
+            if not instrument:
+                raise _HTTPError(HTTPStatus.BAD_REQUEST, "?instrument=<label> required")
+            entries = self.server.library.session_entries(instrument)
+            log(f"{label}: Up next on {instrument}: "
+                f"{entries['requested']} requested, then {entries['overflow'] or 'no overflow setlist'}")
+            return self._json({"setlist": SESSION_SETLIST, **entries})
         if path == "/requested-takes" and method == "GET":
             instrument = (parse_qs(urlsplit(self.path).query).get("instrument") or [""])[0]
             if not instrument:
@@ -623,6 +639,11 @@ class _Handler(BaseHTTPRequestHandler):
                 title = library.set_working_title(song, str(body.get("working_title") or ""))
                 log(f"From {self.ip}: {song!r}'s working title -> {title!r}")
                 return self._json({"working_title": title})
+            if what == "overflow-setlist":
+                instrument, name = str(body.get("instrument") or ""), str(body.get("setlist") or "")
+                overflow = library.set_overflow_setlist(instrument, name)
+                log(f"From {self.ip}: {instrument}'s overflow setlist -> {name or 'none'}")
+                return self._json({"overflow": overflow})
             if what == "request-take":
                 song, instrument = str(body.get("track_name") or ""), str(body.get("instrument") or "")
                 wanted = body.get("requested") is not False

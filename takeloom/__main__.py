@@ -565,25 +565,18 @@ def server_command(disable_color: bool) -> None:
     # earlier session.
 
     # Optional attached StreamDeck: fully drives a session with no UI client
-    # needed at all, via the same RecordingDeckDriver the Tk UI uses. With
-    # no track picker of its own, this context always targets the last-used
-    # project + instrument (from config), starting at the top of the setlist.
+    # needed at all, via the same RecordingDeckDriver the Tk UI uses. Like
+    # every session, it plays Up next from the top, for the identified
+    # instrument (config.last_selected_instrument).
     def _resolve_headless_request() -> StartRecordingRequest | None:
         cfg = backend.get_config()
         instrument_name = cfg.last_selected_instrument
-        # The instrument's own setlist (the vault's Setlists page), if it has one.
-        project_name = cfg.setlist_for_instrument(instrument_name, backend.list_projects()) if instrument_name \
-            else cfg.last_selected_project
-        if not project_name or not instrument_name:
-            log("StreamDeck: no last-used project/instrument — start one from a connected client first.")
+        if not instrument_name:
+            log("StreamDeck: no instrument identified yet.")
             return None
-        index = backend.next_session_track_index(project_name, instrument_name)
-        if index is None:
-            log(f"StreamDeck: the setlist '{project_name}' has no tracks.")
-            return None
-        return StartRecordingRequest(
-            project_name=project_name, instrument_name=instrument_name, track_index=index,
-        )
+        # Always Up next, made by the vault as the session opens.
+        from .project import SESSION_SETLIST
+        return StartRecordingRequest(project_name=SESSION_SETLIST, instrument_name=instrument_name, track_index=0)
 
     def _open_video_check_result(path: Path, has_video: bool) -> None:
         # Opened here: the server is where the real monitoring
@@ -1254,12 +1247,11 @@ def listen(project_name: str | None) -> None:
 
 @main.command()
 @click.argument("instrument")
-@click.argument("project_name", required=False, default=None)
-def start_session(instrument: str, project_name: str | None) -> None:
+def start_session(instrument: str) -> None:
     """Start a recording session for INSTRUMENT (its full name — see
-    config.py's Instrument, e.g. "Fender Stratocaster"), in PROJECT_NAME
-    (falls back to the last-used project). Run 'takeloom sync-pull' first
-    if another machine may have newer project files.
+    config.py's Instrument, e.g. "Fender Stratocaster"). Like every
+    session, it plays Up next: made by the vault as it opens (the takes
+    requested of the instrument, then its overflow setlist).
 
     Runs on LocalBackend — the same recording engine and Stream Deck driver
     (RecordingDeckDriver) as the Tk UI and `takeloom server`, so behavior is
@@ -1297,28 +1289,24 @@ def start_session(instrument: str, project_name: str | None) -> None:
         config.save()
         click.echo(f"  Saved '{instrument}' to config.\n")
 
-    project = _resolve_project(config, project_name)
-
-    if not project.setlist.tracks:
-        click.echo("Error: Setlist is empty. Run 'takeloom update-setlist' first.", err=True)
-        raise SystemExit(1)
-
     backend = LocalBackend()
     # Deliberately no sleep_guard.track_backend(backend) here — see the
     # matching comment in server_command; a CLI recording session is no
     # different from a headless server in that regard.
 
-    click.echo(f"=== Recording Session: {project.name} / {inst.full_name} ===")
-    click.echo(f"Tracks: {len(project.setlist.tracks)}")
+    from .project import SESSION_SETLIST
+    click.echo(f"=== Recording Session: {inst.full_name} ===")
     click.echo("Controls: [r] record/unpause/stop  [c] video check  [n]ext track  [b] restart take")
     click.echo("          [l]ower volume  [u]p volume  [[]lower takes  []]raise takes")
     click.echo("          [q]uit\n")
 
     try:
-        backend.begin_session(project.name, inst.full_name)
+        backend.begin_session(SESSION_SETLIST, inst.full_name)
     except BackendError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
+    project = _resolve_project(config, SESSION_SETLIST)
+    click.echo(f"Up next: {len(project.setlist.tracks)} tracks")
 
     def _resolve_cli_request() -> StartRecordingRequest | None:
         index = backend.next_session_track_index(project.name, inst.full_name)

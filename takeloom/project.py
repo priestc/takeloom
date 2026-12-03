@@ -19,6 +19,18 @@ from pathlib import Path
 
 from .utils import atomic_write_text, ensure_dir, sanitize_filename
 
+# The setlist every session plays: made by the vault as the session opens,
+# for the session's instrument — the takes requested of it first, then its
+# "overflow" setlist (both set on the vault's Setlists page). See backend.py's
+# _fill_session_setlist and the vault's completed.py session_entries. Each
+# entry's origin_setlist is the setlist it came from: its takes are filed
+# there (processing/splicer.py), never in this one, which is remade every
+# session.
+SESSION_SETLIST = "Up next"
+# Where a requested song that's in no setlist (one picked from the
+# inspiration server) has its takes filed.
+REQUESTED_SONGS_SETLIST = "Requested songs"
+
 
 @dataclass
 class TakeInfo:
@@ -118,6 +130,9 @@ class TrackEntry:
     # the untouched file directly instead.
     trim_start_seconds: float = 0.0
     trim_end_seconds: float = 0.0
+    # Only in the SESSION_SETLIST: the setlist this entry is a copy of,
+    # where its takes are filed.
+    origin_setlist: str = ""
 
     @property
     def is_song_set(self) -> bool:
@@ -168,6 +183,7 @@ class TrackEntry:
             source=data.get("source", "upload"),
             trim_start_seconds=data.get("trim_start_seconds", 0.0),
             trim_end_seconds=data.get("trim_end_seconds", 0.0),
+            origin_setlist=str(data.get("origin_setlist") or ""),
         )
 
 
