@@ -47,6 +47,9 @@ DEFAULTS = {
     "description_template": "{studio}, {studio-location}, {instrument name}",
     "visibility": "unlisted",
     "footer": True,
+    # The on-screen credits (credits.py): up for this many seconds at the
+    # start and end of each song; 0, the whole song. On published videos too.
+    "credits_seconds": 10.0,
     # Insets: boxes over the picture, each a fraction of it (0..1), each
     # showing one other instrument's take of the song as it plays; a box
     # with an "instrument" shows only that label's take, the rest are
@@ -139,6 +142,7 @@ def checked(body: dict) -> dict:
         raise StreamingError(f"Visibility must be one of {', '.join(VISIBILITY)}")
     s["visibility"] = visibility
     s["footer"] = body.get("footer") is not False
+    s["credits_seconds"] = round(_number(body.get("credits_seconds", 10), 0, 600, "The credits' time"), 1)
     s["insets_enabled"] = body.get("insets_enabled") is not False
     s["inset_border"] = body.get("inset_border") is not False
     s["insets"] = _checked_insets(body.get("insets") or [])

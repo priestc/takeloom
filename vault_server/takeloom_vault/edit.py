@@ -357,11 +357,14 @@ class EditRenderer:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
         from .completed import working_titles
-        entries = footer.schedule(data, working_titles(self.vault.root)) if for_youtube and footer.wanted(data) and self.draws_text else None
+        from . import credits, streaming
+        entries = (credits.session_blocks(data, working_titles(self.vault.root),
+                                          streaming.load(self.vault.root)[0]["credits_seconds"])
+                   if for_youtube and footer.wanted(data) and self.draws_text else None)
         logo = LOGO if for_youtube and LOGO.is_file() else None
         nice = ["nice", "-n", "10"] if shutil.which("nice") else []
         started = time.monotonic()
-        extras = [w for w, on in (("the footer", entries is not None), ("the logo", logo is not None)) if on]
+        extras = [w for w, on in (("the credits", entries is not None), ("the logo", logo is not None)) if on]
         what = f"YouTube video (with {' and '.join(extras)})" if for_youtube else "edit"
         self.log(f"Rendering {name}'s {what}: {len(stretches)} stretches, {total:.0f}s")
         try:
@@ -374,7 +377,7 @@ class EditRenderer:
                 def overlay(camera: int) -> str:
                     if entries is None:
                         return ""
-                    return footer_filters(entries, start, end, cameras[camera].title, height, work, f"t{i:05d}")
+                    return credits.filters(entries, start, end, height, work, f"t{i:05d}")
 
                 for candidate in [cam] + [c for c in fallback if c != cam]:
                     seek = cameras[candidate].file_time(start)

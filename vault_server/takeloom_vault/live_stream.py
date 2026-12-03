@@ -38,9 +38,12 @@ While a song plays, the other instruments' takes of it are drawn over the
 picture, each in its own box (insets.py; the boxes are the Streaming
 page's, streaming.py).
 
-The footer (unless the Streaming page turned it off) is the live half of footer.py's: the node's text, with the
-song's working title (completed.py) in place of its name, and the program
-camera's name.
+The on-screen credits (credits.py: musician, "title", album, instrument, in
+the lower left, as on MTV) are drawn the same way, from the "playback"
+message, for the first and last seconds of each song (the Streaming page
+says how many, and can turn them off). The node's "footer" messages are
+still taken, but only its first part (the musician) is used, for a node
+too old to say it in "playback".
 """
 
 from __future__ import annotations
@@ -59,7 +62,6 @@ from pathlib import Path
 from typing import Callable
 
 FRAME_AUDIO = 5
-_FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Helvetica.ttc")
 _FOOTER_FILE = "footer.txt"
 SEPARATOR = "   •   "  # footer.py's
 _REPEAT_AFTER_S = 0.2
@@ -234,6 +236,10 @@ class LiveStream:
         self.audio_latency_ns: int | None = None
         from .insets import Insets
         self.insets = Insets(vault, log)
+        from .credits import Overlay
+        self.credits = Overlay()
+        self._credits_key: tuple | None = None
+        self._warned_pil = False
         self._video_latency_ns = 0
         self._latency_checked = 0.0
 
@@ -274,6 +280,62 @@ class LiveStream:
 
     def set_playback(self, msg: dict) -> None:
         self.insets.set_playback(msg)
+        self._set_credits(msg)
+
+    def _set_credits(self, msg: dict) -> None:
+        from . import credits, streaming
+        from .completed import working_titles
+        settings, _ = streaming.load(self.vault.root)
+        song = msg.get("song")
+        with self._lock:
+            musician = str(msg.get("musician") or (self._footer_parts[0] if self._footer_parts else ""))
+        duration = msg.get("duration_s")
+        key = (song, musician, msg.get("album"), msg.get("instrument"), duration,
+               settings.get("footer", True), settings["credits_seconds"])
+        if key == self._credits_key:
+            return
+        self._credits_key = key
+        if not song or not settings.get("footer", True):
+            self.credits.set(None, [])
+            return
+        title = working_titles(self.vault.root).get(song) or song
+        block = credits.lines(musician, title, str(msg.get("album") or ""), str(msg.get("instrument") or ""))
+        # In song time: going back to the start brings them up again.
+        self.credits.set(block, credits.windows(0.0, float(duration) if duration else None,
+                                                settings["credits_seconds"]))
+
+    def _compose(self, jpeg: bytes) -> bytes:
+        """The program camera's frame with the insets and the credits drawn
+        on it, or untouched when neither is up."""
+        song_t = self.insets.song_time(self._program_latency_ns())
+        if song_t is None:
+            return jpeg
+        pairs = self.insets.wanted(song_t)
+        credits_up = self.credits.alpha_at(song_t) > 0
+        if not pairs and not credits_up:
+            return jpeg
+        from .insets import available
+        if not available():
+            if not self._warned_pil:
+                self._warned_pil = True
+                self._log("Stream insets and credits need Pillow (pip install pillow in the vault's environment)")
+            return jpeg
+        import io
+        from PIL import Image
+        try:
+            base = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        except Exception:  # noqa: BLE001
+            return jpeg
+        drawn = self.insets.paint(base, pairs, song_t) if pairs else False
+        if credits_up:
+            out = self.credits.draw(base, song_t)
+            if out is not None:
+                base, drawn = out, True
+        if not drawn:
+            return jpeg
+        buf = io.BytesIO()
+        base.save(buf, "JPEG", quality=88)
+        return buf.getvalue()
 
     # --- video ---
 
@@ -326,9 +388,9 @@ class LiveStream:
                 except queue.Empty:
                     frame = last or black  # program camera silent: hold the picture
                 try:
-                    frame = self.insets.compose(frame, self._program_latency_ns())
+                    frame = self._compose(frame)
                 except Exception as e:  # noqa: BLE001 — never the stream for an inset
-                    self._log(f"Stream insets: {type(e).__name__}: {e}")
+                    self._log(f"Stream insets/credits: {type(e).__name__}: {e}")
                 proc.stdin.write(frame)
                 proc.stdin.flush()
         except (BrokenPipeError, OSError, ValueError):
@@ -353,17 +415,6 @@ class LiveStream:
             self._status("No stream target (RTMP URL) was given.", False)
             return False
         self._write_footer()
-        from .edit import can_draw_text
-        from .streaming import load
-        wants_footer = load(self.vault.root)[0].get("footer", True)
-        font = next((f for f in _FONTS if Path(f).exists()), None) if can_draw_text() and wants_footer else None
-        if font is None and wants_footer:
-            self._log("The stream has no footer: this ffmpeg has no drawtext, or no font was found")
-        bar = max(28, self.height // 24)
-        size = max(13, bar - 12)
-        footer = (f",drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black@0.43:t=fill,"
-                  f"drawtext=fontfile='{font}':textfile={_FOOTER_FILE}:reload=1:expansion=none:"
-                  f"fontsize={size}:fontcolor=white@0.92:x=14:y=h-{bar}+({bar}-th)/2") if font else ""
         # How much later the program camera's frames get here than the
         # node's sound: the audio waits that long (see the docstring).
         cam = next((c for c in self.hub.cameras() if c["device_id"] == self._phone(self._program)), None)
@@ -381,7 +432,7 @@ class LiveStream:
             "-f", "s16le", "-ar", str(self.sample_rate), "-ac", str(self.channels), "-i", str(self._audio.path),
             "-filter_complex",
             f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={self.framerate}{footer},format=yuv420p[v]",
+            f"fps={self.framerate},format=yuv420p[v]",
             "-map", "[v]", "-map", "1:a",
             "-c:v", "libx264", "-preset", "veryfast", "-b:v", f"{b}k", "-maxrate", f"{b}k", "-bufsize", f"{b * 2}k",
             "-g", str(self.framerate * 2), "-c:a", "aac", "-b:a", "160k", "-ar", "44100", *out,

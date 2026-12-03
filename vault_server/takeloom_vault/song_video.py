@@ -547,6 +547,20 @@ class Songs:
         names = [n for n in by if n != "Unknown"] or list(by)
         return {"artists": names, "by_artist": [[n, by[n]] for n in by], "text": artists_text(names)}
 
+    def instruments_text(self, song: str) -> str:
+        """The instruments the song's takes were played on, by their full
+        names (each take's session's), for the credits."""
+        names: list[str] = []
+        for t in (self.state(song) or {}).get("tracks") or []:
+            name = t.get("instrument") or t.get("label") or ""
+            if not t.get("instrument") and t.get("filename"):
+                entry = find_take_entry(self.vault, t["filename"]) or {}
+                data = self.vault.read_session_log(entry.get("session_dir") or "") or {} if entry else {}
+                name = data.get("instrument") or name
+            if name and name not in names:
+                names.append(name)
+        return artists_text(names)
+
     # --- 2. the video mix ---
 
     def cameras(self, song: str) -> list[Camera]:
@@ -916,8 +930,12 @@ class Songs:
         work.mkdir()
         entries = None
         if for_youtube and self.draws_text:
+            from . import credits, streaming
             title = self.working_title(song) or song
-            entries = [[0.0, footer._text(title, self.credits(song)["text"])]]
+            block = credits.lines(self.credits(song)["text"], title, credits.album_in_vault(self.vault.root, song),
+                                  self.instruments_text(song))
+            entries = [(a, b, block) for a, b in credits.windows(
+                0.0, total, streaming.load(self.vault.root)[0]["credits_seconds"])]
         logo = edit.LOGO if for_youtube and edit.LOGO.is_file() else None
         nice = ["nice", "-n", "10"] if shutil.which("nice") else []
         output = YOUTUBE_VIDEO if for_youtube else VIDEO_FILE
@@ -933,7 +951,7 @@ class Songs:
 
                 def encode(source: int | None) -> bool:
                     title = source_title(sources[source], cams) if source is not None else ""
-                    overlay = (edit.footer_filters(entries, start, end, title, height, work, f"t{i:05d}")
+                    overlay = (credits.filters(entries, start, end, height, work, f"t{i:05d}")
                                if entries is not None else "")
                     return self._encode_source(nice, sources[source] if source is not None else None, cams, info,
                                                start, frames, width, height, part, overlay, work, logo)

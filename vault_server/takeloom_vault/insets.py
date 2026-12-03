@@ -269,35 +269,28 @@ class Insets:
 
     # --- drawing ---
 
-    def compose(self, jpeg: bytes, latency_ns: int) -> bytes:
-        """`jpeg` (the program camera, about to go on the stream) with the
-        insets drawn on it, or untouched when there are none to show."""
+    def song_time(self, latency_ns: int) -> float | None:
+        """Where the song is in what's going on the stream now (captured
+        `latency_ns` ago), or None if nothing's playing."""
+        return self._song_time(time.monotonic_ns() - max(0, latency_ns))
+
+    def wanted(self, song_t: float) -> list[tuple[dict, _Take]]:
+        """The boxes with a take to show, if any."""
         boxes = self._boxes()
         if not boxes:
-            return jpeg
-        song_t = self._song_time(time.monotonic_ns() - max(0, latency_ns))
-        if song_t is None:
-            return jpeg
+            return []
         with self._lock:
             takes = list(self._takes)
-        pairs = self._assign(boxes, takes)
-        if not pairs:
-            return jpeg
-        if not available():
-            if not self._warned_pil:
-                self._warned_pil = True
-                self._log("Stream insets need Pillow (pip install pillow in the vault's environment)")
-            return jpeg
+        return self._assign(boxes, takes)
+
+    def paint(self, base, pairs: list[tuple[dict, _Take]], song_t: float) -> bool:
+        """Draw `pairs` (wanted's) onto `base`, a PIL RGB image. Returns
+        whether anything was drawn."""
         from PIL import Image, ImageDraw
-        try:
-            base = Image.open(io.BytesIO(jpeg))
-            base.load()
-        except Exception:  # noqa: BLE001
-            return jpeg
         W, H = base.size
-        drawn = False
         border = _BORDER if self._settings.get("inset_border", True) else 0
-        draw = None
+        draw = ImageDraw.Draw(base)
+        drawn = False
         for box, take in pairs:
             x, y = round(box["x"] * W), round(box["y"] * H)
             w, h = max(2, round(box["w"] * W) // 2 * 2), max(2, round(box["h"] * H) // 2 * 2)
@@ -308,18 +301,11 @@ class Insets:
                 frame = None
             if frame is None:
                 continue
-            if not drawn:
-                base = base.convert("RGB")
-                draw = ImageDraw.Draw(base)
-                drawn = True
             if border:
                 draw.rectangle([x, y, x + w - 1, y + h - 1], fill=(255, 255, 255))
             base.paste(Image.frombytes("RGB", (inner_w, inner_h), frame), (x + border, y + border))
-        if not drawn:
-            return jpeg
-        out = io.BytesIO()
-        base.save(out, "JPEG", quality=88)
-        return out.getvalue()
+            drawn = True
+        return drawn
 
     def stop(self) -> None:
         with self._lock:

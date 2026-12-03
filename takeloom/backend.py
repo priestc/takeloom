@@ -6963,8 +6963,13 @@ class LocalBackend(Backend):
             ]
             session.stream_takes[track.name] = takes
         rate = engine.mixer.sample_rate or 48000
+        # For the on-screen credits (the vault's credits.py): the album is
+        # the setlist the song is filed in.
+        album = track.origin_setlist or (session.project.name if session.project.name != SESSION_SETLIST else "")
         return {"song": track.name, "playing": bool(session.playing and engine.mixer.is_playing),
-                "position_s": engine.mixer.position / rate, "takes": takes}
+                "position_s": engine.mixer.position / rate, "takes": takes,
+                "musician": session.musician, "instrument": session.inst.full_name, "album": album,
+                "duration_s": track.duration_seconds or None}
 
     def _complete_youtube_broadcast(self, config: StudioConfig, broadcast_id: str) -> None:
         """Best-effort: end a session's bound broadcast right away instead
