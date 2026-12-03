@@ -288,6 +288,9 @@ def find_or_add_inspiration_track(project: Project, track_info: dict) -> TrackEn
 _DOWNLOAD_CHUNK_SIZE = 65536
 
 
+_DOWNLOAD_TIMEOUT_S = 30
+
+
 def download_inspiration_track(
     track: TrackEntry, backing_path: Path, config: StudioConfig, on_progress: ProgressCallback | None = None,
 ) -> None:
@@ -297,6 +300,10 @@ def download_inspiration_track(
     youtube.download_youtube_video does, rather than blocking silently
     on a single resp.read()."""
     server = config.inspiration_server.rstrip("/")
+    if not server:
+        raise InspirationError(
+            f"Can't download '{track.name}': no inspiration server is set on this machine "
+            "(Studio Setup), and the vault hasn't one to share yet.")
     url = f"{server}/library/api/tracks/{track.inspiration_track_id}/download/"
     req = urllib.request.Request(
         url, headers={"Authorization": f"Bearer {config.inspiration_api_key}"},
@@ -306,7 +313,9 @@ def download_inspiration_track(
     # this, and nothing ever sees a partial file under the real name.
     download = backing_path.with_name(f".{backing_path.name}.download")
     try:
-        with urllib.request.urlopen(req) as resp:
+        # A timeout on each read, not the whole download: a long FLAC is
+        # fine, a server that's stopped answering isn't waited on forever.
+        with urllib.request.urlopen(req, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
             total = resp.headers.get("Content-Length")
             total = int(total) if total else None
             read = 0
@@ -339,12 +348,12 @@ def download_inspiration_track(
                 raise InspirationError(str(e)) from e
         else:
             download.replace(backing_path)
-    except urllib.error.URLError as e:
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as e:
         # A partial file left behind here would look "already downloaded"
         # to the next caller's exists() check, permanently leaving a
         # truncated/corrupt backing track in place.
         backing_path.unlink(missing_ok=True)
-        raise InspirationError(f"Download failed from {url}: {e}{terse_source_note(e)}") from e
+        raise InspirationError(f"Download failed from {url}: {getattr(e, 'reason', e)}{terse_source_note(e)}") from e
     except Exception:
         backing_path.unlink(missing_ok=True)
         raise

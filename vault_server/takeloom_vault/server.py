@@ -27,6 +27,9 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/streaming               -> {"settings": {config field: value}, "configured"}: what a node
                                            streams with, set on the Streaming page (streaming.py)
     PUT    /api/streaming               {"settings"} -> the same: a node's own, kept only if none set yet
+    GET    /api/inspiration             -> {"server", "api_key"}: the inspiration server, for a node
+                                           with none of its own (inspiration.py)
+    PUT    /api/inspiration             {"server", "api_key"} -> the same: a node's own, kept for the others
     GET    /api/deleted-sessions        -> {"deleted": [{"session", "takes", "deleted_at"}]}: sessions
                                            deleted from the web UI, for takeloom to drop too
     GET    /api/sessions/<name>/log     -> session_log.json
@@ -585,6 +588,18 @@ class _Handler(BaseHTTPRequestHandler):
                     raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
             settings, configured = streaming.load(vault.root)
             return self._json({"settings": streaming.for_node(settings), "configured": configured})
+        if path == "/inspiration" and method in ("GET", "PUT"):
+            from . import inspiration
+            if method == "PUT":
+                body = self._read_json()
+                try:
+                    before = inspiration.load()
+                    after = inspiration.save(str(body.get("server") or ""), str(body.get("api_key") or ""))
+                except ValueError as e:
+                    raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+                if after != before:
+                    log(f"{label} ({self.ip}) set the inspiration server to {after['server'] or '(none)'}")
+            return self._json(inspiration.load())
         if path == "/deleted-sessions" and method == "GET":
             return self._json({"deleted": vault.deleted_sessions()})
         if m := re.fullmatch(r"/sessions/([^/]+)/log", path):

@@ -3788,6 +3788,26 @@ class LocalBackend(Backend):
         if engine is not None and inst is not None:
             engine.set_compressor_settings(current.compressor_for_label(inst.label))
 
+    def _share_inspiration_settings(self, config: StudioConfig, client, log) -> None:
+        """The inspiration server's address and key, shared through the
+        vault as a session opens (before its songs are downloaded): this
+        machine's own go up, or, with none of its own (the laptop), the
+        vault's come down into its config. Best-effort."""
+        if config.inspiration_server.strip():
+            vault = client.inspiration_settings()
+            mine = (config.inspiration_server.strip().rstrip("/"), config.inspiration_api_key)
+            if vault is not None and (vault["server"], vault["api_key"]) != mine:
+                client.inspiration_settings(mine)
+            return
+        vault = client.inspiration_settings()
+        if not vault or not vault.get("server"):
+            return
+        current = self.get_config()
+        current.inspiration_server, current.inspiration_api_key = vault["server"], vault["api_key"]
+        current.save(self._config_path)
+        config.inspiration_server, config.inspiration_api_key = vault["server"], vault["api_key"]
+        log(f"Using the inspiration server the vault has: {vault['server']}")
+
     # What _pull_vault_streaming_settings takes from the vault: the stream's
     # settings bar whether this session streams (the Start Streaming/Start
     # Local choice) and the YouTube account's own OAuth fields.
@@ -4990,20 +5010,27 @@ class LocalBackend(Backend):
 
             try:
                 project = session.project
-                # Up next was only filled just now: from the top.
-                index = 0 if opened_here and req.project_name == SESSION_SETLIST else req.track_index
-                if not (0 <= index < len(project.setlist.tracks)):
-                    raise BackendError("Invalid track selection.")
-                track = self._resolve_filter_slot_for_session(session, config, project.setlist.tracks[index], index)
-
-                if session.playing and session.current_track is not None:
-                    # Loading a different track over a playing one abandons
-                    # that play-through — same as Next, minus the auto-pick.
-                    self._log_session_event(
-                        "track_skipped", frame=session.engine.session_frames,
-                        track_index=session.current_track_index, track_name=session.current_track.name,
-                    )
-                self._load_track_locked(session, track, index, config)
+                if opened_here and req.project_name == SESSION_SETLIST:
+                    # Up next was only filled just now: from the top, past
+                    # any song whose backing can't be had (_advance_locked).
+                    session.current_track_index = None
+                    track = self._advance_locked(session, announce_done=False)
+                    if track is None:
+                        raise BackendError("None of the songs in Up next could be loaded (see the messages above).")
+                else:
+                    index = req.track_index
+                    if not (0 <= index < len(project.setlist.tracks)):
+                        raise BackendError("Invalid track selection.")
+                    track = self._resolve_filter_slot_for_session(
+                        session, config, project.setlist.tracks[index], index)
+                    if session.playing and session.current_track is not None:
+                        # Loading a different track over a playing one abandons
+                        # that play-through — same as Next, minus the auto-pick.
+                        self._log_session_event(
+                            "track_skipped", frame=session.engine.session_frames,
+                            track_index=session.current_track_index, track_name=session.current_track.name,
+                        )
+                    self._load_track_locked(session, track, index, config)
             except BackendError:
                 if opened_here:
                     self._abort_empty_session_locked(session)
@@ -5506,11 +5533,22 @@ class LocalBackend(Backend):
             self._load_track_locked(session, next_draw, session.current_track_index, config)
             return next_draw
         start = (session.current_track_index + 1) if session.current_track_index is not None else 0
-        index = None
+        index = track = None
         for i in range(start, len(tracks)):
-            if i not in session.completed_track_indices:
-                index = i
-                break
+            if i in session.completed_track_indices:
+                continue
+            track = self._resolve_filter_slot_for_session(session, config, tracks[i], i)
+            try:
+                self._load_track_locked(session, track, i, config)
+            except BackendError as e:
+                # Its backing can't be had (an inspiration song this machine
+                # can't download, say): on to the next, rather than stopping.
+                session.completed_track_indices.add(i)
+                self._emit("recording_status", {"status": f"Skipped '{track.name}': {e}"})
+                print(f"takeloom: skipped {track.name!r}: {e}")
+                continue
+            index = i
+            break
         if index is None:
             self._commit_instrument_pitch_locked(session, config)
             session.current_track = None
@@ -5523,8 +5561,6 @@ class LocalBackend(Backend):
                     "track_name": None,
                 })
             return None
-        track = self._resolve_filter_slot_for_session(session, config, tracks[index], index)
-        self._load_track_locked(session, track, index, config)
         return track
 
     def _abort_empty_session_locked(self, session: "_ActiveSession") -> None:
@@ -7030,6 +7066,11 @@ class LocalBackend(Backend):
                     config, client, lambda msg: self._emit("recording_status", {"status": msg}))
             except Exception as e:  # noqa: BLE001
                 print(f"takeloom: couldn't get the compressor settings from the vault: {type(e).__name__}: {e}")
+            try:
+                self._share_inspiration_settings(
+                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
+            except Exception as e:  # noqa: BLE001
+                print(f"takeloom: couldn't share the inspiration server with the vault: {type(e).__name__}: {e}")
             try:
                 self._pull_vault_streaming_settings(
                     config, client, lambda msg: self._emit("recording_status", {"status": msg}))

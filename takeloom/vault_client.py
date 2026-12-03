@@ -260,6 +260,20 @@ class VaultClient:
             return None
         return data if isinstance(data, dict) and isinstance(data.get("settings"), dict) else None
 
+    def inspiration_settings(self, mine: tuple[str, str] | None = None) -> dict | None:
+        """{"server", "api_key"}: the inspiration server, kept on the vault
+        for every node (its inspiration.py). With `mine` (server, key),
+        this machine's own go up first. None if the vault couldn't be
+        reached, or predates it (takeloom-vault < 0.43)."""
+        try:
+            if mine is not None:
+                data = self._json("PUT", "/api/inspiration", {"server": mine[0], "api_key": mine[1]})
+            else:
+                data = self._json("GET", "/api/inspiration")
+        except VaultError:
+            return None
+        return data if isinstance(data, dict) and "server" in data else None
+
     def set_youtube(self, data: dict) -> None:
         """Give the vault this machine's YouTube account (or "" refresh_token
         to forget it), for publishing edits from there (the vault's
