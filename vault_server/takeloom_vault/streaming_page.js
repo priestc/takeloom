@@ -59,6 +59,10 @@
       });
       $("st-footer").checked = settings.footer !== false;
       $("st-dry").checked = !!settings.dry_run;
+      $("st-auto").checked = settings.auto_switch !== false;
+      $("st-sw-min").value = settings.switch_min_s != null ? settings.switch_min_s : 8;
+      $("st-sw-max").value = settings.switch_max_s != null ? settings.switch_max_s : 20;
+      $("st-fade").value = settings.transition_s != null ? settings.transition_s : 0.8;
       $("st-license").value = settings.license || "youtube";
       $("st-credit-s").value = settings.credits_seconds != null ? settings.credits_seconds : 10;
       $("st-insets-on").checked = settings.insets_enabled !== false;
@@ -88,7 +92,9 @@
       extra_targets: $("st-targets").value.split("\n").map(function (t) { return t.trim(); }).filter(Boolean),
       video_width: width, bitrate_kbps: kbps,
       title_template: $("st-title").value, description_template: $("st-desc").value, visibility: $("st-vis").value,
-      license: $("st-license").value, footer: $("st-footer").checked, dry_run: $("st-dry").checked, credits_seconds: +$("st-credit-s").value || 0, insets_enabled: $("st-insets-on").checked, inset_border: $("st-border").checked,
+      license: $("st-license").value, auto_switch: $("st-auto").checked,
+      switch_min_s: +$("st-sw-min").value || 8, switch_max_s: +$("st-sw-max").value || 20,
+      transition_s: +$("st-fade").value || 0, footer: $("st-footer").checked, dry_run: $("st-dry").checked, credits_seconds: +$("st-credit-s").value || 0, insets_enabled: $("st-insets-on").checked, inset_border: $("st-border").checked,
       insets: boxes.map(function (b) { return {x: b.x, y: b.y, w: b.w, h: b.h, instrument: b.instrument}; })
     };
   }
@@ -211,6 +217,8 @@
       $("st-none").style.display = node ? "none" : "";
       if (node !== keep) loadNodeState();
       streaming = !!(j.streams && j.streams.length);
+      // While streaming, the vault picks the camera (switching by itself): show its pick.
+      if (streaming && j.streams[j.streams.length - 1].program_device) program = j.streams[j.streams.length - 1].program_device;
       var said = streaming ? j.streams.map(function (s) {
         return (s.dry_run ? "Dry run of " : "Streaming live: ") + s.session + " (showing " + s.program + ")";
       }).join(", ") + "." : "Not streaming right now.";
@@ -334,8 +342,8 @@
   $("st-node").addEventListener("change", function () { node = $("st-node").value; loadNodeState(); });
   $("st-save").addEventListener("click", save);
   $("st-key-show").addEventListener("change", function () { $("st-key").type = $("st-key-show").checked ? "text" : "password"; });
-  ["st-key", "st-targets", "st-title", "st-desc", "st-credit-s"].forEach(function (id) { $(id).addEventListener("input", changed); });
-  ["st-quality", "st-vis", "st-license", "st-footer", "st-dry", "st-insets-on", "st-border"].forEach(function (id) { $(id).addEventListener("change", changed); });
+  ["st-key", "st-targets", "st-title", "st-desc", "st-credit-s", "st-sw-min", "st-sw-max", "st-fade"].forEach(function (id) { $(id).addEventListener("input", changed); });
+  ["st-quality", "st-vis", "st-license", "st-auto", "st-footer", "st-dry", "st-insets-on", "st-border"].forEach(function (id) { $(id).addEventListener("change", changed); });
   $("st-add").addEventListener("click", function () {
     if (boxes.length >= maxInsets) return;
     var n = boxes.length;

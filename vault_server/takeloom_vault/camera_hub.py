@@ -381,7 +381,7 @@ class CameraHub:
     def streams(self) -> list[dict]:
         with self._lock:
             return [{"session": st.session_id, "program": st.labels.get(st._program) or st._program,
-                     "dry_run": st.dry_run} for st in self._streams]
+                     "program_device": st._program, "dry_run": st.dry_run} for st in self._streams]
 
     def stream_preview(self) -> bytes:
         """A small copy of what the latest stream is sending (live_stream.py's preview)."""

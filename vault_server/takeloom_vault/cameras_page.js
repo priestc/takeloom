@@ -93,6 +93,11 @@
       node = pick ? pick.id : null;
       if (pick) sel.value = pick.id;
       $("cm-none").style.display = node ? "none" : "";
+      // While streaming, the vault picks the camera (switching by itself): show its pick.
+      if (j.streams && j.streams.length && j.streams[j.streams.length - 1].program_device) {
+        var onAir = j.streams[j.streams.length - 1].program_device;
+        if (onAir !== program) { program = onAir; renderProgram(); }
+      }
       if (node !== keep) { framings = {}; loadNodeState(); }
 
       var rec = {};

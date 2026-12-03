@@ -38,6 +38,16 @@ While a song plays, the other instruments' takes of it are drawn over the
 picture, each in its own box (insets.py; the boxes are the Streaming
 page's, streaming.py).
 
+With more than one phone, the stream switches between them by itself
+(the Streaming page's "auto_switch", streaming.py): it stays on a camera
+for a random while between switch_min_s and switch_max_s, then goes to
+the one shown longest ago, crossfading over transition_s (every switch
+does, the node's own picks too). A camera that's stopped sending is left
+at once. A pick from the node (the Cameras or Streaming page, the
+recording node itself) is held for a while like any other before it's
+switched away from. The node isn't told: what's on the stream is this
+vault's to say (camera_hub.py's streams()).
+
 A small, slow copy of what goes out (PREVIEW_WIDTH, every PREVIEW_EVERY_S)
 is kept for the Streaming page (GET /streaming/preview.jpg), so it can be
 watched from a browser without taking the stream's bandwidth.
@@ -58,6 +68,7 @@ from __future__ import annotations
 
 import os
 import queue
+import random
 import select
 import shutil
 import socket
@@ -246,6 +257,13 @@ class LiveStream:
         self._proc: subprocess.Popen | None = None
         self.audio_latency_ns: int | None = None
         self.preview = b""
+        self._latest_at: dict[str, float] = {}   # phone -> when its last frame came
+        self._shown_at: dict[str, float] = {}    # phone -> when it was last put on
+        self._transition: tuple[str, float, float] | None = None  # (from phone, start, length)
+        self._switch_at = time.monotonic() + 10.0
+        self._switching = {"auto_switch": True, "switch_min_s": 8.0, "switch_max_s": 20.0, "transition_s": 0.8}
+        if self._phone(self._program):
+            self._shown_at[self._phone(self._program)] = time.monotonic()
         self._preview_at = 0.0
         self.dry_run = False
         from .insets import Insets
@@ -263,12 +281,64 @@ class LiveStream:
         return device[len(DEVICE_PREFIX):] if device.startswith(DEVICE_PREFIX) else ""
 
     def set_program(self, device: str) -> None:
+        """Put `device` on the stream, crossfading from what's on now."""
+        now = time.monotonic()
         with self._lock:
+            old = self._phone(self._program)
+            if device == self._program:
+                return
             self._program = device
-            latest = self._latest.get(self._phone(device))
+            new = self._phone(device)
+            fade = float(self._switching.get("transition_s") or 0.0)
+            if old and new and old in self._latest and fade > 0:
+                self._transition = (old, now, fade)
+            if new:
+                self._shown_at[new] = now
+            self._switch_at = now + self._dwell()
+            latest = self._latest.get(new)
         if latest is not None:
             self._enqueue(latest)
         self._write_footer()
+
+    @property
+    def program_device(self) -> str:
+        with self._lock:
+            return self._program
+
+    # --- switching by itself ---
+
+    def _dwell(self) -> float:
+        lo = float(self._switching.get("switch_min_s") or 8.0)
+        hi = max(lo, float(self._switching.get("switch_max_s") or lo))
+        return random.uniform(lo, hi)
+
+    def _direct(self) -> None:
+        """Every so often, another camera: see the module docstring."""
+        from .streaming import load
+        checked = 0.0
+        while not self._stopping.wait(0.25):
+            now = time.monotonic()
+            if now - checked > 2.0:
+                checked = now
+                settings = load(self.vault.root)[0]
+                with self._lock:
+                    self._switching = {k: settings[k] for k in self._switching}
+            with self._lock:
+                live = [d for d, at in self._latest_at.items() if now - at < 1.5]
+                current = self._phone(self._program)
+                auto = self._switching["auto_switch"]
+                due = now >= self._switch_at
+            gone = current not in live
+            if not live or (not gone and not (auto and due)):
+                continue
+            others = [d for d in live if d != current]
+            if not others:
+                with self._lock:
+                    self._switch_at = now + self._dwell()
+                continue
+            oldest = min(self._shown_at.get(d, 0.0) for d in others)
+            pick = random.choice([d for d in others if self._shown_at.get(d, 0.0) == oldest])
+            self.set_program(DEVICE_PREFIX + pick)
 
     def set_footer(self, parts: list[str], song: str | None) -> None:
         with self._lock:
@@ -318,21 +388,35 @@ class LiveStream:
         self.credits.set(block, credits.windows(0.0, float(duration) if duration else None,
                                                 settings["credits_seconds"]))
 
+    def _fading(self) -> tuple[bytes, float] | None:
+        """(the camera being faded from's latest frame, how far in: 0..1,
+        eased) while a crossfade's under way, else None."""
+        with self._lock:
+            t = self._transition
+            if t is None:
+                return None
+            old, start, length = t
+            done = (time.monotonic() - start) / length
+            frame = self._latest.get(old)
+            if done >= 1.0 or frame is None:
+                self._transition = None
+                return None
+        return frame, done * done * (3 - 2 * done)  # smoothstep
+
     def _compose(self, jpeg: bytes) -> bytes:
         """The program camera's frame with the insets and the credits drawn
         on it, or untouched when neither is up."""
         song_t = self.insets.song_time(self._program_latency_ns())
-        if song_t is None:
-            return jpeg
-        pairs = self.insets.wanted(song_t)
-        credits_up = self.credits.alpha_at(song_t) > 0
-        if not pairs and not credits_up:
+        pairs = self.insets.wanted(song_t) if song_t is not None else []
+        credits_up = song_t is not None and self.credits.alpha_at(song_t) > 0
+        fading = self._fading()
+        if not pairs and not credits_up and fading is None:
             return jpeg
         from .insets import available
         if not available():
             if not self._warned_pil:
                 self._warned_pil = True
-                self._log("Stream insets and credits need Pillow (pip install pillow in the vault's environment)")
+                self._log("Stream insets, credits and crossfades need Pillow (pip install pillow in the vault's environment)")
             return jpeg
         import io
         from PIL import Image
@@ -340,7 +424,19 @@ class LiveStream:
             base = Image.open(io.BytesIO(jpeg)).convert("RGB")
         except Exception:  # noqa: BLE001
             return jpeg
-        drawn = self.insets.paint(base, pairs, song_t) if pairs else False
+        drawn = False
+        if fading is not None:
+            old_jpeg, mix = fading
+            try:
+                old = Image.open(io.BytesIO(old_jpeg)).convert("RGB")
+                if old.size != base.size:
+                    old = old.resize(base.size)
+                base = Image.blend(old, base, mix)
+                drawn = True
+            except Exception:  # noqa: BLE001 — a cut, then
+                pass
+        if pairs:
+            drawn = self.insets.paint(base, pairs, song_t) or drawn
         if credits_up:
             out = self.credits.draw(base, song_t)
             if out is not None:
@@ -374,6 +470,7 @@ class LiveStream:
     def _on_jpeg(self, device_id: str, jpeg: bytes) -> None:
         with self._lock:
             self._latest[device_id] = jpeg
+            self._latest_at[device_id] = time.monotonic()
             is_program = self._phone(self._program) == device_id
         if is_program:
             self._enqueue(jpeg)
@@ -503,6 +600,7 @@ class LiveStream:
         for c in self.hub.cameras():
             self.hub.send(c["device_id"], {"kind": "request_keyframe"})
         threading.Thread(target=self._write_frames, args=(self._proc,), daemon=True).start()
+        threading.Thread(target=self._direct, name="stream-director", daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
         if self.dry_run:
             self._log(f"Dry run of {self.session_id}'s stream, into its {DRY_RUN_FILE} "

@@ -61,6 +61,14 @@ DEFAULTS = {
     # showing one other instrument's take of the song as it plays; a box
     # with an "instrument" shows only that label's take, the rest are
     # filled in order with whichever takes are left.
+    # Switching between the phones while streaming (live_stream.py): every
+    # switch_min_s..switch_max_s (at random) to the camera shown longest
+    # ago, crossfading over transition_s (0: a cut). A camera picked by
+    # hand is held as long before it's switched away from.
+    "auto_switch": True,
+    "switch_min_s": 8.0,
+    "switch_max_s": 20.0,
+    "transition_s": 0.8,
     "insets_enabled": True,
     "inset_border": True,
     "insets": [],
@@ -156,6 +164,13 @@ def checked(body: dict) -> dict:
     s["footer"] = body.get("footer") is not False
     s["dry_run"] = body.get("dry_run") is True
     s["credits_seconds"] = round(_number(body.get("credits_seconds", 10), 0, 600, "The credits' time"), 1)
+    s["auto_switch"] = body.get("auto_switch") is not False
+    lo = _number(body.get("switch_min_s", 8), 2, 600, "The shortest time on one camera")
+    hi = _number(body.get("switch_max_s", 20), 2, 600, "The longest time on one camera")
+    if hi < lo:
+        raise StreamingError("The longest time on one camera can't be shorter than the shortest")
+    s["switch_min_s"], s["switch_max_s"] = round(lo, 1), round(hi, 1)
+    s["transition_s"] = round(_number(body.get("transition_s", 0.8), 0, 5, "The crossfade"), 2)
     s["insets_enabled"] = body.get("insets_enabled") is not False
     s["inset_border"] = body.get("inset_border") is not False
     s["insets"] = _checked_insets(body.get("insets") or [])
