@@ -366,7 +366,10 @@ class StudioConfig:
             errors.append(f"Invalid buffer size: {self.buffer_size}. Must be one of {VALID_BUFFER_SIZES}")
         if self.output_channels < 1:
             errors.append("Output channels must be >= 1")
-        if self.streaming_enabled and not self.youtube_stream_key.strip() and not self.streaming_dry_run:
+        # With a vault, the stream key is the vault's (its Streaming page),
+        # read as each session opens: nothing to check here beforehand.
+        if (self.streaming_enabled and not self.youtube_stream_key.strip() and not self.streaming_dry_run
+                and not self.vault_server.strip()):
             errors.append("Streaming is enabled but no YouTube stream key is set.")
         if self.session_vault_mode not in ("local", "remote", "both"):
             errors.append(f"Invalid vault mode: {self.session_vault_mode}. Must be 'local', 'remote', or 'both'.")

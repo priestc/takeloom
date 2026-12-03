@@ -7186,6 +7186,13 @@ class LocalBackend(Backend):
                           "Streaming needs a camera: connect a Takeloom Camera phone to the vault.",
                 "active": False,
             })
+        elif config.streaming_enabled:
+            # Asked to stream, but nowhere to send it: say so, and record anyway.
+            self._emit("streaming_status", {
+                "status": "Not streaming: the vault's Streaming page has no YouTube stream key (and Dry run is "
+                          "off). Recording without streaming.",
+                "active": False,
+            })
 
         # Every camera, each into its own raw file (a phone's own
         # full-quality recording is uploaded afterwards), then the mix: the
