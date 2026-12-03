@@ -3793,6 +3793,7 @@ class LocalBackend(Backend):
     VAULT_STREAMING_FIELDS = (
         "youtube_stream_key", "streaming_extra_targets", "streaming_video_width", "streaming_bitrate_kbps",
         "youtube_title_template", "youtube_description_template", "youtube_broadcast_visibility",
+        "streaming_dry_run",
     )
 
     def _pull_vault_streaming_settings(self, config: StudioConfig, client, log) -> None:
@@ -3806,7 +3807,8 @@ class LocalBackend(Backend):
         if result is None:
             return
         if not result.get("configured") and config.youtube_stream_key:
-            result = client.streaming_settings(seed={f: getattr(config, f) for f in fields}) or result
+            result = client.streaming_settings(
+                seed={f: getattr(config, f) for f in fields if f != "streaming_dry_run"}) or result
             if not result.get("configured"):
                 return
         pulled = {f: result["settings"][f] for f in fields if f in result["settings"]}
@@ -7146,13 +7148,15 @@ class LocalBackend(Backend):
         # The live stream is made on the vault (its live_stream.py), from the
         # phones' live feeds that already go there: this machine sends its
         # mix and what to show (phone_camera/vault_stream.py).
-        if config.streaming_enabled and config.youtube_stream_key and cameras and self._phone_hub is not None:
+        # A dry run (the vault's Streaming page) needs no stream key: nothing's sent anywhere.
+        stream_somewhere = bool(config.youtube_stream_key or config.streaming_dry_run)
+        if config.streaming_enabled and stream_somewhere and cameras and self._phone_hub is not None:
             from .phone_camera.vault_stream import VaultStream
             from .streaming import youtube_rtmp_url
             from .video.live_footer import footer_parts
             stream_switcher = VaultStream(
                 self._phone_hub, config.vault_server, config.vault_server_token, self.hostname(), session_dir.name,
-                [youtube_rtmp_url(config.youtube_stream_key),
+                [*([youtube_rtmp_url(config.youtube_stream_key)] if config.youtube_stream_key else []),
                  *(t.strip() for t in config.streaming_extra_targets if t.strip())],
                 sample_rate=config.sample_rate, channels=engine.mix_channels,
                 width=config.streaming_video_width, bitrate_kbps=config.streaming_bitrate_kbps,
@@ -7164,14 +7168,15 @@ class LocalBackend(Backend):
             # it's in place once data flows (see _create_youtube_broadcast).
             # Best-effort: titling failing never blocks the stream itself.
             if (
-                config.youtube_oauth_client_id
+                not config.streaming_dry_run
+                and config.youtube_oauth_client_id
                 and config.youtube_oauth_client_secret
                 and config.youtube_oauth_refresh_token
             ):
                 youtube_broadcast_id = self._create_youtube_broadcast(config, project, inst)
             if not stream_switcher.start():
                 stream_switcher = None
-        elif config.streaming_enabled and config.youtube_stream_key:
+        elif config.streaming_enabled and stream_somewhere:
             self._emit("streaming_status", {
                 "status": "Streaming needs the vault's Takeloom Camera phones: pair this machine with the vault "
                           "(Studio Setup) and connect a phone." if self._phone_hub is None else

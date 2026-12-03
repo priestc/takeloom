@@ -88,7 +88,10 @@ Browser UI:
     GET  /setlists               a node's setlists, edited through it (web.py's projects_page; /projects redirects)
     GET  /streaming              the live stream's settings and its insets' layout over each phone's picture
                                  (streaming.py; web.py's streaming_page, data GET /streaming/data,
-                                 saved POST /streaming/settings)
+                                 saved POST /streaming/settings; GET /streaming/preview.jpg a small
+                                 copy of what's going out, about once a second; GET
+                                 /streaming/keep-awake.mp4 the tiny looping video that keeps the
+                                 screen awake where the Wake Lock API isn't allowed)
     GET  /cameras                connected Takeloom Camera phones and recording nodes (camera_hub.py;
                                  its data from GET /cameras/data, previews /cameras/<id>/preview.jpg)
     GET  /media/<vault path>     file download/stream, with Range support (for <video> seeking)
@@ -438,6 +441,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._html(web.streaming_page(auth.pending_requests()))
         if path == "/streaming/data":
             return self._json(self._streaming_data())
+        if path == "/streaming/preview.jpg":
+            jpeg = self.server.camera_hub.stream_preview()
+            if not jpeg:
+                raise _HTTPError(HTTPStatus.NOT_FOUND, "Not streaming")
+            return self._send(HTTPStatus.OK, jpeg, "image/jpeg", {"Cache-Control": "no-store"})
+        if path == "/streaming/keep-awake.mp4":
+            return self._send(HTTPStatus.OK, (Path(__file__).with_name("keep_awake.mp4")).read_bytes(), "video/mp4",
+                              {"Cache-Control": "max-age=86400"})
         if path == "/cameras/data":
             hub = self.server.camera_hub
             return self._json({"cameras": hub.cameras(), "nodes": hub.nodes(), "streams": hub.streams(),

@@ -47,6 +47,10 @@ DEFAULTS = {
     "description_template": "{studio}, {studio-location}, {instrument name}",
     "visibility": "unlisted",
     "footer": True,
+    # Make the stream but send it nowhere: it's recorded into the session's
+    # folder instead (live_stream.py's DRY_RUN_FILE), and the node makes no
+    # YouTube broadcast.
+    "dry_run": False,
     # The on-screen credits (credits.py): up for this many seconds at the
     # start and end of each song; 0, the whole song. On published videos too.
     "credits_seconds": 10.0,
@@ -142,6 +146,7 @@ def checked(body: dict) -> dict:
         raise StreamingError(f"Visibility must be one of {', '.join(VISIBILITY)}")
     s["visibility"] = visibility
     s["footer"] = body.get("footer") is not False
+    s["dry_run"] = body.get("dry_run") is True
     s["credits_seconds"] = round(_number(body.get("credits_seconds", 10), 0, 600, "The credits' time"), 1)
     s["insets_enabled"] = body.get("insets_enabled") is not False
     s["inset_border"] = body.get("inset_border") is not False
@@ -200,6 +205,7 @@ def for_node(settings: dict) -> dict:
         "youtube_title_template": settings["title_template"],
         "youtube_description_template": settings["description_template"],
         "youtube_broadcast_visibility": settings["visibility"],
+        "streaming_dry_run": bool(settings.get("dry_run")),
     }
 
 

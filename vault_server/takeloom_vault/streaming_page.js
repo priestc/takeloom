@@ -9,6 +9,9 @@
   var node = null, labels = {}, program = "", nodeCameras = [];
   var settings = null, presets = [], maxInsets = 8, instruments = [];
   var boxes = [], selected = -1, background = null, dirty = false;
+  // While a stream's going, this page asks for little: the preview about
+  // once a second, the cameras' pictures only every SLOW_MS.
+  var streaming = false, SLOW_MS = 15000, lastPictures = 0;
 
   function esc(t) { return String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
   function status(text, bad) { var s = $("st-status"); s.textContent = text || ""; s.style.color = bad ? "#d33" : ""; }
@@ -55,6 +58,7 @@
         v.appendChild(o);
       });
       $("st-footer").checked = settings.footer !== false;
+      $("st-dry").checked = !!settings.dry_run;
       $("st-credit-s").value = settings.credits_seconds != null ? settings.credits_seconds : 10;
       $("st-insets-on").checked = settings.insets_enabled !== false;
       $("st-border").checked = settings.inset_border !== false;
@@ -83,7 +87,7 @@
       extra_targets: $("st-targets").value.split("\n").map(function (t) { return t.trim(); }).filter(Boolean),
       video_width: width, bitrate_kbps: kbps,
       title_template: $("st-title").value, description_template: $("st-desc").value, visibility: $("st-vis").value,
-      footer: $("st-footer").checked, credits_seconds: +$("st-credit-s").value || 0, insets_enabled: $("st-insets-on").checked, inset_border: $("st-border").checked,
+      footer: $("st-footer").checked, dry_run: $("st-dry").checked, credits_seconds: +$("st-credit-s").value || 0, insets_enabled: $("st-insets-on").checked, inset_border: $("st-border").checked,
       insets: boxes.map(function (b) { return {x: b.x, y: b.y, w: b.w, h: b.h, instrument: b.instrument}; })
     };
   }
@@ -205,9 +209,15 @@
       if (pick) sel.value = pick.id;
       $("st-none").style.display = node ? "none" : "";
       if (node !== keep) loadNodeState();
-      $("st-live").textContent = j.streams && j.streams.length
-        ? "Streaming live now: " + j.streams.map(function (s) { return s.session + " (showing " + s.program + ")"; }).join(", ") + "."
-        : "Not streaming right now.";
+      streaming = !!(j.streams && j.streams.length);
+      var said = streaming ? j.streams.map(function (s) {
+        return (s.dry_run ? "Dry run of " : "Streaming live: ") + s.session + " (showing " + s.program + ")";
+      }).join(", ") + "." : "Not streaming right now.";
+      $("st-live").textContent = said;
+      $("st-live-status").textContent = said;
+      $("st-preview").style.display = streaming ? "" : "none";
+      var pictures = !streaming || Date.now() - lastPictures >= SLOW_MS;
+      if (pictures) lastPictures = Date.now();
 
       if (!background && j.cameras.length) {
         var onAir = j.cameras.find(function (c) { return PREFIX + c.device_id === program; });
@@ -237,7 +247,7 @@
           el.appendChild(box);
         }
         box.classList.toggle("bg", c.device_id === background);
-        box.querySelector("img").src = "/cameras/" + encodeURIComponent(c.device_id) + "/preview.jpg?" + Date.now();
+        if (pictures) box.querySelector("img").src = "/cameras/" + encodeURIComponent(c.device_id) + "/preview.jpg?" + Date.now();
         box.querySelector("b").textContent = labels[device] || c.client_name;
         var on = device === program, pill = box.querySelector(".pill"), btn = box.querySelector("button");
         pill.textContent = on ? "● on the stream" : "";
@@ -249,11 +259,72 @@
       Array.prototype.slice.call(el.children).forEach(function (b) {
         if (b.id && !j.cameras.some(function (c) { return "stc-" + c.device_id.replace(/[^\w-]/g, "_") === b.id; })) el.removeChild(b);
       });
-    }).catch(function () {}).then(function () { setTimeout(loadCameras, 2000); });
+    }).catch(function () {}).then(function () { setTimeout(loadCameras, streaming ? 5000 : 2000); });
   }
 
-  // The layout's background follows its camera's picture.
+  // --- what's going out ---
+
+  function loadPreview() {
+    if (!streaming) { setTimeout(loadPreview, 1000); return; }
+    var img = new Image();
+    img.onload = img.onerror = function () {
+      if (img.naturalWidth) $("st-preview").src = img.src;
+      setTimeout(loadPreview, 1000);  // one at a time, never piling up on a slow link
+    };
+    img.src = "/streaming/preview.jpg?" + Date.now();
+  }
+
+  // --- keeping the screen awake ---
+  //
+  // The Wake Lock API, where the browser allows it (HTTPS or localhost
+  // only); otherwise a tiny silent video playing on a loop, which browsers
+  // also keep the screen awake for.
+
+  var lock = null, awakeVideo = null;
+  function awakeStatus(t) { $("st-awake-status").textContent = t ? "— " + t : ""; }
+  function playVideo() {
+    if (!awakeVideo) {
+      awakeVideo = document.createElement("video");
+      awakeVideo.src = "/streaming/keep-awake.mp4";
+      awakeVideo.muted = true; awakeVideo.loop = true; awakeVideo.playsInline = true;
+      awakeVideo.setAttribute("playsinline", "");
+      awakeVideo.style.cssText = "position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none";
+      document.body.appendChild(awakeVideo);
+    }
+    awakeVideo.play().then(function () {
+      awakeStatus("on (a tiny video plays on a loop: this page isn't HTTPS, so the browser's screen wake lock isn't allowed here).");
+    }, function () {
+      awakeStatus("click anywhere on the page to turn it on (the browser wants a click first).");
+      document.addEventListener("click", function once() { document.removeEventListener("click", once); if ($("st-awake").checked) playVideo(); });
+    });
+  }
+  function keepAwake() {
+    var on = $("st-awake").checked;
+    try { localStorage.setItem("takeloom-keep-awake", on ? "1" : "0"); } catch (e) {}
+    if (!on) {
+      if (lock) { lock.release(); lock = null; }
+      if (awakeVideo) awakeVideo.pause();
+      awakeStatus("");
+      return;
+    }
+    if (navigator.wakeLock && window.isSecureContext) {
+      navigator.wakeLock.request("screen").then(function (l) {
+        lock = l;
+        awakeStatus("on.");
+        l.addEventListener("release", function () { lock = null; });
+      }, playVideo);
+    } else {
+      playVideo();
+    }
+  }
+  // A wake lock is let go whenever the tab's hidden: take it again on return.
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && $("st-awake").checked && !lock) keepAwake();
+  });
+
+  // The layout's background follows its camera's picture (rarely, while streaming).
   setInterval(function () {
+    if (streaming && Date.now() - lastPictures > 1000) return;
     if (background && !drag) $("st-canvas").style.backgroundImage = "url('/cameras/" + encodeURIComponent(background) + "/preview.jpg?" + Date.now() + "')";
   }, 2000);
 
@@ -263,7 +334,7 @@
   $("st-save").addEventListener("click", save);
   $("st-key-show").addEventListener("change", function () { $("st-key").type = $("st-key-show").checked ? "text" : "password"; });
   ["st-key", "st-targets", "st-title", "st-desc", "st-credit-s"].forEach(function (id) { $(id).addEventListener("input", changed); });
-  ["st-quality", "st-vis", "st-footer", "st-insets-on", "st-border"].forEach(function (id) { $(id).addEventListener("change", changed); });
+  ["st-quality", "st-vis", "st-footer", "st-dry", "st-insets-on", "st-border"].forEach(function (id) { $(id).addEventListener("change", changed); });
   $("st-add").addEventListener("click", function () {
     if (boxes.length >= maxInsets) return;
     var n = boxes.length;
@@ -295,7 +366,13 @@
   });
   window.addEventListener("beforeunload", function (ev) { if (dirty) { ev.preventDefault(); ev.returnValue = ""; } });
 
+  var wantAwake = true;
+  try { wantAwake = localStorage.getItem("takeloom-keep-awake") !== "0"; } catch (e) {}
+  $("st-awake").checked = wantAwake;
+  $("st-awake").addEventListener("change", keepAwake);
+  keepAwake();
   loadSettings();
   loadCameras();
+  loadPreview();
   setInterval(loadNodeState, 8000);
 })();

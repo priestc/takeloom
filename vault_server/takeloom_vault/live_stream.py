@@ -38,6 +38,14 @@ While a song plays, the other instruments' takes of it are drawn over the
 picture, each in its own box (insets.py; the boxes are the Streaming
 page's, streaming.py).
 
+A small, slow copy of what goes out (PREVIEW_WIDTH, every PREVIEW_EVERY_S)
+is kept for the Streaming page (GET /streaming/preview.jpg), so it can be
+watched from a browser without taking the stream's bandwidth.
+
+A dry run (the Streaming page's, streaming.py's "dry_run") makes the whole
+stream but sends it nowhere: it's recorded into the session's folder as
+DRY_RUN_FILE instead.
+
 The on-screen credits (credits.py: musician, "title", album, instrument, in
 the lower left, as on MTV) are drawn the same way, from the "playback"
 message, for the first and last seconds of each song (the Streaming page
@@ -65,6 +73,9 @@ FRAME_AUDIO = 5
 _FOOTER_FILE = "footer.txt"
 SEPARATOR = "   •   "  # footer.py's
 _REPEAT_AFTER_S = 0.2
+PREVIEW_WIDTH = 480
+PREVIEW_EVERY_S = 1.0
+DRY_RUN_FILE = "stream_dry_run.mp4"
 _SOURCE_RESOLUTION_WIDTH = 1920
 DEVICE_PREFIX = "takeloom-camera:"
 
@@ -234,6 +245,9 @@ class LiveStream:
         self._audio: _AudioFifo | None = None
         self._proc: subprocess.Popen | None = None
         self.audio_latency_ns: int | None = None
+        self.preview = b""
+        self._preview_at = 0.0
+        self.dry_run = False
         from .insets import Insets
         self.insets = Insets(vault, log)
         from .credits import Overlay
@@ -393,7 +407,29 @@ class LiveStream:
                     self._log(f"Stream insets/credits: {type(e).__name__}: {e}")
                 proc.stdin.write(frame)
                 proc.stdin.flush()
+                if time.monotonic() - self._preview_at >= PREVIEW_EVERY_S:
+                    self._preview_at = time.monotonic()
+                    self._make_preview(frame)
         except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def _make_preview(self, jpeg: bytes) -> None:
+        """The Streaming page's copy of what's going out: small and rough."""
+        from .insets import available
+        if not available():
+            self.preview = jpeg
+            return
+        import io
+        from PIL import Image
+        try:
+            im = Image.open(io.BytesIO(jpeg))
+            im.draft("RGB", (PREVIEW_WIDTH, PREVIEW_WIDTH))  # decoded at a fraction of its size: cheap
+            im = im.convert("RGB")
+            im.thumbnail((PREVIEW_WIDTH, PREVIEW_WIDTH))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=55)
+            self.preview = buf.getvalue()
+        except Exception:  # noqa: BLE001
             pass
 
     # --- audio ---
@@ -411,7 +447,9 @@ class LiveStream:
     # --- the stream ---
 
     def start(self) -> bool:
-        if not self.targets:
+        from .streaming import load
+        self.dry_run = bool(load(self.vault.root)[0].get("dry_run"))
+        if not self.targets and not self.dry_run:
             self._status("No stream target (RTMP URL) was given.", False)
             return False
         self._write_footer()
@@ -422,9 +460,16 @@ class LiveStream:
         delay_s = max(0.0, min(2.0, (video_latency - (self.audio_latency_ns or 0)) / 1e9))
         self._audio = _AudioFifo(self._dir / "audio.fifo")
         w, h, b = self.width, self.height, self.bitrate
-        out = (["-f", "flv", self.targets[0]] if len(self.targets) == 1 else
-               ["-flags", "+global_header", "-f", "tee",
-                "|".join(f"[f=flv:onfail=ignore]{t}" for t in self.targets)])
+        directory = self.vault.session_dir(self.session_id)
+        if self.dry_run:
+            directory.mkdir(parents=True, exist_ok=True)
+            # Fragmented: whole up to wherever it stops.
+            out = ["-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+                   str(directory / DRY_RUN_FILE)]
+        else:
+            out = (["-f", "flv", self.targets[0]] if len(self.targets) == 1 else
+                   ["-flags", "+global_header", "-f", "tee",
+                    "|".join(f"[f=flv:onfail=ignore]{t}" for t in self.targets)])
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-use_wallclock_as_timestamps", "1", "-thread_queue_size", "1024", "-f", "mjpeg", "-i", "pipe:0",
@@ -459,6 +504,12 @@ class LiveStream:
             self.hub.send(c["device_id"], {"kind": "request_keyframe"})
         threading.Thread(target=self._write_frames, args=(self._proc,), daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
+        if self.dry_run:
+            self._log(f"Dry run of {self.session_id}'s stream, into its {DRY_RUN_FILE} "
+                      f"({w}x{h}, {b} kbps, audio delayed {delay_s * 1000:.0f} ms)")
+            self._status(f"Dry run: the vault is making the stream ({w}x{h}) but sending it nowhere; "
+                         f"it's recorded to the session's {DRY_RUN_FILE}.", True)
+            return True
         where = ", ".join(t.split("/")[2] if t.count("/") >= 2 else t for t in self.targets)
         self._log(f"Streaming {self.session_id} live to {where} ({w}x{h}, {b} kbps, audio delayed {delay_s * 1000:.0f} ms)")
         self._status(f"The vault is streaming live ({w}x{h}).", True)

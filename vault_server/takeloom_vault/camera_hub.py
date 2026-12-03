@@ -380,8 +380,14 @@ class CameraHub:
 
     def streams(self) -> list[dict]:
         with self._lock:
-            return [{"session": st.session_id, "program": st.labels.get(st._program) or st._program}
-                    for st in self._streams]
+            return [{"session": st.session_id, "program": st.labels.get(st._program) or st._program,
+                     "dry_run": st.dry_run} for st in self._streams]
+
+    def stream_preview(self) -> bytes:
+        """A small copy of what the latest stream is sending (live_stream.py's preview)."""
+        with self._lock:
+            streams = list(self._streams)
+        return next((st.preview for st in reversed(streams) if st.preview), b"")
 
     def add_video_tap(self, tap) -> None:
         with self._lock:
