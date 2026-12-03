@@ -248,6 +248,7 @@ ATTRIBUTION_FOOTER = "\n\nMade with Takeloom\nhttps://github.com/priestc/takeloo
 
 def create_and_bind_broadcast(
     access_token: str, stream_id: str, title: str, description: str, privacy_status: str,
+    license: str = "youtube",
 ) -> str:
     """Create a titled+described liveBroadcast and bind it to `stream_id`,
     returning the new broadcast's id. This is what actually gets the title
@@ -285,7 +286,26 @@ def create_and_bind_broadcast(
         access_token, "POST", "liveBroadcasts/bind",
         params={"id": broadcast_id, "streamId": stream_id, "part": "id,contentDetails"},
     )
+    if license != "youtube":
+        try:
+            set_video_license(access_token, broadcast_id, privacy_status, license)
+        except YouTubeAPIError as e:  # the broadcast's made and bound: it streams anyway
+            print(f"takeloom: couldn't set broadcast {broadcast_id}'s license to {license}: {e}")
     return broadcast_id
+
+
+def set_video_license(access_token: str, video_id: str, privacy_status: str, license: str) -> None:
+    """A video's license: "youtube" (the Standard YouTube License) or
+    "creativeCommon" (Creative Commons Attribution). A live broadcast is a
+    video with the same id, but liveBroadcasts can't set its license, so
+    it's set here, on the video. videos.update replaces the whole status
+    part, so its other fields go along as they were made."""
+    _api_request(
+        access_token, "PUT", "videos", params={"part": "status"},
+        body={"id": video_id, "status": {"privacyStatus": privacy_status, "license": license,
+                                         "selfDeclaredMadeForKids": False, "embeddable": True,
+                                         "publicStatsViewable": True}},
+    )
 
 
 def transition_broadcast(access_token: str, broadcast_id: str, status: str) -> None:

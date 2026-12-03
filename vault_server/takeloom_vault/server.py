@@ -379,7 +379,7 @@ class _Handler(BaseHTTPRequestHandler):
                 try:
                     status = self.server.publisher.publish(
                         m.group(1), str(body.get("title") or ""), str(body.get("description") or ""),
-                        str(body.get("privacy") or ""))
+                        str(body.get("privacy") or ""), str(body.get("license") or ""))
                 except ValueError as e:
                     return self._json({"state": "failed", "error": str(e)}, HTTPStatus.BAD_REQUEST)
                 return self._json(status)
@@ -789,7 +789,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(songs.download(str(body.get("song") or ""), str(body.get("kind") or "")))
             if what == "publish":
                 return self._json(songs.publish(str(body.get("song") or ""), str(body.get("description") or ""),
-                                                str(body.get("privacy") or "")))
+                                                str(body.get("privacy") or ""), str(body.get("license") or "")))
         except (EditError, TypeError, ValueError) as e:
             return self._json({"state": "failed", "error": str(e)}, HTTPStatus.BAD_REQUEST)
         raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")

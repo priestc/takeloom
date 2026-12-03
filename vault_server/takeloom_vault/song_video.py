@@ -1078,6 +1078,8 @@ class Songs:
         return {
             "connected": bool(creds), "title": self.working_title(song), "description": description.strip(),
             "privacy": published.get("asked_privacy") or creds.get("visibility") or "unlisted", "status": published,
+            "license": published.get("license") or youtube.default_license(self.vault.root),
+            "licenses": youtube.LICENSES,
         }
 
     def publish_status(self, song: str) -> dict:
@@ -1090,7 +1092,7 @@ class Songs:
         except (OSError, ValueError):
             return {"state": "none"}
 
-    def publish(self, song: str, description: str, privacy: str) -> dict:
+    def publish(self, song: str, description: str, privacy: str, license: str = "") -> dict:
         creds = youtube.credentials()
         if creds is None:
             raise ValueError("no YouTube account: connect one in takeloom (video-ui › Settings › Streaming)")
@@ -1099,15 +1101,17 @@ class Songs:
             raise ValueError("render the video first")
         if privacy not in youtube.PRIVACY:
             raise ValueError("pick public, unlisted or private")
+        license = youtube.checked_license(license or youtube.default_license(self.vault.root))
         with self._lock:
             if self._publishing.get(song, {}).get("state") in ("preparing", "uploading"):
                 return dict(self._publishing[song])
             self._publishing[song] = {"state": "preparing", "progress": 0.0}
-        threading.Thread(target=self._publish, args=(song, title, description, privacy, creds),
+        threading.Thread(target=self._publish, args=(song, title, description, privacy, creds, license),
                          name="song-youtube", daemon=True).start()
         return self.publish_status(song)
 
-    def _publish(self, song: str, title: str, description: str, privacy: str, creds: dict) -> None:
+    def _publish(self, song: str, title: str, description: str, privacy: str, creds: dict,
+                 license: str = "youtube") -> None:
         def progress(fraction: float, state: str = "uploading") -> None:
             with self._lock:
                 self._publishing[song] = {"state": state, "progress": round(fraction, 3)}
@@ -1118,7 +1122,7 @@ class Songs:
             if self.available and self.draws_text:
                 video = self._render(song, lambda f: progress(f, "preparing"), for_youtube=True)
             progress(0.0)
-            result = youtube.upload(video, title, description, privacy, creds, progress)
+            result = youtube.upload(video, title, description, privacy, creds, progress, license)
         except Exception as e:  # noqa: BLE001
             self.log(f"Publishing {song!r} to YouTube failed: {e}")
             with self._lock:
@@ -1129,6 +1133,7 @@ class Songs:
         record = {
             "video_id": result.get("id", ""), "url": f"https://youtu.be/{result.get('id', '')}", "title": title,
             "privacy": (result.get("status") or {}).get("privacyStatus", privacy), "asked_privacy": privacy,
+            "license": (result.get("status") or {}).get("license", license),
             "published_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         (directory / YOUTUBE_RESULT).write_text(json.dumps(record, indent=2))

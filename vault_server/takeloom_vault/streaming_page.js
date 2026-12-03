@@ -59,6 +59,7 @@
       });
       $("st-footer").checked = settings.footer !== false;
       $("st-dry").checked = !!settings.dry_run;
+      $("st-license").value = settings.license || "youtube";
       $("st-credit-s").value = settings.credits_seconds != null ? settings.credits_seconds : 10;
       $("st-insets-on").checked = settings.insets_enabled !== false;
       $("st-border").checked = settings.inset_border !== false;
@@ -87,7 +88,7 @@
       extra_targets: $("st-targets").value.split("\n").map(function (t) { return t.trim(); }).filter(Boolean),
       video_width: width, bitrate_kbps: kbps,
       title_template: $("st-title").value, description_template: $("st-desc").value, visibility: $("st-vis").value,
-      footer: $("st-footer").checked, dry_run: $("st-dry").checked, credits_seconds: +$("st-credit-s").value || 0, insets_enabled: $("st-insets-on").checked, inset_border: $("st-border").checked,
+      license: $("st-license").value, footer: $("st-footer").checked, dry_run: $("st-dry").checked, credits_seconds: +$("st-credit-s").value || 0, insets_enabled: $("st-insets-on").checked, inset_border: $("st-border").checked,
       insets: boxes.map(function (b) { return {x: b.x, y: b.y, w: b.w, h: b.h, instrument: b.instrument}; })
     };
   }
@@ -334,7 +335,7 @@
   $("st-save").addEventListener("click", save);
   $("st-key-show").addEventListener("change", function () { $("st-key").type = $("st-key-show").checked ? "text" : "password"; });
   ["st-key", "st-targets", "st-title", "st-desc", "st-credit-s"].forEach(function (id) { $(id).addEventListener("input", changed); });
-  ["st-quality", "st-vis", "st-footer", "st-dry", "st-insets-on", "st-border"].forEach(function (id) { $(id).addEventListener("change", changed); });
+  ["st-quality", "st-vis", "st-license", "st-footer", "st-dry", "st-insets-on", "st-border"].forEach(function (id) { $(id).addEventListener("change", changed); });
   $("st-add").addEventListener("click", function () {
     if (boxes.length >= maxInsets) return;
     var n = boxes.length;

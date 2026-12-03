@@ -43,6 +43,25 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 CHUNK = 16 * 1024 * 1024  # a multiple of 256 KiB, as YouTube requires
 PRIVACY = ("public", "unlisted", "private")
+# YouTube's two licenses (a video's status.license): its own, or Creative
+# Commons Attribution (CC BY), which lets anyone reuse the video, music
+# included, so long as they credit it. The default is the Streaming page's
+# (streaming.py's "license").
+LICENSES = {
+    "youtube": "Standard YouTube License",
+    "creativeCommon": "Creative Commons – Attribution (CC BY): anyone may reuse it, crediting you",
+}
+
+
+def default_license(root: Path) -> str:
+    from .streaming import load
+    return load(root)[0].get("license") or "youtube"
+
+
+def checked_license(license: str) -> str:
+    if license not in LICENSES:
+        raise ValueError("pick the Standard YouTube License or Creative Commons – Attribution")
+    return license
 MUSIC_CATEGORY = "10"
 
 
@@ -131,13 +150,14 @@ def _access_token(creds: dict) -> str:
 
 
 def upload(path: Path, title: str, description: str, privacy: str, creds: dict,
-           progress: Callable[[float], None]) -> dict:
-    """Upload `path`; returns YouTube's video resource ({"id", "status", ...})."""
+           progress: Callable[[float], None], license: str = "youtube") -> dict:
+    """Upload `path` under `license` (LICENSES); returns YouTube's video
+    resource ({"id", "status", ...})."""
     token = _access_token(creds)
     size = path.stat().st_size
     meta = {
         "snippet": {"title": title[:100], "description": description[:5000], "categoryId": MUSIC_CATEGORY},
-        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "license": license},
     }
     start = urllib.request.Request(
         f"{UPLOAD_URL}?uploadType=resumable&part=snippet,status", data=json.dumps(meta).encode(), method="POST",
@@ -221,7 +241,7 @@ class Publisher:
         except (OSError, ValueError):
             return {"state": "none"}
 
-    def publish(self, name: str, title: str, description: str, privacy: str) -> dict:
+    def publish(self, name: str, title: str, description: str, privacy: str, license: str = "") -> dict:
         creds = credentials()
         if creds is None:
             raise ValueError("no YouTube account: connect one in takeloom (video-ui › Settings › Streaming)")
@@ -233,15 +253,17 @@ class Publisher:
             raise ValueError("give it a title")
         if privacy not in PRIVACY:
             raise ValueError("pick public, unlisted or private")
+        license = checked_license(license or default_license(self.vault.root))
         with self._lock:
             if self._status.get(name, {}).get("state") in ("preparing", "uploading"):
                 return dict(self._status[name])
             self._status[name] = {"state": "preparing", "progress": 0.0}
-        threading.Thread(target=self._run, args=(name, video, title, description, privacy, creds),
+        threading.Thread(target=self._run, args=(name, video, title, description, privacy, creds, license),
                          name="youtube-upload", daemon=True).start()
         return self.status(name)
 
-    def _run(self, name: str, video: Path, title: str, description: str, privacy: str, creds: dict) -> None:
+    def _run(self, name: str, video: Path, title: str, description: str, privacy: str, creds: dict,
+             license: str = "youtube") -> None:
         def progress(fraction: float, state: str = "uploading") -> None:
             with self._lock:
                 self._status[name] = {"state": state, "progress": round(fraction, 3)}
@@ -250,7 +272,7 @@ class Publisher:
             if self.editor is not None:
                 video = self.editor.render_for_youtube(name, lambda f: progress(f, "preparing"))
             progress(0.0)
-            result = upload(video, title, description, privacy, creds, progress)
+            result = upload(video, title, description, privacy, creds, progress, license)
         except Exception as e:  # noqa: BLE001
             self.log(f"Publishing {name} to YouTube failed: {e}")
             with self._lock:
@@ -262,6 +284,7 @@ class Publisher:
         record = {
             "video_id": result.get("id", ""), "url": f"https://youtu.be/{result.get('id', '')}", "title": title,
             "privacy": (result.get("status") or {}).get("privacyStatus", privacy), "asked_privacy": privacy,
+            "license": (result.get("status") or {}).get("license", license),
             "published_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         path = self.vault.session_dir(name) / RESULT_FILE

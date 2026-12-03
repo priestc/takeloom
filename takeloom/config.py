@@ -346,6 +346,9 @@ class StudioConfig:
     youtube_title_template: str = "{date} * {musician} * {setlist}"
     youtube_description_template: str = "{studio}, {studio-location}, {instrument name}"
     youtube_broadcast_visibility: str = "unlisted"  # "public" | "unlisted" | "private"
+    # YouTube's license for each stream (the vault's Streaming page):
+    # "youtube" (Standard YouTube License) or "creativeCommon" (CC BY).
+    youtube_broadcast_license: str = "youtube"
     # This computer's install follows GitHub's main, updating on each
     # launch (see update_check.py). None = never set: on for an install
     # that's already following main, off otherwise.

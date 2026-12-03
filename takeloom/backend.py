@@ -3793,7 +3793,7 @@ class LocalBackend(Backend):
     VAULT_STREAMING_FIELDS = (
         "youtube_stream_key", "streaming_extra_targets", "streaming_video_width", "streaming_bitrate_kbps",
         "youtube_title_template", "youtube_description_template", "youtube_broadcast_visibility",
-        "streaming_dry_run",
+        "streaming_dry_run", "youtube_broadcast_license",
     )
 
     def _pull_vault_streaming_settings(self, config: StudioConfig, client, log) -> None:
@@ -3808,7 +3808,8 @@ class LocalBackend(Backend):
             return
         if not result.get("configured") and config.youtube_stream_key:
             result = client.streaming_settings(
-                seed={f: getattr(config, f) for f in fields if f != "streaming_dry_run"}) or result
+                seed={f: getattr(config, f) for f in fields
+                      if f not in ("streaming_dry_run", "youtube_broadcast_license")}) or result
             if not result.get("configured"):
                 return
         pulled = {f: result["settings"][f] for f in fields if f in result["settings"]}
@@ -6933,6 +6934,7 @@ class LocalBackend(Backend):
             description = render_stream_template(config.youtube_description_template, **template_values)
             broadcast_id = create_and_bind_broadcast(
                 access_token, stream_id, title, description, config.youtube_broadcast_visibility,
+                license=config.youtube_broadcast_license,
             )
             # The broadcast id is proof YouTube actually accepted the create
             # + bind calls (an HTTPError anywhere in that chain would have

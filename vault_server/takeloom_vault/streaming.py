@@ -46,6 +46,9 @@ DEFAULTS = {
     "title_template": "{date} * {musician} * {setlist}",
     "description_template": "{studio}, {studio-location}, {instrument name}",
     "visibility": "unlisted",
+    # The license streams and published videos go out under (youtube.py's
+    # LICENSES): YouTube's own, or Creative Commons Attribution.
+    "license": "youtube",
     "footer": True,
     # Make the stream but send it nowhere: it's recorded into the session's
     # folder instead (live_stream.py's DRY_RUN_FILE), and the node makes no
@@ -145,6 +148,11 @@ def checked(body: dict) -> dict:
     if visibility not in VISIBILITY:
         raise StreamingError(f"Visibility must be one of {', '.join(VISIBILITY)}")
     s["visibility"] = visibility
+    from .youtube import LICENSES
+    license = str(body.get("license") or "youtube")
+    if license not in LICENSES:
+        raise StreamingError("The license must be the Standard YouTube License or Creative Commons – Attribution")
+    s["license"] = license
     s["footer"] = body.get("footer") is not False
     s["dry_run"] = body.get("dry_run") is True
     s["credits_seconds"] = round(_number(body.get("credits_seconds", 10), 0, 600, "The credits' time"), 1)
@@ -206,6 +214,7 @@ def for_node(settings: dict) -> dict:
         "youtube_description_template": settings["description_template"],
         "youtube_broadcast_visibility": settings["visibility"],
         "streaming_dry_run": bool(settings.get("dry_run")),
+        "youtube_broadcast_license": settings.get("license") or "youtube",
     }
 
 
