@@ -1631,6 +1631,47 @@ def _filter_draw_dict(entry: TrackEntry) -> dict:
     }
 
 
+# How much of the machine's RAM a session may hold its songs' prepared
+# audio in (_prepare_session_audio_locked): a 3-minute song's backing or
+# take is about 70 MB.
+PREPARED_AUDIO_RAM_FRACTION = 0.3
+
+
+@dataclass
+class _MixSpec:
+    """One source a song plays in a session (backend.py's _track_mix_specs),
+    not yet loaded — what Mixer.add_source would be called with."""
+    name: str
+    path: Path
+    volume: float = 1.0
+    trim_frames: int = 0
+    trim_end_frames: int = 0
+    compressor_settings: CompressorSettings | None = None
+    pitch_cents: float = 0.0
+
+    def key(self) -> tuple:
+        """Everything that changes the prepared audio (not the volume,
+        applied live): two songs' specs with the same key share one
+        prepared array."""
+        try:
+            st = self.path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        comp = self.compressor_settings
+        return (self.name, str(self.path), stamp, self.trim_frames, self.trim_end_frames,
+                tuple(asdict(comp).values()) if comp is not None and comp.enabled else None,
+                round(self.pitch_cents, 3))
+
+    def prepare(self, sample_rate: int):
+        from .audio.mixer import prepare_source
+        return prepare_source(
+            self.name, self.path, sample_rate, volume=self.volume, trim_frames=self.trim_frames,
+            trim_end_frames=self.trim_end_frames, compressor_settings=self.compressor_settings,
+            pitch_cents=self.pitch_cents,
+        )
+
+
 @dataclass
 class _ActiveSession:
     """The recording: one continuous audio stream (session.flac) and, with a
@@ -1706,6 +1747,10 @@ class _ActiveSession:
     # pre-downloaded) at session open by _prefetch_setlist_locked, then
     # popped one at a time by _next_filter_draw_locked.
     queued_filter_picks: dict = field(default_factory=dict)
+    # _MixSpec.key() -> MixSource: every song's audio, decoded and
+    # processed at session open (_prepare_session_audio_locked), so a song
+    # change only swaps arrays in (_prepared_source).
+    prepared_audio: dict = field(default_factory=dict)
     # song-set index -> how many of its songs this session has served so
     # far (a redraw replaces one rather than counting as another) —
     # compared against TrackEntry.depth by _next_filter_draw_locked.
@@ -4901,20 +4946,135 @@ class LocalBackend(Backend):
         # do, while an existing take recorded before the trim was set
         # stays in sync with the now-"shorter" backing track instead of
         # replaying its own copy of the trimmed-off intro/outro.
-        song_trim_start = round(track.trim_start_seconds * config.sample_rate)
-        song_trim_end = round(track.trim_end_seconds * config.sample_rate)
         session.backing_trims[track.name] = track.trim_start_seconds
 
+        for spec in self._track_mix_specs(project, session.inst, track, config):
+            engine.mixer.add_prepared(self._prepared_source(session, spec, config))
+            if spec.name == "backing":
+                self._last_emitted_pitch = None
+        engine.mixer.reset()
+        session.current_track = track
+        session.current_track_index = index
+        self._log_session_event(
+            "track_loaded", frame=engine.session_frames, track_index=index, track_name=track.name,
+        )
+        # One click as each song is cued and one as it ends (song_end),
+        # through the speakers only: every take is bracketed by two, which
+        # processing/click_timing.py compares to tell whether its input
+        # stayed in time.
+        engine.request_sync_click()
+
+    @staticmethod
+    def _prepared_source(session: "_ActiveSession", spec: "_MixSpec", config: StudioConfig):
+        """`spec`'s audio for the mixer: the copy prepared at session open
+        if there is one (instant: the arrays are shared, only the volume is
+        this load's), otherwise loaded and processed now — only for what
+        session open couldn't know about (a redraw, a backing retuned
+        during this session), and logged as such."""
+        from .audio.mixer import MixSource
+        ready = session.prepared_audio.get(spec.key())
+        if ready is not None:
+            return MixSource(name=spec.name, data=ready.data, volume=spec.volume,
+                             original_data=ready.original_data)
+        print(f"takeloom: {spec.name} ({spec.path.name}) wasn't prepared at session open — "
+              f"processing it now, mid-session.")
+        return spec.prepare(config.sample_rate)
+
+    def _prepare_session_audio_locked(
+        self, project: Project, inst: Instrument, config: StudioConfig, tracks: list[TrackEntry],
+    ) -> dict:
+        """Decode and process every source of every song in `tracks` (the
+        backing with its tuning, each other instrument's take with its
+        compressor, the trims), before the session's audio starts — so a
+        song change mid-session does no audio work at all (_prepared_
+        source). Several at once: ffmpeg decodes and the compressor's
+        worker processes run in parallel. Kept in memory, in setlist
+        order, up to PREPARED_AUDIO_RAM_FRACTION of the machine's RAM;
+        past that, the rest are loaded when reached (and said so here).
+        Returns {_MixSpec.key(): MixSource}. Called with self._record_lock
+        held."""
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        specs: dict[tuple, _MixSpec] = {}
+        for track in tracks:
+            try:
+                for spec in self._track_mix_specs(project, inst, track, config):
+                    specs.setdefault(spec.key(), spec)
+            except Exception as e:  # noqa: BLE001 — that song just loads when reached
+                print(f"takeloom: couldn't list the audio for '{track.name}': {type(e).__name__}: {e}")
+        if not specs:
+            return {}
+        try:
+            budget = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * PREPARED_AUDIO_RAM_FRACTION
+        except (ValueError, OSError, AttributeError):
+            budget = 4 * 1024 ** 3
+        self._emit("recording_status", {
+            "status": f"Preparing session — processing the audio of {len(tracks)} song(s) up front…",
+        })
+        started = time.monotonic()
+        prepared: dict = {}
+        used = 0
+        skipped = 0
+        from .audio.filters import release_offline_workers
+        total = len(specs)
+        with ThreadPoolExecutor(max_workers=max(2, os.cpu_count() or 2)) as pool:
+            futures = [(key, pool.submit(spec.prepare, config.sample_rate)) for key, spec in specs.items()]
+            n = 0
+            while futures:
+                key, future = futures.pop(0)  # popped, so a result is only held while it's kept
+                n += 1
+                try:
+                    source = future.result()
+                except Exception as e:  # noqa: BLE001 — it fails again, loudly, when reached
+                    print(f"takeloom: couldn't prepare {specs[key].path.name}: {type(e).__name__}: {e}")
+                    continue
+                data, original = source.data, source.original_data
+                size = original.nbytes + (0 if data is original or data.base is original else data.nbytes)
+                if used + size > budget:
+                    # Setlist order: the rest are later songs, loaded when reached.
+                    skipped += 1 + len(futures)
+                    for _, rest in futures:
+                        rest.cancel()
+                    futures = []
+                    break
+                used += size
+                prepared[key] = source
+                self._emit("recording_status", {
+                    "status": f"Preparing session — processed {n}/{total}: {specs[key].path.name}",
+                })
+        release_offline_workers()
+        took = time.monotonic() - started
+        if skipped:
+            self._emit("recording_status", {
+                "status": f"Session audio prepared ({used / 1024 ** 3:.1f} GB, {took:.0f}s) — {skipped} "
+                          f"source(s) didn't fit in memory and will load when their song comes up.",
+            })
+        else:
+            self._emit("recording_status", {
+                "status": f"Session ready — every song's audio is prepared ({used / 1024 ** 3:.1f} GB, {took:.0f}s).",
+            })
+        return prepared
+
+    @staticmethod
+    def _track_mix_specs(project: Project, inst: Instrument, track: TrackEntry,
+                         config: StudioConfig) -> list["_MixSpec"]:
+        """What `track` plays in a session of `inst`: its backing and every
+        other instrument's take, each with its trims and processing — not
+        loaded. _load_track_locked loads them; _prepare_session_audio_locked
+        prepares them all at session open."""
+        backing_path = project.backing_tracks_dir / track.backing_track
+        song_trim_start = round(track.trim_start_seconds * config.sample_rate)
+        song_trim_end = round(track.trim_end_seconds * config.sample_rate)
+        specs: list[_MixSpec] = []
         if backing_path.exists():
             # This recording's own pitch correction, if it's ever been
             # tuned (set_backing_pitch) — so it loads already in tune.
             from .vault import load_backing_tuning
-            engine.mixer.add_source(
+            specs.append(_MixSpec(
                 "backing", backing_path, volume=track.volume / 100.0,
                 trim_frames=song_trim_start, trim_end_frames=song_trim_end,
                 pitch_cents=load_backing_tuning(Path(config.session_vault_path), track.backing_track),
-            )
-            self._last_emitted_pitch = None
+            ))
 
         # For an inspiration-sourced track, an *other* project could have
         # recorded a take on this exact song too — merged in from the
@@ -4938,11 +5098,11 @@ class LocalBackend(Backend):
         # _log_session_event's synth_voice and splicer.py — so a MIDI
         # session's *own* key here is the voice it's about to record with.
         own_key = (
-            (session.inst.synth_voice or DEFAULT_SYNTH_VOICE) if session.inst.is_midi
-            else session.inst.label
+            (inst.synth_voice or DEFAULT_SYNTH_VOICE) if inst.is_midi
+            else inst.label
         )
         for other_inst, take_info in other_takes.items():
-            if other_inst.lower() in (session.inst.label.lower(), own_key.lower()):
+            if other_inst.lower() in (inst.label.lower(), own_key.lower()):
                 continue
             if other_inst not in INSTRUMENT_LABELS and other_inst not in SYNTH_VOICES:
                 # A stale/orphaned key — e.g. a bare "bass"/"acoustic"/
@@ -4959,24 +5119,14 @@ class LocalBackend(Backend):
             take_path = project.completed_takes_dir / take_info.filename
             if take_path.exists():
                 effective_vol = take_info.volume * (track.takes_volume / 100.0)
-                engine.mixer.add_source(
+                specs.append(_MixSpec(
                     f"take:{other_inst}", take_path, volume=effective_vol,
                     trim_frames=take_offset_frames(take_info, song_trim_start, config.sample_rate),
                     trim_end_frames=song_trim_end,
                     compressor_settings=config.compressor_for_label(other_inst),
-                )
+                ))
 
-        engine.mixer.reset()
-        session.current_track = track
-        session.current_track_index = index
-        self._log_session_event(
-            "track_loaded", frame=engine.session_frames, track_index=index, track_name=track.name,
-        )
-        # One click as each song is cued and one as it ends (song_end),
-        # through the speakers only: every take is bracketed by two, which
-        # processing/click_timing.py compares to tell whether its input
-        # stayed in time.
-        engine.request_sync_click()
+        return specs
 
     def _resolve_filter_slot(
         self, config: StudioConfig, track: TrackEntry, instrument_name: str,
@@ -5196,7 +5346,7 @@ class LocalBackend(Backend):
                         self._emit("recording_status", {
                             "status": f"Prep {n}/{len(pending)}: download failed for '{track.name}' — {e}",
                         })
-        self._emit("recording_status", {"status": "Session ready — everything's downloaded."})
+        self._emit("recording_status", {"status": "Everything's downloaded."})
         return resolved_picks, queued_picks
 
     def _start_playback_locked(self, session: "_ActiveSession") -> None:
@@ -6762,6 +6912,16 @@ class LocalBackend(Backend):
         # writes a big file while audio/video is live. See _prefetch_
         # setlist_locked; best-effort, never blocks the session start.
         prefetched_picks, queued_picks = self._prefetch_setlist_locked(project, inst, config)
+        # Then every song's audio, decoded and processed now, before the
+        # audio engine starts — no song change mid-session processes any.
+        prepared_audio = self._prepare_session_audio_locked(project, inst, config, [
+            entry
+            for index, slot in enumerate(project.setlist.tracks)
+            for entry in (
+                ([prefetched_picks[index], *queued_picks.get(index, [])] if index in prefetched_picks else [])
+                if slot.is_inspiration_filter else [slot]
+            )
+        ])
 
         try:
             import sounddevice as sd  # noqa: F401 — just confirms it's importable before real work starts
@@ -6960,6 +7120,7 @@ class LocalBackend(Backend):
             extra_cameras=extra_cameras, mix_start_ns=mix_start_ns, preview_paused=preview_paused,
             resolved_filter_picks=prefetched_picks,
             queued_filter_picks=queued_picks,
+            prepared_audio=prepared_audio,
             midi_log=midi_log,
             latency_frames=latency_frames, latency_source=latency_source,
         )

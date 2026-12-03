@@ -143,9 +143,11 @@ def _compress_all(data: np.ndarray, sample_rate: int, settings: CompressorSettin
 # 4 seconds, all of it holding the GIL. Done in this process mid-session
 # (the next song's other takes loading as one ends) it starved the audio
 # callback for those seconds: choppy audio at every song change. So any
-# offline run longer than this goes to a worker process (one, kept for
-# the app's life): same result, and this process's audio thread never
-# waits on it.
+# offline run longer than this goes to a worker process: same result,
+# and this process's audio thread never waits on it. As many workers as
+# cores, for a session's preparation (backend.py's _prepare_session_
+# audio_locked) running several at once; release_offline_workers() lets
+# them go when that's done.
 _OFFLINE_WORKER_MIN_FRAMES = 48000
 _worker = None
 
@@ -155,7 +157,9 @@ def _offline_worker():
     if _worker is None:
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
-        _worker = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+        import os
+        _worker = ProcessPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1),
+                                      mp_context=multiprocessing.get_context("spawn"))
     return _worker
 
 
@@ -164,3 +168,8 @@ def _reset_offline_worker() -> None:
     if _worker is not None:
         _worker.shutdown(wait=False, cancel_futures=True)
     _worker = None
+
+
+def release_offline_workers() -> None:
+    """Let the worker processes go (they're spawned again if needed)."""
+    _reset_offline_worker()

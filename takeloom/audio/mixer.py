@@ -21,6 +21,38 @@ class MixSource:
     original_data: np.ndarray | None = None  # full array before trim
 
 
+def prepare_source(
+    name: str, path: Path, sample_rate: int, volume: float = 1.0, trim_frames: int = 0,
+    trim_end_frames: int = 0, compressor_settings: CompressorSettings | None = None,
+    pitch_cents: float = 0.0,
+) -> MixSource:
+    """Everything Mixer.add_source does except adding: decode `path`, run
+    its processing (compressor, pitch), apply the trims. The slow part,
+    split out so it can all happen before a session starts. See
+    Mixer.add_source for the arguments."""
+    data, sr = read_audio(path, sample_rate)
+    # Ensure stereo
+    if data.ndim == 1:
+        data = np.column_stack([data, data])
+    elif data.shape[1] == 1:
+        data = np.column_stack([data[:, 0], data[:, 0]])
+    if compressor_settings is not None:
+        data = apply_compressor(data, sr, compressor_settings)
+    if pitch_cents:
+        from .pitch_shift import render
+        data = render(data, sr, pitch_cents)
+    original = data
+    if trim_frames > 0 and trim_frames < len(data):
+        data = data[trim_frames:]
+    elif trim_frames < 0:
+        # Starts that much late (a take recorded against a more
+        # trimmed backing than it's played with now).
+        data = np.concatenate([np.zeros((-trim_frames, data.shape[1]), dtype=data.dtype), data])
+    if trim_end_frames > 0 and trim_end_frames < len(data):
+        data = data[:len(data) - trim_end_frames]
+    return MixSource(name=name, data=data, volume=volume, original_data=original)
+
+
 class Mixer:
     """Pre-loads and mixes backing track + completed takes.
 
@@ -67,27 +99,18 @@ class Mixer:
         (vault.py's load_backing_tuning), rendered here once, offline,
         over the whole file (audio/pitch_shift.py's render) — about half
         a second for a song, and nothing extra in the audio callback."""
-        data, sr = read_audio(path, self.sample_rate)
-        # Ensure stereo
-        if data.ndim == 1:
-            data = np.column_stack([data, data])
-        elif data.shape[1] == 1:
-            data = np.column_stack([data[:, 0], data[:, 0]])
-        if compressor_settings is not None:
-            data = apply_compressor(data, sr, compressor_settings)
-        if pitch_cents:
-            from .pitch_shift import render
-            data = render(data, sr, pitch_cents)
-        original = data
-        if trim_frames > 0 and trim_frames < len(data):
-            data = data[trim_frames:]
-        elif trim_frames < 0:
-            # Starts that much late (a take recorded against a more
-            # trimmed backing than it's played with now).
-            data = np.concatenate([np.zeros((-trim_frames, data.shape[1]), dtype=data.dtype), data])
-        if trim_end_frames > 0 and trim_end_frames < len(data):
-            data = data[:len(data) - trim_end_frames]
-        self.sources.append(MixSource(name=name, data=data, volume=volume, original_data=original))
+        self.add_prepared(prepare_source(
+            name, path, self.sample_rate, volume=volume, trim_frames=trim_frames,
+            trim_end_frames=trim_end_frames, compressor_settings=compressor_settings,
+            pitch_cents=pitch_cents,
+        ))
+
+    def add_prepared(self, source: MixSource) -> None:
+        """Add a source prepare_source() already loaded and processed: no
+        decoding or processing here, so it's instant — what a session's
+        song changes use (backend.py's _prepare_session_audio_locked makes
+        them all at session open)."""
+        self.sources.append(source)
 
     def clear(self) -> None:
         """Remove all sources."""
