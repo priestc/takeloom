@@ -65,6 +65,8 @@ Browser UI:
     GET  /completed              every completed take, by song, with a mixer (completed.py; its
                                  data from GET /completed/data)
     GET  /completed/titled       songs with takes and a working title (for "add by working title")
+    GET  /completed/requests     {"requests": {label: [song]}, "songs", "instruments"}: the takes asked
+                                 for, by instrument (the Setlists page's Requested takes section)
     GET  /completed/working-titles  {"titles": {song: working title}}, to mark those songs wherever songs are picked
     POST /completed/mix|preferred-take|trim|working-title|request-take|compressor,  GET /completed/backing/<file>
     GET  /song/video|export?song=   a song's video mixer and export page (song_video.py), with
@@ -157,7 +159,7 @@ class _HTTPError(Exception):
 BROWSER_NODE_OPS: dict[str, float] = {
     "hostname": 10, "is_recording": 10, "session_cameras": 15, "camera_batteries": 15, "camera_versions": 15,
     "get_program_camera": 10, "set_program_camera": 15, "get_camera_framing": 10, "set_camera_framing": 15,
-    "list_projects": 15, "get_session_setlist": 15, "set_session_setlist": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
+    "list_projects": 15, "get_session_setlist": 15, "set_session_setlist": 15, "set_instrument_setlist": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
     "get_filter_slot_previews": 60, "add_local_backing_track": 600, "add_youtube_backing_track": 1800,
     "add_inspiration_track_by_id": 600, "add_song_set_slot": 120, "find_inspiration_track": 60,
     "search_inspiration_artists": 30, "search_inspiration_titles": 30, "search_inspiration_by_filter": 120,
@@ -424,6 +426,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._html(web.completed_page(auth.pending_requests()))
         if path == "/completed/titled":
             return self._json({"songs": self.server.library.titled_songs()})
+        if path == "/completed/requests":
+            return self._json(self.server.library.requests_overview())
         if path == "/completed/working-titles":
             from .completed import working_titles
             return self._json({"titles": working_titles(self.server.vault.root)})

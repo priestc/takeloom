@@ -25,9 +25,13 @@ def dispatch(backend: Backend, op: str, args: dict) -> dict:
         backend.save_config(StudioConfig.from_dict(args["config"]))
         return {}
     if op == "get_session_setlist":
-        # What a session started here from the Stream Deck plays (the last
-        # used setlist), and what it could: the vault's Setlists page.
-        return {"setlist": backend.get_config().last_selected_project, "setlists": backend.list_projects()}
+        # What a session started here plays: the last used setlist, or its
+        # instrument's own one; and what it could. The vault's Setlists page.
+        config = backend.get_config()
+        return {"setlist": config.last_selected_project, "setlists": backend.list_projects(),
+                "instruments": [{"full_name": i.full_name, "label": i.label or i.full_name}
+                                for i in config.instruments],
+                "instrument_setlists": config.instrument_setlists}
     if op == "set_session_setlist":
         name = str(args.get("setlist") or "")
         if name not in backend.list_projects():
@@ -36,6 +40,21 @@ def dispatch(backend: Backend, op: str, args: dict) -> dict:
         config.last_selected_project = name
         backend.save_config(config)
         return {"setlist": name}
+    if op == "set_instrument_setlist":
+        # "" = none of its own: the last used setlist.
+        instrument, name = str(args.get("instrument") or ""), str(args.get("setlist") or "")
+        config = backend.get_config()
+        inst = config.get_instrument(instrument)
+        if inst is None:
+            raise BackendError(f"There is no instrument named {instrument!r} on this node.")
+        if name and name not in backend.list_projects():
+            raise BackendError(f"There is no setlist named {name!r} on this node.")
+        config.instrument_setlists = {k: v for k, v in config.instrument_setlists.items()
+                                      if k.lower() != inst.full_name.lower()}
+        if name:
+            config.instrument_setlists[inst.full_name] = name
+        backend.save_config(config)
+        return {"instrument_setlists": config.instrument_setlists}
     if op == "begin_vault_pairing":
         return backend.begin_vault_pairing(args["address"])
     if op == "poll_vault_pairing":

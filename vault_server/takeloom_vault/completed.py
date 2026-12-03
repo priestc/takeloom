@@ -466,6 +466,22 @@ class Library:
             _atomic_write(self.vault.root / REQUESTS_FILE, json.dumps(requests, indent=2).encode())
         return sorted(r["instrument"] for r in requests if r["song"] == song)
 
+    def requests_overview(self) -> dict:
+        """For the Setlists page's Requested takes section: {"requests":
+        {label: [song, ...]} (open ones, in the order asked), "songs":
+        [{"name", "working_title"}] (every song with a take, to ask for
+        more of), "instruments": [label, ...] (every one that's played
+        any)}."""
+        songs, _projects = self.songs()  # drops answered requests
+        by_label: dict[str, list[str]] = {}
+        for r in self._requests():
+            by_label.setdefault(r["instrument"], []).append(r["song"])
+        labels = {t["instrument"] for s in songs for t in s["takes"]}
+        labels.update(label for s in songs for label in s["unpreferred"])
+        return {"requests": by_label,
+                "songs": [{"name": s["name"], "working_title": s["working_title"]} for s in songs],
+                "instruments": sorted(labels | set(by_label))}
+
     def requested_entries(self, instrument: str) -> list[dict]:
         """The setlist entries of the songs a take's been asked for on
         `instrument`, in the order asked: each the song's record with the

@@ -570,7 +570,10 @@ def server_command(disable_color: bool) -> None:
     # project + instrument (from config), starting at the top of the setlist.
     def _resolve_headless_request() -> StartRecordingRequest | None:
         cfg = backend.get_config()
-        project_name, instrument_name = cfg.last_selected_project, cfg.last_selected_instrument
+        instrument_name = cfg.last_selected_instrument
+        # The instrument's own setlist (the vault's Setlists page), if it has one.
+        project_name = cfg.setlist_for_instrument(instrument_name, backend.list_projects()) if instrument_name \
+            else cfg.last_selected_project
         if not project_name or not instrument_name:
             log("StreamDeck: no last-used project/instrument — start one from a connected client first.")
             return None

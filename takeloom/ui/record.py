@@ -52,6 +52,8 @@ class RecordFrame(ttk.Frame):
         self.app_state = app_state
         self.config_obj: StudioConfig | None = None
         self._project_names: list[str] = []
+        # Run once the setlist being loaded is (_switch_to_instrument_setlist).
+        self._after_setlist_loaded = None
         self._pulled_setlists = False
         self._project_name: str | None = None
         self._setlist: Setlist | None = None
@@ -919,11 +921,15 @@ class RecordFrame(ttk.Frame):
         if error or data is None:
             self.selection_var.set(f"Could not load setlist: {error}")
             self._hide_loading_overlay()
+            self._after_setlist_loaded = None
             return
         self._setlist = Setlist.from_dict(data)
         self._filter_previews = []
         self._refresh_setlist()
         self._auto_select_default_track()
+        then, self._after_setlist_loaded = self._after_setlist_loaded, None
+        if then is not None:
+            self.after(0, then)
         if any(t.is_inspiration_filter for t in self._setlist.tracks):
             # Keep the overlay up through the "next up" preview fetch —
             # _apply_filter_previews takes it down once this resolves
@@ -997,6 +1003,32 @@ class RecordFrame(ttk.Frame):
             self._fetch_filter_previews()
         self._refresh_setlist()
 
+    def _switch_to_instrument_setlist(self, instrument_name: str, then=None) -> None:
+        """An instrument with a setlist of its own (set on the vault's
+        Setlists page) starts its session on it: picked here as it's
+        identified, then `then()` once it's loaded (or straight away if
+        there's nothing to switch to). Read from the backend's config,
+        which the vault may have changed since this tab loaded."""
+        backend = self.app_state.backend
+        names = list(self._project_names)
+
+        def done(name, error) -> None:
+            if error or not name or name not in self._project_names or name == self.project_var.get() \
+                    or self._phase != "idle":
+                if then is not None:
+                    then()
+                return
+            self._after_setlist_loaded = then
+            self.project_var.set(name)
+            self._on_project_change()
+
+        def own_setlist():
+            config = backend.get_config()
+            if not any(k.lower() == instrument_name.lower() for k in config.instrument_setlists):
+                return None
+            return config.setlist_for_instrument(instrument_name, names)
+        self._run_backend(own_setlist, done)
+
     def _persist_last_selection(self) -> None:
         """Remembered so the Record tab reopens on the same project next
         launch. last_selected_instrument isn't touched here — there's no
@@ -1004,10 +1036,16 @@ class RecordFrame(ttk.Frame):
         persists it itself the moment it locks onto one (see backend.py)."""
         if self.config_obj is None:
             return
-        self.config_obj.last_selected_project = self.project_var.get()
+        name = self.config_obj.last_selected_project = self.project_var.get()
         backend = self.app_state.backend
-        config = self.config_obj
-        self._run_backend(lambda: backend.save_config(config))
+
+        def persist() -> None:
+            # The backend's own copy: the vault's Setlists page may have
+            # changed it (an instrument's setlist) since this tab loaded.
+            config = backend.get_config()
+            config.last_selected_project = name
+            backend.save_config(config)
+        self._run_backend(persist)
 
     # --- instrument identify cycle (replaces the old manual dropdown) ---
     #
@@ -1096,6 +1134,7 @@ class RecordFrame(ttk.Frame):
 
     def _handle_auto_detect_status(self, data: dict) -> None:
         phase = data.get("phase")
+        then = None
         if phase == "listening":
             self.auto_detect_status_var.set(data.get("status", "Listening..."))
         elif phase == "detected":
@@ -1118,8 +1157,8 @@ class RecordFrame(ttk.Frame):
                 if self._detected_is_midi:
                     # "ready" is for tuning, and a keyboard is always in
                     # tune: straight into the session, as if Play had been
-                    # pressed (after this handler, once the UI's caught up).
-                    self.after(0, self._confirm_start)
+                    # pressed — once its own setlist (if any) is picked.
+                    then = self._confirm_start
                 # Every channel's stream just got torn down (see Backend.
                 # start_auto_detect_instrument), so no more tuner_status
                 # events are coming until the next scan — but deliberately
@@ -1132,6 +1171,7 @@ class RecordFrame(ttk.Frame):
             self.redetect_button.state(["!disabled" if self._phase == "idle" else "disabled"])
             self._refresh_setlist()
             self._update_start_button_state()
+            self._switch_to_instrument_setlist(full_name or name, then)
         elif phase == "stopped":
             self.auto_detect_status_var.set("")
         self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)

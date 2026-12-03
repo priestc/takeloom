@@ -51,17 +51,108 @@
   // What the node's next Stream Deck session works on: a setlist, or the
   // takes requested in the Completed takes mixer (its Requested takes setlist).
   var REQUESTED = "Requested takes";
+  var nodeInstruments = [];  // [{full_name, label}]: the node's, for the per-instrument setlists
+  function setlistOption(p) { return el("option", {value: p, text: p === REQUESTED ? "Work on requested takes" : p}); }
   function loadSessionSetlist() {
     rpc("get_session_setlist").then(function (j) {
       var sel = $("pj-session");
       sel.innerHTML = "";
-      j.setlists.forEach(function (p) {
-        sel.appendChild(el("option", {value: p, text: p === REQUESTED ? "Work on requested takes" : p}));
-      });
+      j.setlists.forEach(function (p) { sel.appendChild(setlistOption(p)); });
       sel.value = j.setlist;
       $("pj-session-row").style.display = "";
+      nodeInstruments = j.instruments || [];
+      renderInstrumentSetlists(j.setlists, j.instrument_setlists || {}, j.setlist);
+      renderRequestInstruments();
     }, function () { $("pj-session-row").style.display = "none"; });  // an older node
   }
+  // Each of the node's instruments: the setlist its sessions start on
+  // ("" = the one above, the last used).
+  function renderInstrumentSetlists(setlists, own, lastUsed) {
+    var body = $("pj-inst-setlists");
+    body.innerHTML = "";
+    if (!nodeInstruments.length) {
+      body.appendChild(el("tr", {}, [el("td", {colspan: "3", "class": "muted", text: "No instruments are set up on this node."})]));
+      return;
+    }
+    nodeInstruments.forEach(function (inst) {
+      var mine = "";
+      Object.keys(own).forEach(function (k) { if (k.toLowerCase() === inst.full_name.toLowerCase()) mine = own[k]; });
+      var sel = el("select", {}, [el("option", {value: "", text: "the one above (" + (lastUsed === REQUESTED ? "requested takes" : lastUsed || "none") + ")"})]
+        .concat(setlists.map(setlistOption)));
+      sel.value = setlists.indexOf(mine) >= 0 ? mine : "";
+      var st = el("span", {"class": "muted small"});
+      sel.addEventListener("change", function () {
+        st.textContent = "Saving…";
+        rpc("set_instrument_setlist", {instrument: inst.full_name, setlist: sel.value}).then(function () { st.textContent = "Saved"; },
+          function (e) { st.textContent = "Couldn't: " + e.message; loadSessionSetlist(); });
+      });
+      body.appendChild(el("tr", {}, [el("td", {}, [el("b", {text: inst.label}),
+        inst.label !== inst.full_name ? el("span", {"class": "muted", text: "  " + inst.full_name}) : null]),
+        el("td", {}, [sel]), el("td", {}, [st])]));
+    });
+  }
+
+  // --- requested takes (the vault's, not a node's) ---
+
+  var requests = {requests: {}, songs: [], instruments: []};
+  function rqStatus(text, bad) { var s = $("rq-status"); s.textContent = text || ""; s.style.color = bad ? "#d33" : ""; }
+  function loadRequests() {
+    return fetch("/completed/requests").then(function (r) { return r.json(); }).then(function (j) {
+      requests = j; renderRequests();
+    }).catch(function (e) { $("rq-list").textContent = "Couldn't load them: " + e.message; });
+  }
+  function songTitle(name) {
+    var s = requests.songs.find(function (x) { return x.name === name; });
+    return s && s.working_title ? s.working_title : "";
+  }
+  function renderRequests() {
+    var box = $("rq-list");
+    box.innerHTML = "";
+    var labels = Object.keys(requests.requests).filter(function (l) { return requests.requests[l].length; }).sort();
+    if (!labels.length) box.appendChild(el("p", {"class": "muted small", text: "No takes are requested."}));
+    labels.forEach(function (label) {
+      box.appendChild(el("div", {style: "margin:.3em 0"}, [el("b", {text: label + " "}),
+        el("span", {"class": "muted small", text: "(" + requests.requests[label].length + ") "})].concat(
+        requests.requests[label].map(function (song) {
+          return el("span", {style: "display:inline-block;margin:.1em .4em .1em 0;padding:.1em .4em;border:1px solid #8884;border-radius:4px"}, [
+            songLabel(song), " ", el("button", {"class": "small", text: "×", title: "Stop asking for a new " + label + " take of this",
+              style: "padding:0 .3em", onclick: function () { requestTake(song, label, false); }})]);
+        }))));
+    });
+    var list = $("rq-songs");
+    list.innerHTML = "";
+    titledFirst(requests.songs, function (s) { return s.name; }).forEach(function (s) {
+      list.appendChild(el("option", {value: s.name, label: s.working_title ? "★ " + s.working_title : s.name}));
+    });
+    renderRequestInstruments();
+  }
+  function renderRequestInstruments() {
+    var sel = $("rq-inst"), keep = sel.value, seen = {};
+    sel.innerHTML = "";
+    requests.instruments.concat(nodeInstruments.map(function (i) { return i.label; })).forEach(function (l) {
+      if (l && !seen[l]) { seen[l] = 1; sel.appendChild(el("option", {value: l, text: l})); }
+    });
+    if (seen[keep]) sel.value = keep;
+  }
+  function requestTake(song, label, wanted) {
+    rqStatus("Saving…");
+    return fetch("/completed/request-take", {method: "POST", headers: {"Content-Type": "application/json"},
+                                             body: JSON.stringify({track_name: song, instrument: label, requested: wanted})})
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
+      .then(function () { rqStatus(""); return loadRequests(); }, function (e) { rqStatus("Couldn't: " + e.message, true); });
+  }
+  function addRequest() {
+    var song = $("rq-song").value.trim(), label = $("rq-inst").value;
+    if (!requests.songs.some(function (s) { return s.name === song; })) {
+      var byTitle = requests.songs.find(function (s) { return s.working_title && s.working_title.toLowerCase() === song.toLowerCase(); });
+      if (!byTitle) { rqStatus("Pick a song from the list: one that has takes.", true); return; }
+      song = byTitle.name;
+    }
+    if (!label) { rqStatus("Which instrument?", true); return; }
+    if ((requests.requests[label] || []).indexOf(song) >= 0) { rqStatus("That's already requested.", true); return; }
+    requestTake(song, label, true).then(function () { $("rq-song").value = ""; });
+  }
+
   function loadProjects() {
     loadSessionSetlist();
     return rpc("list_projects").then(function (j) {
@@ -275,7 +366,7 @@
   var titles = {};
   function loadTitles() {
     return fetch("/completed/working-titles").then(function (r) { return r.json(); })
-      .then(function (j) { titles = j.titles || {}; render(); }, function () {});
+      .then(function (j) { titles = j.titles || {}; render(); renderRequests(); }, function () {});
   }
   function songLabel(name, extra) {
     var t = titles[name];
@@ -336,12 +427,14 @@
   $("pj-session").addEventListener("change", function () {
     var st = $("pj-session-st");
     st.textContent = "Saving…";
-    rpc("set_session_setlist", {setlist: $("pj-session").value}).then(function () { st.textContent = "Saved"; },
+    rpc("set_session_setlist", {setlist: $("pj-session").value}).then(function () { st.textContent = "Saved"; loadSessionSetlist(); },
       function (e) { st.textContent = "Couldn't: " + e.message; loadSessionSetlist(); });
   });
+  $("rq-go").addEventListener("click", addRequest);
+  $("rq-song").addEventListener("keydown", function (ev) { if (ev.key === "Enter") addRequest(); });
   $("pj-project").addEventListener("change", function () { project = $("pj-project").value; openSongs = {}; loadSetlist(); });
   $("pj-new").addEventListener("click", newProject);
-  $("pj-reload").addEventListener("click", function () { loadNodes().then(loadProjects); });
+  $("pj-reload").addEventListener("click", function () { loadRequests(); loadNodes().then(loadProjects); });
   $("add-file-go").addEventListener("click", addFile);
   $("add-yt-go").addEventListener("click", addYoutube);
   $("insp-artist").addEventListener("input", onArtist);
@@ -361,5 +454,6 @@
   });
   loadNodes().then(loadProjects);
   loadTitles();
+  loadRequests();
   setInterval(function () { loadNodes().then(function (changed) { if (changed && node) loadProjects(); }); }, 5000);
 })();
