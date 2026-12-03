@@ -19,6 +19,9 @@ hub (role "stream", takeloom/phone_camera/vault_stream.py its other end):
                    clock) + interleaved little-endian int16 PCM
                    {"kind": "program", "camera": camera_device}
                    {"kind": "footer", "parts": [...], "song": name|null}
+                   {"kind": "playback", "song", "playing", "position_s", "at_ns" (the
+                    vault's clock), "takes": [{"label", "filename", "offset_s"}]}:
+                    what the node's playing, for the insets (insets.py)
                    {"kind": "stop"}
 
 One ffmpeg makes the stream, as the node's switcher did: its video input
@@ -31,7 +34,11 @@ each audio block as it arrives; the audio is delayed by however much later
 the program camera's frames arrive than its sound (both measured when the
 stream starts), so they line up.
 
-The footer is the live half of footer.py's: the node's text, with the
+While a song plays, the other instruments' takes of it are drawn over the
+picture, each in its own box (insets.py; the boxes are the Streaming
+page's, streaming.py).
+
+The footer (unless the Streaming page turned it off) is the live half of footer.py's: the node's text, with the
 song's working title (completed.py) in place of its name, and the program
 camera's name.
 """
@@ -225,6 +232,10 @@ class LiveStream:
         self._audio: _AudioFifo | None = None
         self._proc: subprocess.Popen | None = None
         self.audio_latency_ns: int | None = None
+        from .insets import Insets
+        self.insets = Insets(vault, log)
+        self._video_latency_ns = 0
+        self._latency_checked = 0.0
 
     # --- the program camera and the footer ---
 
@@ -261,7 +272,20 @@ class LiveStream:
         except OSError:
             pass
 
+    def set_playback(self, msg: dict) -> None:
+        self.insets.set_playback(msg)
+
     # --- video ---
+
+    def _program_latency_ns(self) -> int:
+        """How late the program camera's frames get here (see start)."""
+        now = time.monotonic()
+        if now - self._latency_checked > 1.0:
+            self._latency_checked = now
+            phone = self._phone(self._program)
+            cam = next((c for c in self.hub.cameras() if c["device_id"] == phone), None)
+            self._video_latency_ns = int((cam or {}).get("live_latency_ns") or 0)
+        return self._video_latency_ns
 
     def _on_phone_video(self, device_id: str, pts_ns: int, keyframe: bool, data: bytes) -> None:
         with self._lock:
@@ -301,6 +325,10 @@ class LiveStream:
                     last = frame
                 except queue.Empty:
                     frame = last or black  # program camera silent: hold the picture
+                try:
+                    frame = self.insets.compose(frame, self._program_latency_ns())
+                except Exception as e:  # noqa: BLE001 — never the stream for an inset
+                    self._log(f"Stream insets: {type(e).__name__}: {e}")
                 proc.stdin.write(frame)
                 proc.stdin.flush()
         except (BrokenPipeError, OSError, ValueError):
@@ -326,8 +354,10 @@ class LiveStream:
             return False
         self._write_footer()
         from .edit import can_draw_text
-        font = next((f for f in _FONTS if Path(f).exists()), None) if can_draw_text() else None
-        if font is None:
+        from .streaming import load
+        wants_footer = load(self.vault.root)[0].get("footer", True)
+        font = next((f for f in _FONTS if Path(f).exists()), None) if can_draw_text() and wants_footer else None
+        if font is None and wants_footer:
             self._log("The stream has no footer: this ffmpeg has no drawtext, or no font was found")
         bar = max(28, self.height // 24)
         size = max(13, bar - 12)
@@ -419,5 +449,6 @@ class LiveStream:
             self._decoders.clear()
         for d in decoders:
             d.stop()
+        self.insets.stop()
         shutil.rmtree(self._dir, ignore_errors=True)
         self._log(f"Stream of {self.session_id} ended")

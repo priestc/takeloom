@@ -4,14 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "takeloom-vault"
-version = "0.36.1"
+version = "0.37.0"
 description = "Takeloom Studio Vault server: stores recorded sessions and serves a web browser/player for them"
 requires-python = ">=3.9"
 # Light on purpose: this runs headless on the storage box (tank2), which
 # has none of takeloom's audio/video/Stream Deck stack — and doesn't need
 # it. numpy, for lining up camera recordings (align.py), is the one
 # exception: a prebuilt wheel, so `pipx install` still never needs a compiler.
-dependencies = ["numpy"]
+# Pillow (also prebuilt) draws the live stream's insets (insets.py).
+dependencies = ["numpy", "pillow"]
 
 [project.scripts]
 takeloom-vault = "takeloom_vault.__main__:main"

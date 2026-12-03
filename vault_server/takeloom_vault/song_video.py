@@ -394,6 +394,50 @@ def compose(chains: list[tuple[str, tuple[int, int, int, int]]], width: int, hei
     return ";".join(parts)
 
 
+def take_cameras(vault: Vault, track: dict, trim_start: float) -> list[Camera]:
+    """Every camera of `track`'s take (its "filename", "label" and
+    "offset_seconds"), as Cameras whose file_time takes song time: song
+    time T is the take's own time T + trim_start + offset_seconds."""
+    filename, label = track["filename"], track.get("label") or ""
+    at = trim_start + float(track.get("offset_seconds") or 0.0)  # take time at song time 0
+
+    def placed(title: str, key: str, path: Path, zero: float, drift: float = 0.0) -> Camera:
+        return Camera(f"{label} · {title}" if title else label, f"{filename}|{key}", path, "take",
+                      file_zero_s=zero, drift=drift)
+
+    legacy = vault.root / "completed_takes" / (Path(filename).stem + ".mp4")
+    if legacy.is_file():
+        return [placed("", "take", legacy, -at)]
+    entry = find_take_entry(vault, filename) or {}
+    info = entry.get("video") if isinstance(entry.get("video"), dict) else {}
+    session = str(info.get("session") or "")
+    data = vault.read_session_log(session) if session else None
+    if not info or not data:
+        return []
+    directory = vault.session_dir(session)
+    if "cameras" not in info and "start_s" not in info:
+        src = entry.get("source") or {}
+        if "start_frame" not in src:
+            return []
+        rate = int(src.get("sample_rate") or data.get("sample_rate") or 48000)
+        base = (int(src["start_frame"]) - int(data.get("mix_start_frame") or 0)) / rate + at
+        cams = []
+        for cam in session_cameras(directory, data):
+            if cam.kind == "muxed":
+                cams.append(placed(cam.title, cam.label, cam.path, -(base + cam.shift_s)))
+            else:
+                cams.append(placed(cam.title, cam.label, cam.path, cam.file_zero_s - base, cam.drift))
+        return cams
+    cams = []
+    for ref in camera_refs(info):
+        name = str(ref.get("file") or "")
+        if "/" in name or "\\" in name or name.startswith(".") or not (directory / name).is_file():
+            continue
+        cams.append(placed(str(ref.get("camera") or "camera"), name, directory / name,
+                           -(float(ref.get("start_s") or 0.0) + at)))
+    return cams
+
+
 class Songs:
     def __init__(self, vault: Vault, library, log: Callable[[str], None], editor) -> None:
         self.vault = vault
@@ -518,44 +562,7 @@ class Songs:
         return out
 
     def _take_cameras(self, track: dict, trim_start: float) -> list[Camera]:
-        filename, label = track["filename"], track.get("label") or ""
-        at = trim_start + float(track.get("offset_seconds") or 0.0)  # take time at song time 0
-
-        def placed(title: str, key: str, path: Path, zero: float, drift: float = 0.0) -> Camera:
-            return Camera(f"{label} · {title}" if title else label, f"{filename}|{key}", path, "take",
-                          file_zero_s=zero, drift=drift)
-
-        legacy = self.vault.root / "completed_takes" / (Path(filename).stem + ".mp4")
-        if legacy.is_file():
-            return [placed("", "take", legacy, -at)]
-        entry = find_take_entry(self.vault, filename) or {}
-        info = entry.get("video") if isinstance(entry.get("video"), dict) else {}
-        session = str(info.get("session") or "")
-        data = self.vault.read_session_log(session) if session else None
-        if not info or not data:
-            return []
-        directory = self.vault.session_dir(session)
-        if "cameras" not in info and "start_s" not in info:
-            src = entry.get("source") or {}
-            if "start_frame" not in src:
-                return []
-            rate = int(src.get("sample_rate") or data.get("sample_rate") or 48000)
-            base = (int(src["start_frame"]) - int(data.get("mix_start_frame") or 0)) / rate + at
-            cams = []
-            for cam in session_cameras(directory, data):
-                if cam.kind == "muxed":
-                    cams.append(placed(cam.title, cam.label, cam.path, -(base + cam.shift_s)))
-                else:
-                    cams.append(placed(cam.title, cam.label, cam.path, cam.file_zero_s - base, cam.drift))
-            return cams
-        cams = []
-        for ref in camera_refs(info):
-            name = str(ref.get("file") or "")
-            if "/" in name or "\\" in name or name.startswith(".") or not (directory / name).is_file():
-                continue
-            cams.append(placed(str(ref.get("camera") or "camera"), name, directory / name,
-                               -(float(ref.get("start_s") or 0.0) + at)))
-        return cams
+        return take_cameras(self.vault, track, trim_start)
 
     # --- the video mixer's preview: one video, stitched from small copies ---
     #

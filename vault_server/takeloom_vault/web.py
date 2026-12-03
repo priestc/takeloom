@@ -102,7 +102,7 @@ def page(title: str, body: str) -> str:
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>{escape(title)} · Takeloom Vault</title><style>{_CSS}</style></head><body>"
         "<header><a class='brand' href='/'>Takeloom Vault</a><a href='/'>Stats</a><a href='/sessions'>Sessions</a>"
-        "<a href='/completed'>Completed takes</a><a href='/setlists'>Setlists</a><a href='/cameras'>Cameras</a><a href='/clients'>Paired devices</a></header>"
+        "<a href='/completed'>Completed takes</a><a href='/setlists'>Setlists</a><a href='/cameras'>Cameras</a><a href='/streaming'>Streaming</a><a href='/clients'>Paired devices</a></header>"
         f"{body}</body></html>"
     )
 
@@ -1105,6 +1105,84 @@ def cameras_page(pending: list[PairingRequest]) -> str:
         f"<script>{_CAMERAS_JS.read_text()}</script>"
     )
     return page("Cameras", body)
+
+
+_STREAMING_JS = Path(__file__).with_name("streaming_page.js")
+
+
+def streaming_page(pending: list[PairingRequest]) -> str:
+    """The live stream's settings (streaming.py), every phone's picture
+    (what the stream shows, picked through the recording node as on the
+    Cameras page), and where on the picture the other takes' insets go
+    (insets.py). Its workings are streaming_page.js."""
+    body = (
+        _pairing_banner(pending)
+        + "<style>"
+        "#st-canvas { position: relative; width: 100%; max-width: 960px; aspect-ratio: 16/9; background: #000 center/cover; "
+        "border-radius: 6px; overflow: hidden; user-select: none; touch-action: none; }"
+        "#st-canvas .box { position: absolute; border: 2px solid #fff; background: #4a7bd855; box-sizing: border-box; cursor: move; "
+        "color: #fff; font-size: .8em; padding: .2em .35em; text-shadow: 0 0 3px #000; }"
+        "#st-canvas .box.sel { border-color: var(--accent); background: #4a7bd888; }"
+        "#st-canvas .box .grip { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; background: #fff; cursor: nwse-resize; }"
+        "#st-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .8em; }"
+        "#st-cams .cam { border: 2px solid transparent; border-radius: 8px; padding: .3em; cursor: pointer; }"
+        "#st-cams .cam.bg { border-color: var(--accent); }"
+        "#st-cams img { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #000; border-radius: 6px; display: block; }"
+        ".st-form td { padding: .3em .6em .3em 0; vertical-align: top; } .st-form input[type=text], .st-form input[type=password], "
+        ".st-form textarea { width: 32em; max-width: 100%; }"
+        "#st-save-bar { position: sticky; bottom: 0; background: Canvas; padding: .6em 0; border-top: 1px solid var(--line); }"
+        "</style>"
+        "<h1>Streaming</h1>"
+        "<p class='muted small'>A session started with Start Streaming (on the Stream Deck or in takeloom) goes out live "
+        "from this vault. The recording node reads these settings as each session opens, in place of its own; it "
+        "sends the vault only its live mix and which camera to show.</p>"
+        "<p id='st-unsaved' class='small' style='display:none'></p>"
+        "<h2>Cameras</h2>"
+        + _node_picker("st") +
+        "<p class='muted small'>Click a camera to lay the insets out over its picture. "
+        "<span id='st-live'></span></p>"
+        "<div id='st-cams'><p class='muted'>Loading…</p></div>"
+        "<h2>Insets</h2>"
+        "<p class='muted small'>While a song plays, the other instruments' takes of it are each shown in a box over "
+        "the picture, playing in time with the music: the video of the camera each take was recorded on. A box set "
+        "to an instrument shows only that instrument's take; the rest are filled in order with whichever takes are "
+        "left. Boxes with nothing to show stay empty. Changes reach a stream that's already running as soon as "
+        "they're saved.</p>"
+        "<p id='st-noinsets' class='small' style='display:none;color:#d33'></p>"
+        "<p><label><input type='checkbox' id='st-insets-on'> Show insets</label> "
+        "<label><input type='checkbox' id='st-border'> White border round each</label></p>"
+        "<div id='st-canvas'></div>"
+        "<p><button id='st-add'>+ Add inset</button> Layouts: <button data-layout='corners'>Four corners</button> "
+        "<button data-layout='right'>Column on the right</button> <button data-layout='bottom'>Row along the bottom</button> "
+        "<button data-layout='clear'>None</button></p>"
+        "<table class='small' style='width:auto'><thead><tr><th>#</th><th>Shows</th><th>Left</th><th>Top</th>"
+        "<th>Width</th><th>Height</th><th></th></tr></thead><tbody id='st-boxes'></tbody></table>"
+        "<h2>Where it goes</h2>"
+        "<table class='st-form'>"
+        "<tr><td>YouTube stream key</td><td><input type='password' id='st-key' autocomplete='off'> "
+        "<label class='small'><input type='checkbox' id='st-key-show'> show</label>"
+        "<br><span class='muted small'>YouTube Studio › Go live › Stream settings.</span></td></tr>"
+        "<tr><td>Also stream to</td><td><textarea id='st-targets' rows='3' placeholder='rtmp://live.twitch.tv/app/your-key'></textarea>"
+        "<br><span class='muted small'>Full RTMP(S) URLs with their stream key, one per line.</span></td></tr>"
+        "</table>"
+        "<h2>Quality</h2>"
+        "<p><select id='st-quality'></select></p>"
+        "<h2>YouTube broadcast</h2>"
+        "<p class='small' id='st-account'></p>"
+        "<table class='st-form'>"
+        "<tr><td>Title</td><td><input type='text' id='st-title'></td></tr>"
+        "<tr><td>Description</td><td><textarea id='st-desc' rows='3'></textarea></td></tr>"
+        "<tr><td>Visibility</td><td><select id='st-vis'></select></td></tr>"
+        "<tr><td></td><td class='muted small'>Placeholders: {date}, {studio}, {studio-location}, {musician}, {setlist}, "
+        "{instrument name}. The same title, description and visibility are used when a session's edit is published.</td></tr>"
+        "</table>"
+        "<h2>Footer</h2>"
+        "<p><label><input type='checkbox' id='st-footer'> The strip along the bottom naming the musician, instrument, "
+        "song and camera</label> <span class='muted small'>(from the next stream on)</span></p>"
+        "<div id='st-save-bar'><button class='ok' id='st-save'>Save</button> <span id='st-status' class='small'></span></div>"
+        f"<script>{_STREAMING_JS.read_text()}</script>"
+    )
+    return page("Streaming", body)
 
 
 def clients_page(clients: list[PairedClient], pending: list[PairingRequest]) -> str:

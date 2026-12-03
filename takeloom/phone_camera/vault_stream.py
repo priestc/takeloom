@@ -10,6 +10,11 @@ connection of its own to the vault's camera hub (role "stream"; the
 vault's live_stream.py has the messages and does the rest: switching,
 footer, encoding, RTMP).
 
+It also says what it's playing (set_playback_source: the song, where in
+it, and the other instruments' takes playing with it), as each song starts
+or stops and every PLAYBACK_EVERY_S, so the vault can show those takes'
+videos over the picture in time with the music (its insets.py).
+
 The YouTube broadcast's title is still set from here (backend.py's
 _create_youtube_broadcast): that's only a few API calls.
 
@@ -33,6 +38,7 @@ import numpy as np
 from .protocol import FRAME_JSON, decode_json, encode_frame, encode_json, read_frame
 
 FRAME_AUDIO = 5  # the vault's live_stream.py
+PLAYBACK_EVERY_S = 0.5
 
 
 class VaultStream:
@@ -57,6 +63,8 @@ class VaultStream:
         self._audio: queue.Queue = queue.Queue(maxsize=100)
         self._stopping = threading.Event()
         self._running = False
+        self._playback: Callable[[], dict | None] | None = None
+        self._playback_lock = threading.Lock()
 
     @property
     def stream_width(self) -> int:
@@ -95,6 +103,7 @@ class VaultStream:
         self._sock, self._running = sock, True
         threading.Thread(target=self._send_audio, name="vault-stream-audio", daemon=True).start()
         threading.Thread(target=self._read, name="vault-stream-status", daemon=True).start()
+        threading.Thread(target=self._tick_playback, name="vault-stream-playback", daemon=True).start()
         return True
 
     def _send(self, data: bytes) -> bool:
@@ -156,6 +165,33 @@ class VaultStream:
     def set_program(self, device: str) -> None:
         self._program = device
         self._send(encode_json({"kind": "program", "camera": device}))
+
+    def set_playback_source(self, provider: Callable[[], dict | None]) -> None:
+        """`provider()`: {"song", "playing", "position_s", "takes": [{"label",
+        "filename", "offset_s"}]} as things stand (offset_s: the take's own
+        time at song time 0), or None; read now and every PLAYBACK_EVERY_S."""
+        self._playback = provider
+        self.playback_changed()
+
+    def playback_changed(self) -> None:
+        """Tell the vault now (a song started, stopped or went back to its
+        start), not at the next tick. Never raises."""
+        provider = self._playback
+        if provider is None or self._sock is None:
+            return
+        try:
+            with self._playback_lock:
+                state = provider()
+                at = self.hub.to_vault_ns(time.monotonic_ns())
+                if state is None or at is None:
+                    return
+                self._send(encode_json({"kind": "playback", **state, "at_ns": at}))
+        except Exception as e:  # noqa: BLE001 — the insets just lag
+            print(f"takeloom: couldn't send the vault what's playing: {type(e).__name__}: {e}")
+
+    def _tick_playback(self) -> None:
+        while not self._stopping.wait(PLAYBACK_EVERY_S):
+            self.playback_changed()
 
     def set_footer_parts(self, parts: list[str], song: str | None) -> None:
         self._send(encode_json({"kind": "footer", "parts": parts, "song": song}))

@@ -570,6 +570,8 @@ class CameraHub:
                         stream.set_program(str(msg.get("camera") or ""))
                     elif kind == "footer":
                         stream.set_footer(msg.get("parts") or [], msg.get("song"))
+                    elif kind == "playback":
+                        stream.set_playback(msg)
                     elif kind == "stop":
                         break
         except (OSError, ConnectionError, ProtocolError) as e:

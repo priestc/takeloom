@@ -245,6 +245,21 @@ class VaultClient:
             return None
         return data if isinstance(data, dict) and isinstance(data.get("settings"), dict) else None
 
+    def streaming_settings(self, seed: dict | None = None) -> dict | None:
+        """{"settings": {config field: value}, "configured": bool}: what
+        to stream with, set on the vault's Streaming page (its
+        streaming.py). With `seed`, this machine's own (the same fields)
+        go up first, kept there only if none are set yet. None if the vault
+        couldn't be reached, or predates them (takeloom-vault < 0.37)."""
+        try:
+            if seed is not None:
+                data = self._json("PUT", "/api/streaming", {"settings": seed})
+            else:
+                data = self._json("GET", "/api/streaming")
+        except VaultError:
+            return None
+        return data if isinstance(data, dict) and isinstance(data.get("settings"), dict) else None
+
     def set_youtube(self, data: dict) -> None:
         """Give the vault this machine's YouTube account (or "" refresh_token
         to forget it), for publishing edits from there (the vault's

@@ -24,6 +24,9 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/compressor-settings     -> {"settings": {label: {...}}, "configured"}: each instrument
                                            label's compressor, set on the Completed Takes page (compressor.py)
     PUT    /api/compressor-settings     {"settings"} -> the same: a node's own, kept only if none set yet
+    GET    /api/streaming               -> {"settings": {config field: value}, "configured"}: what a node
+                                           streams with, set on the Streaming page (streaming.py)
+    PUT    /api/streaming               {"settings"} -> the same: a node's own, kept only if none set yet
     GET    /api/deleted-sessions        -> {"deleted": [{"session", "takes", "deleted_at"}]}: sessions
                                            deleted from the web UI, for takeloom to drop too
     GET    /api/sessions/<name>/log     -> session_log.json
@@ -83,6 +86,9 @@ Browser UI:
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
                                  camera_hub.py's node_rpc); POST /nodes/<id>/upload?name= a file for one
     GET  /setlists               a node's setlists, edited through it (web.py's projects_page; /projects redirects)
+    GET  /streaming              the live stream's settings and its insets' layout over each phone's picture
+                                 (streaming.py; web.py's streaming_page, data GET /streaming/data,
+                                 saved POST /streaming/settings)
     GET  /cameras                connected Takeloom Camera phones and recording nodes (camera_hub.py;
                                  its data from GET /cameras/data, previews /cameras/<id>/preview.jpg)
     GET  /media/<vault path>     file download/stream, with Range support (for <video> seeking)
@@ -393,6 +399,14 @@ class _Handler(BaseHTTPRequestHandler):
                     raise _HTTPError(HTTPStatus.NOT_FOUND, f"No session named {name!r}") from None
                 log(f"Session {name} deleted via web UI from {self.ip}, with its {len(takes)} take(s)")
                 return self._redirect("/sessions")
+            if path == "/streaming/settings":
+                from . import streaming
+                try:
+                    streaming.save(vault.root, self._read_json())
+                except streaming.StreamingError as e:
+                    raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+                log(f"Streaming settings saved via web UI from {self.ip}")
+                return self._json(self._streaming_data())
             if path.startswith("/completed/"):
                 return self._completed_post(path[len("/completed/"):])
             if path.startswith("/song/"):
@@ -420,6 +434,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._html(web.projects_page(auth.pending_requests()))
         if path == "/projects":
             return self._redirect("/setlists")  # its old name
+        if path == "/streaming":
+            return self._html(web.streaming_page(auth.pending_requests()))
+        if path == "/streaming/data":
+            return self._json(self._streaming_data())
         if path == "/cameras/data":
             hub = self.server.camera_hub
             return self._json({"cameras": hub.cameras(), "nodes": hub.nodes(), "streams": hub.streams(),
@@ -545,6 +563,17 @@ class _Handler(BaseHTTPRequestHandler):
             except CompressorError as e:
                 raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
             return self._json({"settings": store.all(), "configured": store.configured()})
+        if path == "/streaming" and method in ("GET", "PUT"):
+            from . import streaming
+            if method == "PUT":
+                fields = self._read_json().get("settings")
+                try:
+                    if isinstance(fields, dict) and streaming.seed(vault.root, streaming.from_node(fields)):
+                        log(f"{label} ({self.ip}) seeded the streaming settings with its own")
+                except streaming.StreamingError as e:
+                    raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+            settings, configured = streaming.load(vault.root)
+            return self._json({"settings": streaming.for_node(settings), "configured": configured})
         if path == "/deleted-sessions" and method == "GET":
             return self._json({"deleted": vault.deleted_sessions()})
         if m := re.fullmatch(r"/sessions/([^/]+)/log", path):
@@ -626,6 +655,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self._json({"error": str(e)}, HTTPStatus.BAD_GATEWAY)
         return self._json({"upload": upload})
+
+    def _streaming_data(self) -> dict:
+        from . import streaming, youtube
+        from .insets import available
+        settings, configured = streaming.load(self.server.vault.root)
+        return {"settings": settings, "configured": configured, "presets": streaming.PRESETS,
+                "visibility": list(streaming.VISIBILITY), "max_insets": streaming.MAX_INSETS,
+                "youtube_connected": youtube.credentials() is not None, "insets_available": available(),
+                "instruments": self.server.camera_hub.configured_instruments(refresh=False)}
 
     # --- the Completed Takes page's changes (completed.py) ---
 

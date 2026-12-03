@@ -1695,6 +1695,8 @@ class _ActiveSession:
     session_video_raw: Path | None = None
     session_mix_flac: Path | None = None
     stream_switcher: object | None = None  # phone_camera/vault_stream.py's VaultStream, when streaming
+    # Each song's other takes as the stream's insets name them (_stream_playback_state), by song.
+    stream_takes: dict = field(default_factory=dict)
     youtube_broadcast_id: str | None = None  # set when a titled broadcast was created/bound for this session
     video_start_wall_time: str | None = None
     video_start_track_name: str = ""
@@ -3785,6 +3787,45 @@ class LocalBackend(Backend):
         if engine is not None and inst is not None:
             engine.set_compressor_settings(current.compressor_for_label(inst.label))
 
+    # What _pull_vault_streaming_settings takes from the vault: the stream's
+    # settings bar whether this session streams (the Start Streaming/Start
+    # Local choice) and the YouTube account's own OAuth fields.
+    VAULT_STREAMING_FIELDS = (
+        "youtube_stream_key", "streaming_extra_targets", "streaming_video_width", "streaming_bitrate_kbps",
+        "youtube_title_template", "youtube_description_template", "youtube_broadcast_visibility",
+    )
+
+    def _pull_vault_streaming_settings(self, config: StudioConfig, client, log) -> None:
+        """The live stream's settings from the vault (its Streaming page —
+        the vault makes the stream) into this machine's config, and
+        `config`, as a session opens. The first time, when the vault has
+        none yet, this machine's own go up to it instead. Best-effort:
+        unchanged if the vault can't be reached."""
+        fields = self.VAULT_STREAMING_FIELDS
+        result = client.streaming_settings()
+        if result is None:
+            return
+        if not result.get("configured") and config.youtube_stream_key:
+            result = client.streaming_settings(seed={f: getattr(config, f) for f in fields}) or result
+            if not result.get("configured"):
+                return
+        pulled = {f: result["settings"][f] for f in fields if f in result["settings"]}
+        if "streaming_extra_targets" in pulled:
+            pulled["streaming_extra_targets"] = [str(t) for t in pulled["streaming_extra_targets"] or []]
+        for f in ("streaming_video_width", "streaming_bitrate_kbps"):
+            if f in pulled:
+                pulled[f] = int(pulled[f])
+        current = self.get_config()
+        if all(getattr(current, f) == v for f, v in pulled.items()):
+            for f, v in pulled.items():
+                setattr(config, f, v)
+            return
+        for f, v in pulled.items():
+            setattr(current, f, v)
+            setattr(config, f, v)
+        current.save(self._config_path)
+        log("Streaming settings updated from the vault's Streaming page.")
+
     def _sync_vault(self, config: StudioConfig, log=None, prune: bool = True) -> dict | None:
         """vault.sync_vault_files, catching up first (when no session is
         open — `prune`) on what was changed on the vault's web UI, and then
@@ -5429,6 +5470,8 @@ class LocalBackend(Backend):
         engine.mixer.reset()
         engine.mixer.set_playing(True)
         session.playing = True
+        if session.stream_switcher is not None:
+            session.stream_switcher.playback_changed()
         self._emit("recording_status", {
             "phase": "recording",
             "status": f"Recording '{track.name}'",
@@ -5556,6 +5599,8 @@ class LocalBackend(Backend):
             )
             session.engine.mark_playback_start(event)  # see _start_playback_locked
             session.engine.mixer.reset()
+            if session.stream_switcher is not None:
+                session.stream_switcher.playback_changed()
             self._emit("recording_status", {
                 "phase": "recording",
                 "status": f"Back to the beginning of '{track.name}'",
@@ -6838,6 +6883,7 @@ class LocalBackend(Backend):
             from .video.live_footer import footer_parts
             session.stream_switcher.set_footer_parts(*footer_parts(
                 session.musician, session.inst.full_name, session.events))
+            session.stream_switcher.playback_changed()  # a song loaded, ended or skipped: the insets follow
         # Written to disk on every event, not just once at clean session
         # end — session_log.json used to only exist at all once
         # _end_session ran, so a crash (power loss, the process being
@@ -6897,6 +6943,29 @@ class LocalBackend(Backend):
             self._emit("streaming_status", {"status": f"Streaming live, but the YouTube API rejected the title request: {e}"})
             return None
 
+    def _stream_playback_state(self, session: "_ActiveSession") -> dict:
+        """What the session's playing, for the vault's stream insets
+        (phone_camera/vault_stream.py's set_playback_source): the song,
+        whether it's playing and where, and every other instrument's take
+        playing with it, each with its own time at the song's 0:00. Read
+        off the stream's own thread."""
+        track, engine = session.current_track, session.engine
+        if track is None:
+            return {"song": None, "playing": False, "position_s": 0.0, "takes": []}
+        takes = session.stream_takes.get(track.name)
+        if takes is None:
+            config = self.get_config()
+            takes = [
+                {"label": spec.name[len("take:"):], "filename": spec.path.name,
+                 "offset_s": spec.trim_frames / config.sample_rate}
+                for spec in self._track_mix_specs(session.project, session.inst, track, config)
+                if spec.name.startswith("take:")
+            ]
+            session.stream_takes[track.name] = takes
+        rate = engine.mixer.sample_rate or 48000
+        return {"song": track.name, "playing": bool(session.playing and engine.mixer.is_playing),
+                "position_s": engine.mixer.position / rate, "takes": takes}
+
     def _complete_youtube_broadcast(self, config: StudioConfig, broadcast_id: str) -> None:
         """Best-effort: end a session's bound broadcast right away instead
         of leaving it for YouTube's own stream-health timeout to notice the
@@ -6951,6 +7020,11 @@ class LocalBackend(Backend):
                     config, client, lambda msg: self._emit("recording_status", {"status": msg}))
             except Exception as e:  # noqa: BLE001
                 print(f"takeloom: couldn't get the compressor settings from the vault: {type(e).__name__}: {e}")
+            try:
+                self._pull_vault_streaming_settings(
+                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
+            except Exception as e:  # noqa: BLE001
+                print(f"takeloom: couldn't get the streaming settings from the vault: {type(e).__name__}: {e}")
         project = self._open_project(project_name)
         # Best-effort: pulls back anything "remote" vault mode pruned
         # locally after an earlier session — see vault.py. A no-op in
@@ -7185,6 +7259,9 @@ class LocalBackend(Backend):
             midi_log=midi_log,
             latency_frames=latency_frames, latency_source=latency_source,
         )
+        if stream_switcher is not None:
+            session = self._active_session
+            stream_switcher.set_playback_source(lambda: self._stream_playback_state(session))
         self._log_session_event("session_start", f"instrument={inst.full_name}")
         if cameras:
             self._log_program_camera(self._active_session, self._resolve_program_camera(cameras), cameras)
