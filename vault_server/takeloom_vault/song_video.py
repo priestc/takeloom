@@ -951,7 +951,7 @@ class Songs:
 
                 def encode(source: int | None) -> bool:
                     title = source_title(sources[source], cams) if source is not None else ""
-                    overlay = (credits.filters(entries, start, end, height, work, f"t{i:05d}")
+                    overlay = (credits.filters(entries, start, end, width, height, work, f"t{i:05d}")
                                if entries is not None else "")
                     return self._encode_source(nice, sources[source] if source is not None else None, cams, info,
                                                start, frames, width, height, part, overlay, work, logo)

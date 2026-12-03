@@ -377,7 +377,7 @@ class EditRenderer:
                 def overlay(camera: int) -> str:
                     if entries is None:
                         return ""
-                    return credits.filters(entries, start, end, height, work, f"t{i:05d}")
+                    return credits.filters(entries, start, end, width, height, work, f"t{i:05d}")
 
                 for candidate in [cam] + [c for c in fallback if c != cam]:
                     seek = cameras[candidate].file_time(start)

@@ -10,6 +10,10 @@ The album is the setlist the song is filed in (Album1, Album2, …); the
 setlists a node makes for itself (Up next, Requested takes, Requested
 songs) are never named. Lines with nothing to say are left out.
 
+Opposite it, in the lower right and up at the same times, a "made with"
+badge: the words, and the Takeloom logo (logo.png, the ransom-note mark)
+below them.
+
 It's up for the first `seconds` of each song, and again for its last
 `seconds` (when it's known where it ends), fading in and out; 0 keeps it
 up for as long as a song plays. Nothing's shown between songs.
@@ -33,6 +37,7 @@ from pathlib import Path
 GENERATED_SETLISTS = {"Up next", "Requested takes", "Requested songs"}
 DEFAULT_SECONDS = 10.0
 FADE_S = 0.6
+FPS = 30
 # Sizes as fractions of the picture's height.
 BIG = 0.044      # musician, title
 SMALL = 0.034    # album, instrument
@@ -40,6 +45,9 @@ LEADING = 1.28
 LEFT = 0.045     # of the width
 BOTTOM = 0.075
 SHADOW = 0.0025
+LOGO = Path(__file__).with_name("logo.png")
+BADGE_WIDTH = 0.17  # the logo's, of the picture's width
+MADE_WITH = "made with"
 
 _BOLD = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
          "/Library/Fonts/Arial Bold.ttf")
@@ -142,19 +150,60 @@ def session_blocks(data: dict, titles: dict[str, str], seconds: float) -> list[t
     return out
 
 
+def badge(width: int, height: int):
+    """The "made with" badge for a picture width×height: (RGBA image,
+    (x, y) where it goes), or None without the logo or Pillow."""
+    try:
+        from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    except ImportError:
+        return None
+    if not LOGO.is_file():
+        return None
+    logo = Image.open(LOGO).convert("RGBA")
+    lw = max(40, round(width * BADGE_WIDTH))
+    logo = logo.resize((lw, max(1, round(logo.height * lw / logo.width))), Image.LANCZOS)
+    size = round(height * SMALL)
+    path = _font(_REGULAR)
+    try:
+        font = ImageFont.truetype(path, size) if path else ImageFont.load_default()
+    except OSError:
+        font = ImageFont.load_default()
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    left, top, right, bottom = probe.textbbox((0, 0), MADE_WITH, font=font)
+    tw, th = right - left, bottom - top
+    gap = round(size * 0.25)
+    off = max(1, round(height * SHADOW))
+    pad = off * 3
+    w, h = max(lw, tw) + 2 * pad, th + gap + logo.height + 2 * pad
+    text = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    tx = w - pad - tw - left  # right-aligned, over the logo's right edge
+    ImageDraw.Draw(shadow).text((tx + off, pad - top + off), MADE_WITH, font=font, fill=(0, 0, 0, 190))
+    ImageDraw.Draw(text).text((tx, pad - top), MADE_WITH, font=font, fill=(255, 255, 255, 255))
+    out = shadow.filter(ImageFilter.GaussianBlur(max(1, off)))
+    out.alpha_composite(text)
+    out.alpha_composite(logo, (w - pad - lw, pad + th + gap))
+    # Its bottom on the credits' baseline, as far in from the right as they are from the left.
+    x = round(width * (1 - LEFT)) - (w - pad)
+    y = round(height * (1 - BOTTOM)) - (h - pad)
+    return out, (x, y)
+
+
 def _escape(path: str) -> str:
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
 
-def filters(blocks: list[tuple[float, float, list]], start: float, end: float, height: int,
+def filters(blocks: list[tuple[float, float, list]], start: float, end: float, width: int, height: int,
             work: Path, tag: str) -> str:
     """drawtext filters for the stretch [start, end) of a video `height`
     px high: each block that's up in it, timed from the stretch's own
     start. Texts go through files (textfile, no expansion), so nothing in a
     title can upset the filter; paths are relative to `work`, ffmpeg's
-    working dir. "" if none is up."""
+    working dir. The "made with" badge comes in as an image of its own
+    (made here, into `work`), faded with geq. "" if none is up."""
     bold, regular = _font(_BOLD), _font(_REGULAR)
     parts = []
+    shown: list[tuple[float, float]] = []
     for j, (a, b, block) in enumerate(blocks):
         lo, hi = max(a, start), min(b, end)
         if hi <= lo or not block:
@@ -167,6 +216,7 @@ def filters(blocks: list[tuple[float, float, list]], start: float, end: float, h
             tops.append(y)
         tops.reverse()
         a_rel, b_rel = a - start, (b - start) if b != math.inf else 1e9
+        shown.append((a_rel, b_rel, lo - start, hi - start))
         fade = (f"alpha='max(0,min(1,min((t-({a_rel:.3f}))/{FADE_S},(({b_rel:.3f})-t)/{FADE_S})))'")
         shadow = max(1, round(height * SHADOW))
         for k, ((text, is_bold), size, top) in enumerate(zip(block, sizes, tops)):
@@ -179,7 +229,23 @@ def filters(blocks: list[tuple[float, float, list]], start: float, end: float, h
                 f"shadowcolor=black@0.75:shadowx={shadow}:shadowy={shadow}:x=w*{LEFT}:y={top:.1f}:{fade}:"
                 f"enable='between(t,{lo - start:.3f},{hi - start:.3f})'"
             )
-    return ",".join(parts)
+    if not parts:
+        return ""
+    chain = ",".join(parts)
+    made = badge(width, height)
+    if made is None:
+        return chain
+    image, (x, y) = made
+    name = f"{tag}_badge.png"
+    image.save(work / name)
+    # Fully up inside each window, fading at its ends; 0 outside them all.
+    ramp = "0"
+    for a_rel, b_rel, _lo, _hi in shown:
+        ramp = f"max({ramp},clip(min((T-({a_rel:.3f}))/{FADE_S},(({b_rel:.3f})-T)/{FADE_S}),0,1))"
+    enable = "+".join(f"between(t,{lo:.3f},{hi:.3f})" for _a, _b, lo, hi in shown)
+    return (f"{chain}[{tag}c];movie={name}:loop=0,setpts=N/{FPS}/TB,format=rgba,"
+            f"geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*{ramp}'[{tag}b];"
+            f"[{tag}c][{tag}b]overlay=x={x}:y={y}:format=auto:enable='{enable}'")
 
 
 class Overlay:
@@ -225,6 +291,9 @@ class Overlay:
             draw.text((x, top), text, font=font, fill=(255, 255, 255, 255))
         shadow = shadow.filter(ImageFilter.GaussianBlur(max(1, off)))
         shadow.alpha_composite(img)
+        made = badge(width, height)
+        if made is not None:
+            shadow.alpha_composite(made[0], made[1])
         self._cache = (key, shadow)
         return shadow
 
