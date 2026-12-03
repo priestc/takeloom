@@ -377,7 +377,12 @@ class EditRenderer:
             progress(1.0)
             out = directory / (output + ".partial.mp4")
             cmd = [*nice, "ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "parts.txt"]
-            if is_sources(data):
+            if for_youtube:
+                # What goes to YouTube never has the backing track (it's
+                # copyrighted): the mix without it, else the instrument
+                # alone; or the phones' own sound, as the plan says.
+                cmd += self._youtube_audio(directory, data, cameras, plan, total)
+            elif is_sources(data):
                 audio = session_audio(directory, data)
                 if audio["mix"] is None:
                     raise RuntimeError("this session has no mix reference (session_mix.m4a)")
@@ -423,8 +428,9 @@ class EditRenderer:
                     cmd += ["-map", "0:v:0", "-map", "1:a:0", "-map", "1:a:1?",
                             "-c:v", "copy", "-c:a:0", "aac", "-b:a:0", "192k", "-c:a:1", "libmp3lame", "-q:a:1", "2",
                             "-metadata:s:a:0", "title=Mix", "-metadata:s:a:1", "title=Instrument Only"]
-            cmd += ["-disposition:a:0", "default", "-disposition:a:1", "0",
-                    "-t", f"{total:.6f}", "-movflags", "+faststart", str(out)]
+            if not for_youtube:
+                cmd += ["-disposition:a:0", "default", "-disposition:a:1", "0"]
+            cmd += ["-t", f"{total:.6f}", "-movflags", "+faststart", str(out)]
             result = subprocess.run(cmd, cwd=work, capture_output=True, text=True)
             if result.returncode != 0 or not out.exists():
                 out.unlink(missing_ok=True)
@@ -433,6 +439,56 @@ class EditRenderer:
         finally:
             shutil.rmtree(work, ignore_errors=True)
         self.log(f"Rendered {name}'s {what} ({total:.0f}s of video in {time.monotonic() - started:.0f}s)")
+
+    def _youtube_audio(self, directory: Path, data: dict, cameras, plan: dict, total: float) -> list[str]:
+        """ffmpeg arguments (after the joined video, input 0) for a YouTube
+        copy's one sound track, never with the backing track in it: the
+        phones' own sound (the plan's "atmospheric": the room, where the
+        speakers only ever play the instrument), else the session's mix
+        without the backing track, else (a session from before that was
+        recorded) the instrument alone."""
+        from .cameras import is_sources, mic_input_args, session_audio
+        aac = ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]
+        if plan["audio"] == "atmospheric":
+            if is_sources(data):
+                mics = [c for c in cameras if c.has_mic]
+                if not mics:
+                    raise RuntimeError("this session has no phone recordings for atmospheric audio")
+                cmd, chains = [], []
+                for k, mic in enumerate(mics):
+                    args, chain = mic_input_args(mic, total)
+                    cmd += args
+                    chains.append(f"[{1 + k}:a]{chain}[m{k}]")
+            else:
+                found = mic_files(directory, data)
+                if not found:
+                    raise RuntimeError("this session has no phone mic tracks for atmospheric audio")
+                cmd, chains = [], []
+                for k, (_title, path) in enumerate(found):
+                    cmd += ["-i", str(path)]
+                    chains.append(f"[{1 + k}:a]anull[m{k}]")
+                mics = found
+            mixed = "".join(f"[m{k}]" for k in range(len(mics)))
+            return cmd + ["-filter_complex",
+                          ";".join(chains) + f";{mixed}amix=inputs={len(mics)}:normalize=0,alimiter=limit=0.95[ac]",
+                          "-map", "0:v:0", "-map", "[ac]", *aac, "-metadata:s:a:0", "title=Atmospheric"]
+        if is_sources(data):
+            audio = session_audio(directory, data)
+            if audio["clean"] is not None:
+                return ["-i", str(audio["clean"]), "-map", "0:v:0", "-map", "1:a:0", *aac,
+                        "-metadata:s:a:0", "title=Mix without the backing track"]
+            if audio["instrument"] is None:
+                raise RuntimeError("this session has neither a mix without the backing track nor session.flac, "
+                                   "so there's nothing to publish but the backing track")
+            self.log(f"{directory.name}: no mix without the backing track (recorded before it was made): "
+                     "publishing the instrument alone")
+            return ["-ss", f"{audio['instrument_offset_s']:.6f}", "-i", str(audio["instrument"]),
+                    "-map", "0:v:0", "-map", "1:a:0", *aac, "-metadata:s:a:0", "title=Instrument Only"]
+        # An older session: its camera videos' second track is Instrument Only.
+        sound = cameras[0]
+        self.log(f"{directory.name}: an older session: publishing the instrument alone")
+        return ["-ss", f"{sound.shift_s:.6f}", "-i", str(sound.path), "-map", "0:v:0", "-map", "1:a:1",
+                *aac, "-metadata:s:a:0", "title=Instrument Only"]
 
     @staticmethod
     def _encode_stretch(nice: list[str], src: Path, seek: float, frames: int, width: int, height: int,

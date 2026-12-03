@@ -288,6 +288,11 @@ def program_camera_at(data: dict, frame: int, camera_videos: list[dict]) -> str:
 
 
 MIX_REFERENCE = "session_mix.m4a"
+# The same mix without the backing track (audio/engine.py's
+# clean_mix_recorder): the only mix anything published is made from (the
+# vault's edit.py). Kept as AAC beside the reference.
+CLEAN_MIX_FLAC = "session_mix_no_backing.flac"
+CLEAN_MIX_REFERENCE = "session_mix_no_backing.m4a"
 
 
 def _encode_mix_reference(mix_flac: Path, out: Path) -> bool:
@@ -705,6 +710,9 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
         # kept as AAC, never lossless.
         if session_mix_flac.exists() and _encode_mix_reference(session_mix_flac, session_dir / MIX_REFERENCE):
             session_mix_flac.unlink(missing_ok=True)
+        clean_flac = session_dir / CLEAN_MIX_FLAC
+        if clean_flac.exists() and _encode_mix_reference(clean_flac, session_dir / CLEAN_MIX_REFERENCE):
+            clean_flac.unlink(missing_ok=True)
     if render_jobs:
         # The vault deletes these once its encodes succeed (render_jobs.py).
         if have_video:

@@ -101,6 +101,10 @@ class AudioEngine:
         self.recorder: Recorder | None = None
         self.session_recorder: Recorder | None = None
         self.mix_recorder: Recorder | None = None
+        # The same mix without the backing track (copyrighted): what's ever
+        # published from the session (the vault's edit.py), as the live
+        # stream gets it (_stream_sink).
+        self.clean_mix_recorder: Recorder | None = None
         # Frames captured into the session recording so far — the timeline
         # every session-log event position refers to. Counted here in the
         # callback (single writer) rather than read from the Recorder, whose
@@ -274,17 +278,25 @@ class AudioEngine:
             self.session_recorder.stop()
             self.session_recorder = None
 
-    def start_mix_recording(self, output_path: Path) -> None:
+    def start_mix_recording(self, output_path: Path, clean_path: Path | None = None) -> None:
         """Start recording the full monitor mix (backing track + input), for
-        muxing with a session video recording."""
+        muxing with a session video recording, and with `clean_path` the
+        same without the backing track, on the same timeline."""
+        if clean_path is not None:
+            clean = Recorder(clean_path, self.sample_rate, self.mix_channels)
+            clean.start()
+            self.clean_mix_recorder = clean
         self.mix_recorder = Recorder(output_path, self.sample_rate, self.mix_channels)
         self.mix_recorder.start()
 
     def stop_mix_recording(self) -> None:
-        """Stop the monitor-mix recorder."""
+        """Stop the monitor-mix recorders."""
         if self.mix_recorder:
             self.mix_recorder.stop()
             self.mix_recorder = None
+        if self.clean_mix_recorder:
+            self.clean_mix_recorder.stop()
+            self.clean_mix_recorder = None
 
     def start_recording(self, output_path: Path) -> None:
         """Create and start the per-take recorder."""
@@ -444,7 +456,7 @@ class AudioEngine:
 
         if self.mix_recorder:
             self.mix_recorder.write(full_mix)
-        if self._stream_sink:
+        if self._stream_sink or self.clean_mix_recorder:
             # The live stream never gets the backing track — only the
             # instrument being recorded now, mixed with previously
             # recorded takes of other instruments — even though it's still
@@ -461,7 +473,10 @@ class AudioEngine:
             else:
                 stream_mix = stream_mix[:, :1] + monitor_mono
             np.clip(stream_mix, -1.0, 1.0, out=stream_mix)
-            self._stream_sink(stream_mix)
+            if self.clean_mix_recorder:
+                self.clean_mix_recorder.write(stream_mix)
+            if self._stream_sink:
+                self._stream_sink(stream_mix)
 
         # Check if song ended
         if self.mixer.is_playing and self.mixer.is_finished:

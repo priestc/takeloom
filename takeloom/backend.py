@@ -35,6 +35,7 @@ from .audio.stream_guard import close_stream, keep_alive
 from .config import DEFAULT_CONFIG_PATH, INSTRUMENT_LABELS, MAX_INSTRUMENT_VOLUME_PERCENT, Instrument, StudioConfig
 from .phone_camera.protocol import DEVICE_PREFIX, is_phone_device, phone_device_id
 from .project import REQUESTED_SONGS_SETLIST, SESSION_SETLIST, Project, Setlist, TakeInfo, TrackEntry
+from .processing.splicer import CLEAN_MIX_FLAC
 from .utils import atomic_write_text, ensure_dir, timestamp_now, wall_timestamp
 from .audio.sync_click import VERSION as SYNC_CLICK_VERSION
 
@@ -7225,7 +7226,9 @@ class LocalBackend(Backend):
             # (see _save_session_log / processing/splicer.py).
             session_mix_flac = session_dir / "session_mix.flac"
             mix_start_frame = engine.session_frames
-            engine.start_mix_recording(session_mix_flac)
+            # And the same without the backing track: what's published (the
+            # vault's edit.py), as the live stream never has it either.
+            engine.start_mix_recording(session_mix_flac, session_dir / CLEAN_MIX_FLAC)
             mix_start_ns = time.monotonic_ns()
             video_start_wall_time = wall_timestamp()
         if preview_paused and video_recorder is None and not any(

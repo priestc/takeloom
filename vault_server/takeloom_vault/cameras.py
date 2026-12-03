@@ -26,6 +26,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MIX_REFERENCE = "session_mix.m4a"
+# The same mix without the backing track (takeloom's splicer.py
+# CLEAN_MIX_REFERENCE; sessions from 2026-12 on): the only mix that's ever
+# published. An older session has none: its instrument alone is published.
+CLEAN_MIX_REFERENCE = "session_mix_no_backing.m4a"
 
 
 @dataclass
@@ -96,15 +100,20 @@ def session_cameras(directory: Path, data: dict) -> list[Camera]:
 
 def session_audio(directory: Path, data: dict) -> dict:
     """The session's own sound, for a sources session: {"mix": path or None
-    (session time 0 = its time 0), "instrument": path or None,
+    (session time 0 = its time 0), "clean": the mix without the backing
+    track, path or None (the same timeline), "instrument": path or None,
     "instrument_offset_s": where session time 0 is in session.flac}."""
     mix = directory / MIX_REFERENCE
     if not mix.is_file() and (directory / "session_mix.flac").is_file():
         mix = directory / "session_mix.flac"
     instrument = directory / "session.flac"
     sample_rate = data.get("sample_rate") or 48000
+    clean = directory / CLEAN_MIX_REFERENCE
+    if not clean.is_file() and (directory / "session_mix_no_backing.flac").is_file():
+        clean = directory / "session_mix_no_backing.flac"
     return {
         "mix": mix if mix.is_file() else None,
+        "clean": clean if clean.is_file() else None,
         "instrument": instrument if instrument.is_file() else None,
         "instrument_offset_s": (data.get("mix_start_frame") or 0) / sample_rate,
     }
