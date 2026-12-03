@@ -626,7 +626,11 @@ class _Handler(BaseHTTPRequestHandler):
             if what == "request-take":
                 song, instrument = str(body.get("track_name") or ""), str(body.get("instrument") or "")
                 wanted = body.get("requested") is not False
-                requested = library.request_take(song, instrument, wanted)
+                track = body.get("track") if isinstance(body.get("track"), dict) else None
+                if track and not song:
+                    from .completed import inspiration_song_name
+                    song = inspiration_song_name(track)
+                requested = library.request_take(song, instrument, wanted, track)
                 log(f"From {self.ip}: {'asked for' if wanted else 'no longer asking for'} a new {instrument} take of {song!r}")
                 return self._json({"requested": requested})
             if what == "preferred-take":

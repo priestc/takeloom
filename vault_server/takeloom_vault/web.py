@@ -1036,9 +1036,9 @@ def projects_page(pending: list[PairingRequest]) -> str:
         "Requested takes setlist plays them; each is answered (and dropped) once a new take of it reaches the vault. "
         "<span id='rq-status'></span></p>"
         "<div id='rq-list'><p class='muted small'>Loading…</p></div>"
-        "<p>Request a take of <input id='rq-song' list='rq-songs' style='width:20em' placeholder='a song with takes'> "
+        "<p>Request a take of <span class='ac'><input id='rq-song' autocomplete='off' style='width:24em' "
+        "placeholder='a song with takes, or any from the inspiration server'><div class='list' id='rq-song-list'></div></span> "
         "on <select id='rq-inst'></select> <button class='ok' id='rq-go'>Request</button></p>"
-        "<datalist id='rq-songs'></datalist>"
         "<h2>This node's setlists</h2>"
         + _node_picker("pj") +
         "<div id='pj-main'>"

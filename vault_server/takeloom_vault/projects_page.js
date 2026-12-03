@@ -119,11 +119,6 @@
               style: "padding:0 .3em", onclick: function () { requestTake(song, label, false); }})]);
         }))));
     });
-    var list = $("rq-songs");
-    list.innerHTML = "";
-    titledFirst(requests.songs, function (s) { return s.name; }).forEach(function (s) {
-      list.appendChild(el("option", {value: s.name, label: s.working_title ? "★ " + s.working_title : s.name}));
-    });
     renderRequestInstruments();
   }
   function renderRequestInstruments() {
@@ -141,16 +136,56 @@
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
       .then(function () { rqStatus(""); return loadRequests(); }, function (e) { rqStatus("Couldn't: " + e.message, true); });
   }
+  // The song: one with takes already (the vault's), or any on the
+  // inspiration server (searched through the node), which is made a
+  // setlist entry as a session on the requests opens.
+  var rqPicked = null;  // {name, track (an inspiration track, or null)}
+  function onRequestSong() {
+    rqPicked = null;
+    var v = $("rq-song").value.trim(), lc = v.toLowerCase(), list = $("rq-song-list");
+    debounce("rq", function () {
+      if (!v) { list.innerHTML = ""; return; }
+      var local = requests.songs.filter(function (s) {
+        return s.name.toLowerCase().indexOf(lc) >= 0 || (s.working_title || "").toLowerCase().indexOf(lc) >= 0;
+      }).map(function (s) { return {text: s.name, song: s}; });
+      var show = function (insp) {
+        var seen = {};
+        local.forEach(function (it) { seen[it.text] = 1; });
+        var items = local.concat(insp.filter(function (it) { return !seen[it.text]; }));
+        if ($("rq-song").value.trim() !== v) return;  // typed on since
+        list.innerHTML = "";
+        titledFirst(items, function (it) { return it.text; }).slice(0, 15).forEach(function (it) {
+          list.appendChild(el("div", {"class": "sugg", onmousedown: function (ev) {
+            ev.preventDefault(); list.innerHTML = "";
+            rqPicked = {name: it.text, track: it.track || null};
+            $("rq-song").value = it.text;
+          }}, [songLabel(it.text, el("span", {"class": "muted small",
+            text: it.track ? "  · inspiration server" : "  · has takes"}))]));
+        });
+        if (!items.length) list.appendChild(el("div", {"class": "muted small", text: "No song matches."}));
+      };
+      show([]);
+      rpc("search_inspiration_titles", {partial: v}).then(function (j) {
+        show((j.suggestions || []).filter(function (t) { return t.id; }).map(function (t) { return {text: songName(t), track: t}; }));
+      }, function () {});
+    });
+  }
   function addRequest() {
-    var song = $("rq-song").value.trim(), label = $("rq-inst").value;
-    if (!requests.songs.some(function (s) { return s.name === song; })) {
-      var byTitle = requests.songs.find(function (s) { return s.working_title && s.working_title.toLowerCase() === song.toLowerCase(); });
-      if (!byTitle) { rqStatus("Pick a song from the list: one that has takes.", true); return; }
-      song = byTitle.name;
+    var v = $("rq-song").value.trim(), label = $("rq-inst").value, pick = rqPicked;
+    if (!pick || pick.name !== v) {
+      var s = requests.songs.find(function (x) {
+        return x.name === v || (x.working_title && x.working_title.toLowerCase() === v.toLowerCase()); });
+      pick = s ? {name: s.name, track: null} : null;
     }
+    if (!pick) { rqStatus("Pick a song from the list.", true); return; }
     if (!label) { rqStatus("Which instrument?", true); return; }
-    if ((requests.requests[label] || []).indexOf(song) >= 0) { rqStatus("That's already requested.", true); return; }
-    requestTake(song, label, true).then(function () { $("rq-song").value = ""; });
+    if ((requests.requests[label] || []).indexOf(pick.name) >= 0) { rqStatus("That's already requested.", true); return; }
+    rqStatus("Saving…");
+    fetch("/completed/request-take", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({track_name: pick.name, instrument: label, requested: true, track: pick.track})})
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
+      .then(function () { rqStatus(""); rqPicked = null; $("rq-song").value = ""; return loadRequests(); },
+            function (e) { rqStatus("Couldn't: " + e.message, true); });
   }
 
   function loadProjects() {
@@ -432,6 +467,8 @@
   });
   $("rq-go").addEventListener("click", addRequest);
   $("rq-song").addEventListener("keydown", function (ev) { if (ev.key === "Enter") addRequest(); });
+  $("rq-song").addEventListener("input", onRequestSong);
+  $("rq-song").addEventListener("blur", function () { setTimeout(function () { $("rq-song-list").innerHTML = ""; }, 150); });
   $("pj-project").addEventListener("change", function () { project = $("pj-project").value; openSongs = {}; loadSetlist(); });
   $("pj-new").addEventListener("click", newProject);
   $("pj-reload").addEventListener("click", function () { loadRequests(); loadNodes().then(loadProjects); });

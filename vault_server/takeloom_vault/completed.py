@@ -102,6 +102,17 @@ def inspiration_song_name(match: dict) -> str:
     return f"{match.get('artist', 'Unknown')} - {match.get('title', 'Unknown')}{f' ({year})' if year else ''}"
 
 
+def inspiration_entry(track: dict, name: str = "") -> dict:
+    """A setlist entry for an inspiration track: takeloom's
+    inspiration.build_inspiration_track_entry (a lossless original is kept
+    as an .mp3: audio/formats.py)."""
+    fmt = str(track.get("format") or "flac").lower()
+    if fmt in ("wav", "flac", "aif", "aiff"):
+        fmt = "mp3"
+    return {"name": name or inspiration_song_name(track), "backing_track": f"inspiration_{track['id']}.{fmt}",
+            "duration_seconds": float(track.get("duration") or 0), "inspiration_track_id": track["id"]}
+
+
 def _mix_path(root: Path, track_name: str) -> Path:
     return root / "mixes" / f"{sanitize_filename(track_name) or 'untitled'}.json"
 
@@ -454,15 +465,27 @@ class Library:
                 _atomic_write(self.vault.root / REQUESTS_FILE, json.dumps(still, indent=2).encode())
         return still
 
-    def request_take(self, song: str, instrument: str, requested: bool) -> list[str]:
+    def request_take(self, song: str, instrument: str, requested: bool, track: dict | None = None) -> list[str]:
         """Ask for (or stop asking for) a new take of `song` on `instrument`
-        (an instrument label). Returns the song's open requests' instruments."""
+        (an instrument label). `track`, an inspiration server track (as its
+        title search gives them: id/artist/title/year/format/duration), asks
+        for a song that may be in no setlist yet: `song` is then its name,
+        and its entry is made from it (requested_entries). Returns the
+        song's open requests' instruments."""
+        if track:
+            if not track.get("id"):
+                raise EditError("That inspiration track has no id.")
+            track = {k: track.get(k) for k in ("id", "artist", "title", "year", "format", "duration")}
+            song = song or inspiration_song_name(track)
         if not song or not instrument:
             raise EditError("Which song, and which instrument?")
         with self._lock:
             requests = [r for r in self._requests() if not (r["song"] == song and r["instrument"] == instrument)]
             if requested:
-                requests.append({"song": song, "instrument": instrument, "requested_at": time.time()})
+                r = {"song": song, "instrument": instrument, "requested_at": time.time()}
+                if track:
+                    r["track"] = track
+                requests.append(r)
             _atomic_write(self.vault.root / REQUESTS_FILE, json.dumps(requests, indent=2).encode())
         return sorted(r["instrument"] for r in requests if r["song"] == song)
 
@@ -497,6 +520,12 @@ class Library:
             count = len(entry.get("preferred_takes") or {})
             if entry["name"] not in best or count > len(best[entry["name"]].get("preferred_takes") or {}):
                 best[entry["name"]] = entry
+        # One from the inspiration server that's in no setlist yet: a new
+        # entry, as takeloom's inspiration.build_inspiration_track_entry
+        # makes them (the node downloads its backing track as the session opens).
+        for r in self._requests():
+            if r["instrument"] == instrument and r["song"] not in best and isinstance(r.get("track"), dict):
+                best[r["song"]] = inspiration_entry(r["track"], r["song"])
         return [best[name] for name in dict.fromkeys(wanted) if name in best]
 
     # --- queued setlist edits ---
