@@ -926,7 +926,7 @@ def _inset_framing(name: str, rel: str, cameras) -> str:
         "inside it to move it; the slider finds a frame to frame it by. It's saved as soon as it's drawn, "
         "and a stream that's on picks it up within a second. If the inset's box is a different shape, "
         "the rectangle's middle is shown.</p>"
-        "<style>.ifr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1em}"
+        "<style>.ifr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:1em}"
         ".ifr-pic{position:relative;overflow:hidden;background:#000;border-radius:4px;touch-action:none;"
         "cursor:crosshair;user-select:none;margin:.3em 0}"
         ".ifr-pic video{display:block;width:100%;height:auto;pointer-events:none}"
