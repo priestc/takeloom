@@ -56,6 +56,11 @@ class VaultStream:
             "footer": footer[0], "song": footer[1],
         }
         self.channels = channels
+        self.sample_rate = sample_rate
+        # Audio frames dropped because the link to the vault was behind
+        # (push_audio): told to the vault, which logs it (live_stream.py).
+        self._dropped_frames = 0
+        self._dropping = False
         self._program = program
         self._on_status = on_status
         self._sock: socket.socket | None = None
@@ -140,8 +145,14 @@ class VaultStream:
         """The live mix, from the audio callback: never blocks."""
         try:
             self._audio.put_nowait((time.monotonic_ns(), np.array(block, dtype=np.float32, copy=True)))
+            self._dropping = False
         except queue.Full:
-            pass  # the link's behind: drop rather than stall the audio
+            # The link's behind: drop rather than stall the audio.
+            self._dropped_frames += len(block)
+            if not self._dropping:
+                self._dropping = True
+                print(f"takeloom: the link to the vault's stream is behind: dropping audio "
+                      f"({self._dropped_frames / self.sample_rate:.1f} s so far)")
 
     def _send_audio(self) -> None:
         while not self._stopping.is_set():
@@ -185,7 +196,8 @@ class VaultStream:
                 at = self.hub.to_vault_ns(time.monotonic_ns())
                 if state is None or at is None:
                     return
-                self._send(encode_json({"kind": "playback", **state, "at_ns": at}))
+                self._send(encode_json({"kind": "playback", **state, "at_ns": at,
+                                        "audio_dropped_s": round(self._dropped_frames / self.sample_rate, 2)}))
         except Exception as e:  # noqa: BLE001 — the insets just lag
             print(f"takeloom: couldn't send the vault what's playing: {type(e).__name__}: {e}")
 

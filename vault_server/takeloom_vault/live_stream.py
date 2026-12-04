@@ -29,10 +29,19 @@ is MJPEG frames on stdin, its audio the node's mix through a FIFO. Every
 phone's live H.264 is decoded here to stream-size MJPEG (one ffmpeg each);
 only the program camera's frames are written through, so switching is
 instant. A camera that isn't a phone here (a webcam on the node) can't be
-shown: the picture holds on the last phone. ffmpeg stamps each frame and
-each audio block as it arrives; the audio is delayed by however much later
-the program camera's frames arrive than its sound (both measured when the
-stream starts), so they line up.
+shown: the picture holds on the last phone.
+
+The vault's own clock paces the stream (_pace): every 1/30 s, one frame
+(the program camera's latest, composed) and exactly 1/30 s of sound go
+to ffmpeg, so what comes out is always as long as the session and in
+sync, whatever the network does. The node's sound waits in a buffer
+(_AudioBuffer) as long as the program camera's frames arrive later than
+it (measured when the stream starts), so they line up; a gap in it (the
+node's link stalled) is silence, not a stall: once ffmpeg's pace was
+the node's audio's, and a laptop on Wi-Fi sending a quarter of it made a
+dry run of an 8 1/2 minute session 99 s long. How much arrived, was
+filled in and was dropped is logged (_health), with what the node says
+it dropped before sending (its playback messages' "audio_dropped_s").
 
 While a song plays, the other instruments' takes of it are drawn over the
 picture, each in its own box (insets.py; the boxes are the Streaming
@@ -83,7 +92,6 @@ from typing import Callable
 FRAME_AUDIO = 5
 _FOOTER_FILE = "footer.txt"
 SEPARATOR = "   •   "  # footer.py's
-_REPEAT_AFTER_S = 0.2
 PREVIEW_WIDTH = 480
 PREVIEW_EVERY_S = 1.0
 DRY_RUN_FILE = "stream_dry_run.mp4"
@@ -177,54 +185,107 @@ class _PhoneDecoder:
             self._proc.kill()
 
 
-class _AudioFifo:
-    """The node's mix into ffmpeg's audio FIFO, never blocking the reader
-    (takeloom/streaming.py's LiveAudioFeeder, without the audio callback)."""
+class _AudioBuffer:
+    """The node's sound, waiting to be paced out (LiveStream._pace): `take`
+    always returns exactly what it's asked for, silence where nothing's
+    come. It's kept about `target_s` deep (the audio's delay, see the
+    module docstring): a backlog well past that (the node caught up after
+    a stall) is dropped back to it, so the delay never grows."""
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        os.mkfifo(path)
-        self._queue: queue.Queue = queue.Queue(maxsize=200)
+    def __init__(self, sample_rate: int, channels: int, target_s: float) -> None:
+        self.bytes_per_s = sample_rate * channels * 2
+        self.frame_bytes = channels * 2
+        self.target = int(target_s * sample_rate) * self.frame_bytes
+        self._buf = bytearray(self.target)  # the delay, as silence
+        self._lock = threading.Lock()
+        self._started = False
+        self.received = self.filled = self.dropped = 0  # bytes
+
+    def push(self, pcm: bytes) -> None:
+        pcm = pcm[:len(pcm) - len(pcm) % self.frame_bytes]
+        with self._lock:
+            self._buf += pcm
+            self.received += len(pcm)
+            self._started = True
+            excess = len(self._buf) - self.target - self.bytes_per_s // 2
+            if excess > 0:
+                cut = len(self._buf) - self.target
+                cut -= cut % self.frame_bytes
+                del self._buf[:cut]
+                self.dropped += cut
+
+    def take(self, n: int) -> bytes:
+        with self._lock:
+            out = bytes(self._buf[:n])
+            del self._buf[:n]
+            if len(out) < n and self._started:
+                self.filled += n - len(out)
+        return out + bytes(n - len(out))
+
+
+class _Writer:
+    """Bytes into one of ffmpeg's inputs from a thread of its own, so the
+    pacer never blocks on it: `put` returns False if ffmpeg's that far
+    behind (the queue's full)."""
+
+    def __init__(self, open_fn: Callable[[], object | None], depth: int) -> None:
+        self._open = open_fn
+        self._queue: queue.Queue = queue.Queue(maxsize=depth)
         self._stop = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
 
-    def push(self, pcm: bytes) -> None:
+    def full(self) -> bool:
+        return self._queue.full()
+
+    def put(self, data: bytes) -> None:
         try:
-            self._queue.put_nowait(pcm)
+            self._queue.put_nowait(data)
         except queue.Full:
             pass
 
     def _run(self) -> None:
-        fd = None
-        deadline = time.monotonic() + 15
-        while fd is None and not self._stop.is_set() and time.monotonic() < deadline:
-            try:
-                fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
-            except OSError:
-                self._stop.wait(0.05)
-        if fd is None:
+        out = self._open()
+        if out is None:
             return
         try:
             while not self._stop.is_set():
                 try:
-                    view = memoryview(self._queue.get(timeout=0.5))
+                    data = self._queue.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                while view and not self._stop.is_set():
-                    _, writable, _ = select.select([], [fd], [], 0.5)
-                    if not writable:
-                        continue
-                    try:
-                        view = view[os.write(fd, view):]
-                    except BlockingIOError:
-                        continue
-                    except OSError:
-                        return
+                if data is None:
+                    break
+                out.write(data)
+                out.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
         finally:
-            os.close(fd)
+            try:
+                out.close()
+            except OSError:
+                pass
 
     def stop(self) -> None:
         self._stop.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+
+
+def _open_fifo(path: Path, stop: threading.Event, timeout_s: float = 15.0):
+    """`path` for writing once ffmpeg has it open for reading (it opens
+    its inputs one by one), or None."""
+    deadline = time.monotonic() + timeout_s
+    while not stop.is_set() and time.monotonic() < deadline:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            stop.wait(0.05)
+            continue
+        os.set_blocking(fd, True)
+        return os.fdopen(fd, "wb", buffering=0)
+    return None
 
 
 class LiveStream:
@@ -249,11 +310,14 @@ class LiveStream:
         self._status = status
         self._lock = threading.Lock()
         self._latest: dict[str, bytes] = {}
-        self._queue: queue.Queue = queue.Queue(maxsize=self.framerate)
         self._decoders: dict[str, _PhoneDecoder] = {}
         self._stopping = threading.Event()
         self._dir = Path(tempfile.mkdtemp(prefix="takeloom-vault-stream-"))
-        self._audio: _AudioFifo | None = None
+        self._audio: _AudioBuffer | None = None
+        self._video_out: _Writer | None = None
+        self._audio_out: _Writer | None = None
+        self._ticks = self._behind = self._skipped = 0
+        self._node_dropped_s = 0.0
         self._proc: subprocess.Popen | None = None
         self.audio_latency_ns: int | None = None
         self.preview = b""
@@ -295,9 +359,6 @@ class LiveStream:
             if new:
                 self._shown_at[new] = now
             self._switch_at = now + self._dwell()
-            latest = self._latest.get(new)
-        if latest is not None:
-            self._enqueue(latest)
         self._write_footer()
 
     @property
@@ -363,6 +424,11 @@ class LiveStream:
             pass
 
     def set_playback(self, msg: dict) -> None:
+        if msg.get("audio_dropped_s") is not None:
+            try:
+                self._node_dropped_s = float(msg["audio_dropped_s"])
+            except (TypeError, ValueError):
+                pass
         self.insets.set_playback(msg)
         self._set_credits(msg)
 
@@ -471,44 +537,68 @@ class LiveStream:
         with self._lock:
             self._latest[device_id] = jpeg
             self._latest_at[device_id] = time.monotonic()
-            is_program = self._phone(self._program) == device_id
-        if is_program:
-            self._enqueue(jpeg)
 
-    def _enqueue(self, jpeg: bytes) -> None:
-        try:
-            self._queue.put_nowait(jpeg)
-        except queue.Full:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._queue.put_nowait(jpeg)
-            except queue.Full:
-                pass
-
-    def _write_frames(self, proc: subprocess.Popen) -> None:
+    def _pace(self) -> None:
+        """Every 1/30 s by this vault's clock: a frame and 1/30 s of sound
+        to ffmpeg (see the module docstring)."""
         black = _black_jpeg(self.width, self.height)
-        last = None
-        try:
-            while not self._stopping.is_set():
-                try:
-                    frame = self._queue.get(timeout=_REPEAT_AFTER_S)
-                    last = frame
-                except queue.Empty:
-                    frame = last or black  # program camera silent: hold the picture
-                try:
-                    frame = self._compose(frame)
-                except Exception as e:  # noqa: BLE001 — never the stream for an inset
-                    self._log(f"Stream insets/credits: {type(e).__name__}: {e}")
-                proc.stdin.write(frame)
-                proc.stdin.flush()
-                if time.monotonic() - self._preview_at >= PREVIEW_EVERY_S:
-                    self._preview_at = time.monotonic()
-                    self._make_preview(frame)
-        except (BrokenPipeError, OSError, ValueError):
-            pass
+        tick = 1.0 / self.framerate
+        per_s = self._audio.bytes_per_s
+        owed = 0.0  # sound bytes, fractional, carried between ticks
+        started = last_health = next_t = time.monotonic()
+        while not self._stopping.is_set():
+            now = time.monotonic()
+            if now < next_t:
+                self._stopping.wait(next_t - now)
+                continue
+            if now - next_t > 1.0:
+                # This thread was held up (it never should be): carry on from now.
+                self._skipped += int((now - next_t) / tick)
+                next_t = now
+            next_t += tick
+            with self._lock:
+                frame = self._latest.get(self._phone(self._program)) or black
+            try:
+                frame = self._compose(frame)
+            except Exception as e:  # noqa: BLE001 — never the stream for an inset
+                self._log(f"Stream insets/credits: {type(e).__name__}: {e}")
+            owed += per_s * tick
+            n = int(owed) - int(owed) % self._audio.frame_bytes
+            owed -= n
+            pcm = self._audio.take(n)
+            # Both or neither, so the sound never slips against the picture.
+            if self._video_out.full() or self._audio_out.full():
+                if now - started > 5.0:  # not while ffmpeg's still opening its inputs
+                    self._behind += 1
+            else:
+                self._video_out.put(frame)
+                self._audio_out.put(pcm)
+            self._ticks += 1
+            if now - self._preview_at >= PREVIEW_EVERY_S:
+                self._preview_at = now
+                self._make_preview(frame)
+            if now - last_health >= 60.0:
+                last_health = now
+                self._health(final=False)
+
+    def _health(self, final: bool) -> None:
+        """A line in the log when something's amiss (every minute), and at
+        the end always: how much of the node's sound arrived, was filled
+        with silence or dropped, and whether ffmpeg kept up."""
+        a = self._audio
+        if a is None or not self._ticks:
+            return
+        secs = self._ticks / self.framerate
+        got, filled, dropped = (x / a.bytes_per_s for x in (a.received, a.filled, a.dropped))
+        bad = filled > 1.0 or dropped > 1.0 or self._behind or self._skipped or self._node_dropped_s > 1.0
+        if not (final or bad):
+            return
+        self._log(f"Stream of {self.session_id} {'ended' if final else 'so far'}: {secs:.0f} s made; "
+                  f"{got:.0f} s of the node's sound arrived ({got / secs * 100:.0f}%), "
+                  f"{filled:.1f} s filled with silence, {dropped:.1f} s dropped (arrived late); "
+                  f"the node dropped {self._node_dropped_s:.1f} s before sending"
+                  + (f"; ffmpeg fell behind {self._behind} times" if self._behind else "")
+                  + (f"; the pacer was held up {self._skipped} frames" if self._skipped else ""))
 
     def _make_preview(self, jpeg: bytes) -> None:
         """The Streaming page's copy of what's going out: small and rough."""
@@ -555,7 +645,9 @@ class LiveStream:
         cam = next((c for c in self.hub.cameras() if c["device_id"] == self._phone(self._program)), None)
         video_latency = (cam or {}).get("live_latency_ns") or 0
         delay_s = max(0.0, min(2.0, (video_latency - (self.audio_latency_ns or 0)) / 1e9))
-        self._audio = _AudioFifo(self._dir / "audio.fifo")
+        self._audio = _AudioBuffer(self.sample_rate, self.channels, max(delay_s, 0.08))
+        fifo = self._dir / "audio.fifo"
+        os.mkfifo(fifo)
         w, h, b = self.width, self.height, self.bitrate
         directory = self.vault.session_dir(self.session_id)
         if self.dry_run:
@@ -569,12 +661,14 @@ class LiveStream:
                     "|".join(f"[f=flv:onfail=ignore]{t}" for t in self.targets)])
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-use_wallclock_as_timestamps", "1", "-thread_queue_size", "1024", "-f", "mjpeg", "-i", "pipe:0",
-            "-thread_queue_size", "1024", "-itsoffset", f"{delay_s:.3f}",
-            "-f", "s16le", "-ar", str(self.sample_rate), "-ac", str(self.channels), "-i", str(self._audio.path),
+            # Paced here (_pace): a frame and its sound every 1/30 s, so plain
+            # counts are their times.
+            "-thread_queue_size", "512", "-f", "mjpeg", "-framerate", str(self.framerate), "-i", "pipe:0",
+            "-thread_queue_size", "512",
+            "-f", "s16le", "-ar", str(self.sample_rate), "-ac", str(self.channels), "-i", str(fifo),
             "-filter_complex",
             f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={self.framerate},format=yuv420p[v]",
+            f"format=yuv420p[v]",
             "-map", "[v]", "-map", "1:a",
             "-c:v", "libx264", "-preset", "veryfast", "-b:v", f"{b}k", "-maxrate", f"{b}k", "-bufsize", f"{b * 2}k",
             "-g", str(self.framerate * 2), "-c:a", "aac", "-b:a", "160k", "-ar", "44100", *out,
@@ -599,7 +693,10 @@ class LiveStream:
         self.hub.add_video_tap(self._on_phone_video)
         for c in self.hub.cameras():
             self.hub.send(c["device_id"], {"kind": "request_keyframe"})
-        threading.Thread(target=self._write_frames, args=(self._proc,), daemon=True).start()
+        proc = self._proc
+        self._video_out = _Writer(lambda: proc.stdin, self.framerate * 2)
+        self._audio_out = _Writer(lambda: _open_fifo(fifo, self._stopping), self.framerate * 2)
+        threading.Thread(target=self._pace, name="stream-pacer", daemon=True).start()
         threading.Thread(target=self._direct, name="stream-director", daemon=True).start()
         threading.Thread(target=self._watch, daemon=True).start()
         if self.dry_run:
@@ -628,14 +725,12 @@ class LiveStream:
             return
         self._stopping.set()
         self.hub.remove_video_tap(self._on_phone_video)
-        if self._audio is not None:
-            self._audio.stop()  # EOF on the audio first: ffmpeg may be blocked reading it
+        for w in (self._audio_out, self._video_out):  # EOF on both: ffmpeg finishes
+            if w is not None:
+                w.stop()
+        self._health(final=True)
         proc = self._proc
         if proc is not None:
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
