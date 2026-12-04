@@ -1748,7 +1748,11 @@ class RecordFrame(ttk.Frame):
                     self._tuner_note = None
                     self.tuner_meter.grid_remove()
                 self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+                # Both keys Start disabled against a double click: key 1 is
+                # Restart once a session's open, so it must come back too
+                # (it used to stay disabled the whole session).
                 self.streamdeck_emulator.set_key_enabled(0, True)
+                self.streamdeck_emulator.set_key_enabled(1, True)
                 self._set_controls_enabled(self._phase == "idle")
                 self._update_start_button_state()
         elif event == "instrument_detected":

@@ -504,29 +504,51 @@ def _draw_icon(draw: "ImageDraw.ImageDraw", icon: str, cx: int, cy: int, size: i
             draw.line([cx, by - lw * 2, cx, by + lw * 2], fill=f, width=lw)
 
 
-def _paint_key_face(draw: "ImageDraw.ImageDraw", size: tuple[int, int], icon: str | None, label: str | None) -> None:
+def _paint_key_face(
+    draw: "ImageDraw.ImageDraw", size: tuple[int, int], icon: str | None, label: str | None,
+    label_px: int = 11,
+) -> None:
     """Paint one key's icon + label onto an already-created image of the
     given (w, h) — the part of key rendering that's identical whether the
     destination is a real deck's native image format (_make_key_image) or
-    a plain PIL image for the Tk UI's on-screen emulator (render_button_image)."""
+    a plain PIL image for the Tk UI's on-screen emulator (render_button_image).
+    `label_px`: the physical deck's 11 px, bigger on screen; a big label
+    too wide for the key goes on two lines (the icon smaller, above it),
+    and any label still too wide is shrunk to fit."""
     w, h = size
-    if icon:
-        icon_size = int(h * 0.42)
-        icon_cy = int(h * 0.38)
-        _draw_icon(draw, icon, w // 2, icon_cy, icon_size)
+    lines: list[str] = []
+    font = None
     if label:
-        label_y = h - int(h * 0.14)
-        draw.text((w // 2, label_y), label, anchor="mm", font=_load_font(11), fill="white")
+        font = _load_font(label_px)
+        lines = [label]
+        if label_px > 11 and " " in label and draw.textlength(label, font=font) > w - 4:
+            lines = label.split(" ", 1)
+        while label_px > 9 and max(draw.textlength(t, font=font) for t in lines) > w - 4:
+            label_px -= 1
+            font = _load_font(label_px)
+    if icon:
+        if len(lines) > 1:
+            _draw_icon(draw, icon, w // 2, int(h * 0.28), int(h * 0.32))
+        else:
+            _draw_icon(draw, icon, w // 2, int(h * 0.38), int(h * 0.42))
+    if len(lines) == 1:
+        draw.text((w // 2, h - int(h * 0.14)), lines[0], anchor="mm", font=font, fill="white")
+    elif lines:
+        bottom = h - int(h * 0.06)
+        draw.text((w // 2, bottom), lines[1], anchor="md", font=font, fill="white")
+        draw.text((w // 2, bottom - label_px - 1), lines[0], anchor="md", font=font, fill="white")
 
 
-def render_button_image(icon: str | None, label: str | None, color: tuple, size: int = 72) -> "Image.Image":
+def render_button_image(
+    icon: str | None, label: str | None, color: tuple, size: int = 72, label_px: int = 11,
+) -> "Image.Image":
     """Render one key's face as a plain, deck-independent PIL image — used
     by the Tk UI's on-screen Stream Deck emulator (ui/streamdeck_emulator.py)
     so it draws pixel-identical buttons to the physical device without a
     connected deck. Compare _make_key_image, the hardware-native-format
     equivalent used for an actually-connected deck."""
     img = Image.new("RGB", (size, size), color)
-    _paint_key_face(ImageDraw.Draw(img), (size, size), icon, label)
+    _paint_key_face(ImageDraw.Draw(img), (size, size), icon, label, label_px)
     return img
 
 

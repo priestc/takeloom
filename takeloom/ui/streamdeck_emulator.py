@@ -35,7 +35,10 @@ from .platform_style import scaled_px
 # Rendered pixel size of each key image — outside ttk's styling system, so
 # it needs its own Linux scaling (see platform_style.py) rather than
 # picking up the ttk font/padding normalization automatically.
-_KEY_SIZE = scaled_px(68)
+_KEY_SIZE = scaled_px(80)
+# The physical deck's 11 px labels are tiny on screen: these are scaled
+# with the key (shrunk to fit only if a label's too long for it).
+_LABEL_PX = round(_KEY_SIZE * 0.2)
 _COLS = 5
 _ALL_BUTTONS: list[tuple] = list(RECORDING_BUTTONS) + list(RECORDING_VOLUME_BUTTONS)
 # Every key index that shows up in *any* layout (active session or any of
@@ -101,7 +104,7 @@ class StreamDeckEmulator(ttk.Frame):
         return _IDLE_FAMILY_LAYOUTS.get(self._identify_state, RECORDING_IDLE_BUTTONS)
 
     def _set_face(self, idx: int, icon: str | None, label: str | None, color: tuple) -> None:
-        photo = ImageTk.PhotoImage(render_button_image(icon, label, color, size=_KEY_SIZE))
+        photo = ImageTk.PhotoImage(render_button_image(icon, label, color, size=_KEY_SIZE, label_px=_LABEL_PX))
         self._images[idx] = photo  # keep a reference — Tk drops images with no live Python reference
         self._buttons[idx].configure(image=photo)
 
