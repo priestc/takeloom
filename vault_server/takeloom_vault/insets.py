@@ -23,6 +23,9 @@ ffmpeg of its own (rawvideo at the box's size, 30 fps), read only as
 fast as the stream needs it; a jump in the song (back to the start,
 another song) starts it again from the new place.
 
+Each camera can be zoomed into: a rectangle drawn over it on its
+session's page (inset_crops.py) is all of it that's shown, filling the box.
+
 The composite is drawn on the program camera's JPEG (Pillow) just
 before it's written to the stream's ffmpeg: a frame with no insets to
 show goes through untouched.
@@ -38,7 +41,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import streaming
+from . import inset_crops, streaming
 
 FPS = 30
 _BEHIND_S = 0.4      # a decoder this far behind where it should be starts again there
@@ -61,7 +64,7 @@ class _Decoder:
     """One camera file from `start_s` (file time) on, as rawvideo RGB
     frames of w×h at FPS: frame k is file time start_s + k / FPS."""
 
-    def __init__(self, path: Path, start_s: float, w: int, h: int) -> None:
+    def __init__(self, path: Path, start_s: float, w: int, h: int, zoom: str = "") -> None:
         self.start_s, self.w, self.h = start_s, w, h
         self._size = w * h * 3
         self._frames: queue.Queue = queue.Queue(maxsize=8)
@@ -69,7 +72,7 @@ class _Decoder:
         crop = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
         self._proc = subprocess.Popen(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", f"{max(0.0, start_s):.3f}",
-             "-i", str(path), "-an", "-vf", f"fps={FPS},{crop},format=rgb24", "-f", "rawvideo", "pipe:1"],
+             "-i", str(path), "-an", "-vf", f"fps={FPS},{zoom}{crop},format=rgb24", "-f", "rawvideo", "pipe:1"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         self.index = -1   # the frame in `current`
         self.current: bytes | None = None
@@ -134,11 +137,34 @@ class _Take:
         self.camera = camera
         self.decoder: _Decoder | None = None
         self.end_s: float | None = None
+        # The rectangle drawn over this camera on its session's page
+        # (inset_crops.py): reread when it changes, even mid-song.
+        self._crops_dir = camera.path.parent
+        self._crops_mtime = -1.0
+        self._checked_at = 0.0
+        self.zoom = ""
+
+    def _check_zoom(self) -> None:
+        now = time.monotonic()
+        if now - self._checked_at < _RELOAD_S:
+            return
+        self._checked_at = now
+        m = inset_crops.mtime(self._crops_dir)
+        if m == self._crops_mtime:
+            return
+        self._crops_mtime = m
+        zoom = inset_crops.ffmpeg_filter(inset_crops.load(self._crops_dir).get(self.camera.path.name))
+        if zoom != self.zoom:
+            self.zoom = zoom
+            if self.decoder is not None:
+                self.decoder.stop()
+                self.decoder = None
 
     def frame(self, song_t: float, w: int, h: int) -> bytes | None:
         file_t = self.camera.file_time(song_t)
         if file_t < 0 or (self.end_s is not None and file_t > self.end_s):
             return None
+        self._check_zoom()
         d = self.decoder
         if d is not None and (d.w, d.h) != (w, h):
             d.stop()
@@ -156,7 +182,7 @@ class _Take:
                     return None
         if d is None:
             # From a little ahead: by then it's seeked and decoding.
-            d = self.decoder = _Decoder(self.camera.path, file_t + _LEAD_S, w, h)
+            d = self.decoder = _Decoder(self.camera.path, file_t + _LEAD_S, w, h, self.zoom)
         return d.frame_at(file_t)
 
     def stop(self) -> None:

@@ -831,6 +831,111 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
     )
 
 
+_INSET_FRAMING_JS = r"""
+(function(){
+  var MIN = 0.05;
+  function clamp(v){ return Math.max(0, Math.min(1, v)); }
+  document.querySelectorAll('.ifr').forEach(function(card){
+    var pic = card.querySelector('.ifr-pic'), video = pic.querySelector('video'),
+        sel = pic.querySelector('.ifr-sel'), seek = card.querySelector('.ifr-seek'),
+        msg = card.querySelector('.ifr-msg'), clear = card.querySelector('.ifr-clear'),
+        crop = JSON.parse(card.dataset.crop || 'null'), drag = null;
+    function show(c){
+      clear.disabled = !crop;
+      if (!c) { sel.style.display = 'none'; return; }
+      sel.style.display = 'block';
+      sel.style.left = (c.x * 100) + '%'; sel.style.top = (c.y * 100) + '%';
+      sel.style.width = (c.w * 100) + '%'; sel.style.height = (c.h * 100) + '%';
+    }
+    function save(c){
+      msg.textContent = 'Saving…';
+      fetch(card.dataset.url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                               body: JSON.stringify({file: card.dataset.file, crop: c})})
+        .then(function(r){ return r.json().then(function(j){ if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
+        .then(function(j){ crop = j.crop; show(crop);
+                           msg.textContent = crop ? 'Saved: insets show only this rectangle.' : 'Saved: insets show the whole picture.'; })
+        .catch(function(e){ show(crop); msg.textContent = 'Not saved: ' + e.message; });
+    }
+    function at(e){
+      var r = pic.getBoundingClientRect();
+      return {x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height)};
+    }
+    pic.addEventListener('pointerdown', function(e){
+      e.preventDefault();
+      pic.setPointerCapture(e.pointerId);
+      var p = at(e);
+      if (crop && p.x > crop.x && p.x < crop.x + crop.w && p.y > crop.y && p.y < crop.y + crop.h)
+        drag = {move: true, from: p, orig: crop, c: crop};
+      else
+        drag = {move: false, from: p, c: null};
+    });
+    pic.addEventListener('pointermove', function(e){
+      if (!drag) return;
+      var p = at(e), c;
+      if (drag.move) {
+        var o = drag.orig;
+        c = {x: clamp(Math.min(1 - o.w, o.x + p.x - drag.from.x)), y: clamp(Math.min(1 - o.h, o.y + p.y - drag.from.y)), w: o.w, h: o.h};
+      } else {
+        c = {x: Math.min(p.x, drag.from.x), y: Math.min(p.y, drag.from.y),
+             w: Math.abs(p.x - drag.from.x), h: Math.abs(p.y - drag.from.y)};
+      }
+      drag.c = c; show(c);
+    });
+    function end(){
+      if (!drag) return;
+      var c = drag.c; drag = null;
+      if (c && c.w >= MIN && c.h >= MIN) save(c);
+      else { show(crop); if (c) msg.textContent = 'Too small: drag a bigger rectangle.'; }
+    }
+    pic.addEventListener('pointerup', end);
+    pic.addEventListener('pointercancel', end);
+    clear.addEventListener('click', function(){ save(null); });
+    seek.addEventListener('input', function(){
+      if (video.duration) video.currentTime = video.duration * seek.value / 1000;
+    });
+    video.addEventListener('loadedmetadata', function(){
+      if (video.duration) { video.currentTime = video.duration * 0.1; seek.value = 100; }
+    });
+    show(crop);
+  });
+})();
+"""
+
+
+def _inset_framing(name: str, rel: str, cameras) -> str:
+    """A rectangle to draw over each camera: how much of it a stream inset
+    shows of a take it recorded (inset_crops.py; insets.py)."""
+    from .inset_crops import load
+    crops = load(cameras[0].path.parent)
+    url = f"/sessions/{quote(name, safe='')}/inset-crop"
+    cards = "".join(
+        f"<div class='ifr' data-file='{escape(cam.path.name)}' data-url='{escape(url)}' "
+        f"data-crop='{escape(json.dumps(crops.get(cam.path.name)))}'>"
+        f"<div class='small'><b>{escape(cam.title)}</b></div>"
+        f"<div class='ifr-pic'><video src='{_media_url(rel + '/' + cam.path.name)}' preload='metadata' muted playsinline></video>"
+        "<div class='ifr-sel'></div></div>"
+        "<input class='ifr-seek' type='range' min='0' max='1000' value='0' title='Find a frame to frame it by'>"
+        "<div class='small'><button class='ifr-clear'>Whole picture</button> <span class='ifr-msg muted'></span></div>"
+        "</div>"
+        for cam in cameras
+    )
+    return (
+        "<h2>Inset framing</h2>"
+        "<p class='muted small'>When a take from this session is shown as an inset on the live stream, "
+        "it's zoomed into the rectangle drawn on its camera here. Drag over a camera to draw one, drag "
+        "inside it to move it; the slider finds a frame to frame it by. It's saved as soon as it's drawn, "
+        "and a stream that's on picks it up within a second. If the inset's box is a different shape, "
+        "the rectangle's middle is shown.</p>"
+        "<style>.ifr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1em}"
+        ".ifr-pic{position:relative;overflow:hidden;background:#000;border-radius:4px;touch-action:none;"
+        "cursor:crosshair;user-select:none;margin:.3em 0}"
+        ".ifr-pic video{display:block;width:100%;height:auto;pointer-events:none}"
+        ".ifr-sel{position:absolute;display:none;border:2px solid #fff;box-sizing:border-box;cursor:move;"
+        "box-shadow:0 0 0 9999px rgba(0,0,0,.55)}.ifr-seek{width:100%}</style>"
+        f"<div class='ifr-grid'>{cards}</div><script>{_INSET_FRAMING_JS}</script>"
+    )
+
+
 def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=None) -> str:
     directory = vault.session_dir(name)
     rel = f"sessions/{name}"
@@ -897,6 +1002,9 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
 
     if statuses:
         parts.append(_camera_status_table(statuses))
+    framing = session_cameras(directory, data) if has_video else []
+    if framing:
+        parts.append(_inset_framing(name, rel, framing))
 
     # One row per play-through of a song: where its recording started, in
     # the session video's own timeline. session_video.mp4 is muxed against

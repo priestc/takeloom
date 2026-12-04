@@ -101,6 +101,8 @@ Browser UI:
     GET  /takes/<filename>/video  a take's video (as the API route above)
     POST /pairing/<id>/approve|deny,  POST /clients/<id>/revoke
     POST /sessions/<name>/delete  delete a session and the takes it filed (store.py's delete_session)
+    POST /sessions/<name>/inset-crop  {"file", "crop": {x, y, w, h} or null}: how a camera is zoomed
+                                 as a stream inset (inset_crops.py)
 """
 
 from __future__ import annotations
@@ -386,6 +388,25 @@ class _Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self._json({"state": "failed", "error": str(e)}, HTTPStatus.BAD_REQUEST)
                 return self._json(status)
+            if m := re.fullmatch(r"/sessions/([^/]+)/inset-crop", path):
+                # A camera's rectangle for the stream's insets (inset_crops.py).
+                from . import inset_crops
+                from .cameras import session_cameras
+                name = m.group(1)
+                data = vault.read_session_log(name)
+                if data is None:
+                    raise _HTTPError(HTTPStatus.NOT_FOUND, f"No session named {name!r}")
+                body = self._read_json()
+                file = str(body.get("file") or "")
+                directory = vault.session_dir(name)
+                if file not in {c.path.name for c in session_cameras(directory, data)}:
+                    return self._json({"error": f"{file!r} isn't one of this session's cameras"}, HTTPStatus.BAD_REQUEST)
+                try:
+                    crops = inset_crops.save(directory, file, body.get("crop"))
+                except inset_crops.CropError as e:
+                    return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                log(f"Inset framing of {file} in {name} {'set' if file in crops else 'cleared'} via web UI from {self.ip}")
+                return self._json({"crop": crops.get(file)})
             if m := re.fullmatch(r"/sessions/([^/]+)/delete", path):
                 name = m.group(1)
                 if vault.read_session_log(name) is None and not vault.session_dir(name).is_dir():
