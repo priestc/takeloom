@@ -388,17 +388,22 @@
                         text: "not normalized"});
     }
     var problems = (take.level_problems || []).map(function (k) { return LEVEL_PROBLEMS[k] || k; });
-    var href = "/sessions/" + encodeURIComponent(take.session) + "#levels";
+    // A take no session on the vault lists was measured on its own: no page to send you to.
+    var href = take.session ? "/sessions/" + encodeURIComponent(take.session) + "#levels" : null;
+    var amount = (take.norm_db >= 0 ? "up " : "down ") + Math.abs(take.norm_db).toFixed(1) + " dB";
     var line = el("div", {"class": "small"}, [
-      el("a", {href: href, "class": "muted", style: "text-decoration:none",
-               title: "Brought " + (take.norm_db >= 0 ? "up " : "down ") + Math.abs(take.norm_db).toFixed(1) +
-                      " dB to the same loudness as every other take: its session's level, measured after it was recorded.",
+      el(href ? "a" : "span", {href: href || "", "class": "muted", style: "text-decoration:none",
+               title: "Brought " + amount + " to the same loudness as every other take: " +
+                      (href ? "its session's level, measured after it was recorded." :
+                       "its own level (its session isn't on the vault, so it was measured by itself)."),
                text: "norm " + (take.norm_db >= 0 ? "+" : "") + take.norm_db.toFixed(1) + " dB"})
     ]);
     if (problems.length) {
       line.appendChild(el("br"));
-      line.appendChild(el("a", {href: href, style: "color:#d97a00;font-weight:600;text-decoration:none",
-                                title: "What to do about it: on its session's page", text: "⚠ " + problems.join(", ")}));
+      line.appendChild(el(href ? "a" : "span", {href: href || "", style: "color:#d97a00;font-weight:600;text-decoration:none",
+                                title: href ? "What to do about it: on its session's page" :
+                                       "Measured from the take itself: Solo it to hear whether it matters; Request new take to record it again.",
+                                text: "⚠ " + problems.join(", ")}));
     }
     return line;
   }

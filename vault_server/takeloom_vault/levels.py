@@ -25,6 +25,9 @@ the measurements only. What they mean (assess) is worked out as they're
 read, against this instrument's other sessions, so a session is
 "unusually quiet" against all of them, not just those measured before it.
 
+A take no session on the vault lists is measured on its own instead
+(LONE_TAKES_FILE), and normalized by itself.
+
 A session whose recording is clipped, very quiet, noisy, or far from this
 instrument's usual level gets a warning with what to do about it: on its
 page, the session list, and the mixer; the node shows it as its
@@ -48,6 +51,11 @@ from pathlib import Path
 from typing import Callable
 
 LEVELS_FILE = "levels.json"
+# Takes no session on the vault lists (its session deleted, or the take
+# brought in some other way): each measured on its own, from its file, at
+# the vault's root. {filename: {"size", "mtime", **its measurements}}.
+LONE_TAKES_FILE = "take_levels.json"
+_ORPHANS = "\0lone takes"   # the queue's name for measuring them
 VERSION = 2
 TARGET_LUFS = -18.0          # ReplayGain 2.0's reference level
 MIN_GAIN_DB, MAX_GAIN_DB = -20.0, 30.0
@@ -446,6 +454,7 @@ class Levels:
             for name in self.vault.session_names():
                 if _stale(self.vault, name, self.vault.read_session_log(name)):
                     self.enqueue(name)
+            self.enqueue(_ORPHANS)
         threading.Thread(target=scan, name="levels-scan", daemon=True).start()
 
     def enqueue(self, name: str) -> None:
@@ -461,7 +470,11 @@ class Levels:
             with self._qlock:
                 self._queued.discard(name)
             try:
-                self.analyze(name, only_if_stale=True)
+                if name == _ORPHANS:
+                    self.analyze_lone_takes()
+                else:
+                    self.analyze(name, only_if_stale=True)
+                    self.enqueue(_ORPHANS)  # a take it filed may have been measured on its own: no longer
             except Exception as e:  # noqa: BLE001 — the worker must never die
                 self.log(f"Levels of {name}: couldn't measure: {type(e).__name__}: {e}")
 
@@ -495,6 +508,61 @@ class Levels:
                      f"normalized {_db(kept['gain_db']) if kept['gain_db'] is not None else 'not at all'} "
                      f"({time.monotonic() - started:.0f} s)")
             return kept
+
+    def _session_takes(self) -> set[str]:
+        out = set()
+        for name in self.vault.session_names():
+            data = self.vault.read_session_log(name) or {}
+            for entries in (data.get("takes") or {}).values():
+                for t in entries if isinstance(entries, list) else []:
+                    if isinstance(t, dict) and t.get("filename"):
+                        out.add(str(t["filename"]))
+        return out
+
+    def _read_lone(self) -> dict:
+        try:
+            data = json.loads((self.vault.root / LONE_TAKES_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) and data.get("version") == VERSION else {}
+
+    def analyze_lone_takes(self) -> None:
+        """Measure every take file no session lists that isn't measured yet
+        (or has changed since), each on its own."""
+        with self._run_lock:
+            listed = self._session_takes()
+            have = self._read_lone().get("takes") or {}
+            takes, todo = {}, []
+            for f in sorted((self.vault.root / "completed_takes").glob("*")):
+                if f.suffix.lower() not in (".mp3", ".flac") or f.name.startswith(".") or f.name in listed:
+                    continue
+                st = f.stat()
+                old = have.get(f.name)
+                if old and old.get("size") == st.st_size and old.get("mtime") == st.st_mtime:
+                    takes[f.name] = old
+                else:
+                    todo.append((f, st))
+            if not todo and set(takes) == set(have):
+                return
+            started = time.monotonic()
+            for i in range(0, len(todo), 20):  # in batches: a long first pass still gets saved as it goes
+                batch = todo[i:i + 20]
+                spec = {"recording": None, "segments": [],
+                        "files": [{"name": f.name, "path": str(f)} for f, _st in batch]}
+                proc = subprocess.run([sys.executable, "-m", "takeloom_vault.levels"], input=json.dumps(spec),
+                                      capture_output=True, text=True, timeout=1800)
+                if proc.returncode != 0:
+                    raise RuntimeError((proc.stderr or "").strip().splitlines()[-1:] or f"exit {proc.returncode}")
+                segments = json.loads(proc.stdout).get("segments") or {}
+                for f, st in batch:
+                    m = segments.get(f.name) or {}
+                    takes[f.name] = {**m, "size": st.st_size, "mtime": st.st_mtime, "gain_db": gain_db(m.get("lufs"))}
+                path = self.vault.root / LONE_TAKES_FILE
+                tmp = path.with_name(f".{path.name}.tmp")
+                tmp.write_text(json.dumps({"version": VERSION, "target_lufs": TARGET_LUFS, "takes": takes}, indent=1))
+                os.replace(tmp, path)
+            self.log(f"Levels of {len(todo)} take(s) no session lists, each measured on its own "
+                     f"({time.monotonic() - started:.0f} s)")
 
     # --- reading them ---
 
@@ -540,8 +608,15 @@ class Levels:
 
     def take_gains(self) -> dict[str, dict]:
         """{take filename: {"gain_db", "session", "problems": [kinds]}}
-        for every take of a measured session."""
+        for every take of a measured session, and every take measured on
+        its own (its "session" "")."""
         out = {}
+        for filename, m in (self._read_lone().get("takes") or {}).items():
+            if m.get("gain_db") is None:
+                continue
+            kinds = [p["kind"] for p in assess({"lufs": m.get("lufs"), "noise_db": None, "segments": {filename: m}},
+                                                None, 0, "") if p["kind"] in ("clipped", "quiet", "loud")]
+            out[filename] = {"gain_db": m["gain_db"], "session": "", "problems": kinds}
         for name, rep in self.reports().items():
             if rep is None or rep.get("gain_db") is None:
                 continue
