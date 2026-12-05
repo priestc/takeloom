@@ -1288,6 +1288,30 @@ class Backend(ABC):
         "stopped" only when it actually stopped something."""
         ...
 
+    # --- sound check (alongside the tuner, once an instrument's identified) ---
+    #
+    # From the moment auto-detect commits to an (analog) instrument until
+    # Play opens its session (or Re-identify starts over), its input level
+    # is watched (audio/sound_check.py) and reported in "sound_check_status"
+    # events: {"active", "input_label", "state" ("listening"/"ok"/"low"/
+    # "very_low"/"hot"/"clipping"), "severity" ("", "ok", "check", "bad"),
+    # "peak_db", "change_db" (how far to turn the gain: + up, - down),
+    # "text" (what to do, short), "gain_db" (the interface's gain now, where
+    # it can be read: a 4i4's input 1 or 2), "auto_gain_available", and
+    # "auto_gain": None or {"phase": "running"|"done", "elapsed_s", "ok",
+    # "message"}}. {"active": False} once it's over.
+
+    @abstractmethod
+    def start_auto_gain(self) -> None:
+        """Run the audio interface's own Auto Gain on the identified
+        instrument's input (audio/scarlett2_gain.py: a Scarlett 4i4's
+        input 1 or 2), in the background: it listens for about ten seconds
+        while the performer plays, then sets the gain. Progress and the
+        result arrive as "sound_check_status" events. Called again while
+        one runs, cancels it. Raises BackendError if there's no sound check
+        going, or its input has no gain the interface can set."""
+        ...
+
     # --- video check (this machine's hardware) ---
 
     @abstractmethod
@@ -2035,6 +2059,12 @@ class LocalBackend(Backend):
         self._active_auto_detect: _ActiveAutoDetect | None = None
         self._active_session: _ActiveSession | None = None
         self._active_monitor: _ActiveMonitor | None = None
+        # The sound check (audio/sound_check.py) on the identified
+        # instrument's ambient monitor, what it last reported (the
+        # "sound_check_status" payload), and a running Auto Gain's cancel.
+        self._sound_check = None
+        self._sound_check_status: dict = {"active": False}
+        self._auto_gain_cancel: threading.Event | None = None
         self._processing_thread: threading.Thread | None = None
         # Manual live-monitoring toggle for the Record page (see
         # get_monitoring_mode/set_monitoring_mode) — not persisted, always
@@ -4901,6 +4931,7 @@ class LocalBackend(Backend):
         """Release start_monitoring()'s ambient stream so something else can
         open the hardware exclusively. Called with self._record_lock already
         held, same as _apply_hardware_direct_monitor."""
+        self._stop_sound_check()
         if self._active_monitor is not None:
             self._active_monitor.engine.stop()
             if self._active_monitor.midi_input is not None:
@@ -6538,6 +6569,7 @@ class LocalBackend(Backend):
                     # its session starts at once — recording_driver.py).
                     if monitor is not None and inst is not None and not inst.is_midi:
                         self._attach_tuner_sink(monitor.engine, inst.input_label, effective_tuning(inst))
+                        self._start_sound_check(monitor.engine, config, inst)
                 from .audio.synth import DEFAULT_SYNTH_VOICE
                 self._emit("auto_detect_status", {
                     "phase": "detected", "instrument": name,
@@ -6601,6 +6633,102 @@ class LocalBackend(Backend):
                 close_stream(stream)
             self._start_monitoring_locked()
         self._emit("auto_detect_status", {"phase": "stopped"})
+
+    # --- Sound check (this machine's hardware) ---
+
+    def _emit_sound_check(self, **changes) -> None:
+        self._sound_check_status = {**self._sound_check_status, **changes}
+        self._emit("sound_check_status", dict(self._sound_check_status))
+
+    def _start_sound_check(self, engine, config: StudioConfig, inst) -> None:
+        """Watch `inst`'s input level on `engine` (its ambient monitor,
+        just opened) until that monitor closes. Caller holds
+        self._record_lock. The interface's gain is read off the record
+        lock (USB can take a moment)."""
+        from .audio.scarlett2_gain import has_gain_control
+        from .audio.sound_check import SEVERITY, SoundCheck
+        self._stop_sound_check()
+        input_info = config.resolve_input(inst.input_label)
+        controllable = input_info is not None and has_gain_control(input_info.device, input_info.channel)
+        channel = input_info.channel if input_info is not None else 0
+        self._sound_check_status = {
+            "active": True, "input_label": inst.input_label, "state": "listening", "severity": "",
+            "peak_db": None, "change_db": 0.0, "text": "Play your loudest part", "gain_db": None,
+            "auto_gain_available": False, "auto_gain": None,
+        }
+
+        def report(result: dict) -> None:
+            if check is self._sound_check:
+                self._emit_sound_check(**result, severity=SEVERITY[result["state"]])
+
+        check = SoundCheck(engine, report)
+        check.channel = channel
+        self._sound_check = check
+        check.start()  # its first report (in a quarter-second) is the first event: none sent under the lock
+        if controllable:
+            def read_gain() -> None:
+                from .audio.scarlett2_gain import read_gain as _read
+                gain = _read(channel)
+                if check is self._sound_check and gain is not None:
+                    # Read: the device answers, so its Auto Gain can run too.
+                    self._emit_sound_check(gain_db=gain, auto_gain_available=True)
+            threading.Thread(target=read_gain, name="sound-check-gain", daemon=True).start()
+
+    def _stop_sound_check(self) -> None:
+        check, self._sound_check = self._sound_check, None
+        if self._auto_gain_cancel is not None:
+            self._auto_gain_cancel.set()
+            self._auto_gain_cancel = None
+        if check is not None:
+            check.stop()
+            self._sound_check_status = {"active": False}
+            # Off the record lock, which the caller holds.
+            threading.Thread(target=self._emit, args=("sound_check_status", {"active": False}),
+                             name="sound-check-end", daemon=True).start()
+
+    def get_sound_check_status(self) -> dict:
+        return dict(self._sound_check_status)
+
+    def start_auto_gain(self) -> None:
+        from .audio.scarlett2_gain import run_auto_gain
+        with self._record_lock:
+            check = self._sound_check
+            if check is None:
+                raise BackendError("No sound check is running: identify an instrument first.")
+            if self._auto_gain_cancel is not None:
+                self._auto_gain_cancel.set()  # pressed again: cancel it
+                return
+            if not self._sound_check_status.get("auto_gain_available"):
+                raise BackendError("This input's gain can't be set from here: only a Scarlett 4i4's inputs 1 and 2.")
+            cancel = threading.Event()
+            self._auto_gain_cancel = cancel
+            check.paused = True
+        self._emit_sound_check(auto_gain={"phase": "running", "elapsed_s": 0.0, "ok": None,
+                                          "message": "Auto Gain: play your loudest part"})
+
+        def progress(elapsed: float) -> None:
+            if check is self._sound_check:
+                self._emit_sound_check(auto_gain={"phase": "running", "elapsed_s": round(elapsed, 1), "ok": None,
+                                                  "message": "Auto Gain: play your loudest part"})
+
+        def run() -> None:
+            result = run_auto_gain(check.channel, cancel, progress)
+            print(f"takeloom: Auto Gain on input {check.channel}: {result.status}: {result.message}")
+            with self._record_lock:
+                if self._auto_gain_cancel is cancel:
+                    self._auto_gain_cancel = None
+                current = check is self._sound_check
+                if current:
+                    check.restart()  # what was heard before was at the old gain
+                    check.paused = False
+            if current:
+                changes = {"auto_gain": {"phase": "done", "elapsed_s": None, "ok": result.ok,
+                                         "message": result.message, "short": result.short}}
+                if result.gain_db is not None:
+                    changes["gain_db"] = result.gain_db
+                self._emit_sound_check(**changes)
+
+        threading.Thread(target=run, name="auto-gain", daemon=True).start()
 
     # --- Video check (this machine's hardware) ---
 

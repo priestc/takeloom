@@ -406,6 +406,20 @@ class RecordFrame(ttk.Frame):
         self.tuner_meter.grid_remove()
         row += 1
 
+        # The sound check (backend.py's "sound_check_status"): the
+        # identified instrument's input level and which way to turn the
+        # gain, alongside the tuner until Play — and the audio interface's
+        # own Auto Gain where it has one (a Scarlett 4i4's inputs 1 and 2).
+        # See _handle_sound_check_status.
+        self.sound_check_row = ttk.Frame(left)
+        self.sound_check_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        self.sound_check_var = tk.StringVar(value="")
+        self.sound_check_label = ttk.Label(self.sound_check_row, textvariable=self.sound_check_var, wraplength=300)
+        self.sound_check_label.pack(side="left", fill="x", expand=True)
+        self.auto_gain_button = ttk.Button(self.sound_check_row, text="Auto Gain", command=self._auto_gain)
+        self.sound_check_row.grid_remove()
+        row += 1
+
         # Never picked here: every session plays Up next, which the vault
         # makes for the identified instrument (its requested takes, then
         # its overflow setlist — set on the vault's Setlists page).
@@ -1070,6 +1084,7 @@ class RecordFrame(ttk.Frame):
         self._tuner_smoother.reset()
         self.tuner_meter.clear()
         self.tuner_meter.grid()
+        self.sound_check_row.grid_remove()
         self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
         self._update_start_button_state()
         backend = self.app_state.backend
@@ -1100,6 +1115,7 @@ class RecordFrame(ttk.Frame):
         self._tuner_note = None
         self._tuner_smoother.reset()
         self.tuner_meter.clear()
+        self.sound_check_row.grid_remove()
         self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
         self._update_start_button_state()
         backend = self.app_state.backend
@@ -1189,6 +1205,45 @@ class RecordFrame(ttk.Frame):
             return
         if error:
             messagebox.showerror("Couldn't change sound", error)
+
+    _SOUND_CHECK_COLORS = {"ok": "#1e9e5a", "check": "#c98a00", "bad": "#c62828", "": "#666666"}
+
+    def _handle_sound_check_status(self, data: dict) -> None:
+        if not data.get("active") or self._identify_state == "idle":
+            self.sound_check_row.grid_remove()
+            return
+        auto = data.get("auto_gain") or {}
+        running = auto.get("phase") == "running"
+        peak = data.get("peak_db")
+        parts = []
+        if peak is not None and not running:
+            parts.append(f"Level {peak:.0f} dBFS")
+        if data.get("gain_db") is not None:
+            parts.append(f"gain {data['gain_db']:.0f} dB")
+        head = (", ".join(parts) + ": ") if parts else ""
+        if running:
+            text, color = f"{auto.get('message')}… {int(auto.get('elapsed_s') or 0)}s", "#c98a00"
+        elif auto.get("phase") == "done" and data.get("state") == "listening":
+            text, color = auto.get("message") or "", "#1e9e5a" if auto.get("ok") else "#c62828"
+        else:
+            text = data.get("text") or ""
+            color = self._SOUND_CHECK_COLORS.get(data.get("severity") or "", "#666666")
+        self.sound_check_var.set(f"Sound check: {head}{text}")
+        self.sound_check_label.configure(foreground=color)
+        if data.get("auto_gain_available"):
+            self.auto_gain_button.configure(text="Cancel Auto Gain" if running else "Auto Gain")
+            self.auto_gain_button.pack(side="right")
+        else:
+            self.auto_gain_button.pack_forget()
+        self.sound_check_row.grid()
+
+    def _auto_gain(self) -> None:
+        backend = self.app_state.backend
+
+        def done(_result, error: str | None) -> None:
+            if error and self.winfo_exists():
+                self.sound_check_var.set(f"Sound check: {error}")
+        self._run_backend(lambda: backend.start_auto_gain(), done)
 
     def _handle_tuner_status(self, data: dict) -> None:
         # Meaningful throughout the whole identify cycle, not just
@@ -1740,6 +1795,7 @@ class RecordFrame(ttk.Frame):
                     self.redetect_button.state(["disabled"])
                     self._tuner_note = None
                     self.tuner_meter.grid_remove()
+                    self.sound_check_row.grid_remove()
                 else:
                     # A session just actually opened — whether via Play
                     # finishing the identify cycle (the normal path;
@@ -1751,6 +1807,7 @@ class RecordFrame(ttk.Frame):
                     self._identify_state = "idle"
                     self._tuner_note = None
                     self.tuner_meter.grid_remove()
+                    self.sound_check_row.grid_remove()
                 self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
                 # Both keys Start disabled against a double click: key 1 is
                 # Restart once a session's open, so it must come back too
@@ -1782,6 +1839,8 @@ class RecordFrame(ttk.Frame):
             self._handle_auto_detect_status(data)
         elif event == "tuner_status":
             self._handle_tuner_status(data)
+        elif event == "sound_check_status":
+            self._handle_sound_check_status(data)
         elif event == "video_check_status":
             if "status" in data:
                 self.status_var.set(data["status"])

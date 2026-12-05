@@ -207,6 +207,15 @@ _RECORDING_PLAY: tuple = (0, "play", "Play", "p", None, (0, 200, 0), (0, 200, 0)
 RECORDING_VOICE_KEY_INDEX = 3
 _RECORDING_VOICE: tuple = (RECORDING_VOICE_KEY_INDEX, None, None, "v", None, None, None)
 VOICE_KEY_COLOR = (200, 120, 0)
+# Shown in the "ready" layout only while the sound check (backend.py's
+# "sound_check_status") says the identified instrument's input has a gain
+# the audio interface can set itself (a Scarlett 4i4's input 1 or 2):
+# runs its Auto Gain, and pressed again while that runs, cancels it.
+# Painted by update_recording_page (auto_gain_key_visual).
+RECORDING_AUTO_GAIN_KEY_INDEX = 1
+_RECORDING_AUTO_GAIN: tuple = (RECORDING_AUTO_GAIN_KEY_INDEX, None, None, "g", None, None, None)
+AUTO_GAIN_KEY_COLOR = (0, 150, 150)
+AUTO_GAIN_RUNNING_COLOR = (230, 120, 0)
 RECORDING_IDLE_BUTTONS: list[tuple] = [_RECORDING_START_LOCAL, _RECORDING_START_STREAMING]
 RECORDING_IDENTIFYING_BUTTONS: list[tuple] = [_RECORDING_REIDENTIFY]
 RECORDING_IDENTIFIED_BUTTONS: list[tuple] = [_RECORDING_PLAY, _RECORDING_REIDENTIFY]
@@ -406,6 +415,61 @@ def _draw_tuner_needle(draw: "ImageDraw.ImageDraw", canvas_w: int, cy: int, note
     draw.line([needle_x, cy - track_half_h - 7, needle_x, cy + track_half_h + 7], fill=color, width=4)
 
 
+# The sound check's level scale (audio/sound_check.py): input peak in dBFS.
+_SOUND_CHECK_MIN_DB = -48.0
+_SOUND_CHECK_COLORS = {"ok": _TUNER_GREEN, "check": _TUNER_AMBER, "bad": _TUNER_RED, "": (150, 150, 150)}
+
+
+def _draw_sound_check(draw: "ImageDraw.ImageDraw", canvas_w: int, cy: int, sc: dict) -> None:
+    """The sound check, in one row: the input's recent peak against a
+    -48..0 dBFS scale whose zones are audio/sound_check.py's (too low red,
+    low amber, good green, hot amber, clipping red), the peak's value at
+    the left, and what to do at the right — or, while the interface's Auto
+    Gain runs, that instead."""
+    from .audio.level_watch import LOW_PEAK_DB
+    from .audio.sound_check import HOT_PEAK_DB, VERY_LOW_PEAK_DB
+    auto = sc.get("auto_gain") or {}
+    running = auto.get("phase") == "running"
+    color = _SOUND_CHECK_COLORS.get(sc.get("severity") or "", (150, 150, 150))
+    peak = sc.get("peak_db")
+    gain = sc.get("gain_db")
+    left_text = "LEVEL" if peak is None or running else f"{peak:.0f} dB"
+    draw.text((16, cy - (7 if gain is not None else 0)), left_text, anchor="lm", font=_load_font(16), fill=color)
+    if gain is not None:
+        draw.text((16, cy + 11), f"gain {gain:.0f}", anchor="lm", font=_load_font(11), fill=(150, 150, 150))
+
+    scale_left, scale_right = 90, 470
+    span = scale_right - scale_left
+
+    def x_at(db: float) -> int:
+        frac = (max(_SOUND_CHECK_MIN_DB, min(0.0, db)) - _SOUND_CHECK_MIN_DB) / -_SOUND_CHECK_MIN_DB
+        return scale_left + int(frac * span)
+
+    half = 9
+    draw.rounded_rectangle([scale_left, cy - half - 3, scale_right, cy + half + 3], radius=5, fill=(32, 32, 32))
+    zones = [(_SOUND_CHECK_MIN_DB, VERY_LOW_PEAK_DB, (70, 35, 30)), (VERY_LOW_PEAK_DB, LOW_PEAK_DB, (70, 55, 15)),
+             (LOW_PEAK_DB, HOT_PEAK_DB, (15, 65, 40)), (HOT_PEAK_DB, -0.5, (70, 55, 15)), (-0.5, 0.0, (110, 30, 30))]
+    for lo, hi, fill in zones:
+        draw.rectangle([x_at(lo), cy - half, x_at(hi), cy + half], fill=fill)
+    if peak is not None and not running:
+        px = x_at(peak)
+        draw.rectangle([scale_left, cy - 4, px, cy + 4], fill=color)
+        draw.line([px, cy - half - 5, px, cy + half + 5], fill=color, width=4)
+
+    if running:
+        text = f"{auto.get('message') or 'Auto Gain'}… {int(auto.get('elapsed_s') or 0)}s"
+        text_color = (255, 170, 60)
+    elif auto.get("phase") == "done" and sc.get("state") == "listening":
+        # Its result, until there's a fresh reading at the new gain.
+        text = auto.get("short") or auto.get("message") or ""
+        text_color = _TUNER_GREEN if auto.get("ok") else _TUNER_RED
+    else:
+        text, text_color = sc.get("text") or "", color
+    room = canvas_w - scale_right - 24
+    font = _load_font(16) if draw.textlength(text, font=_load_font(16)) <= room else _load_font(13)
+    draw.text((scale_right + 14, cy), _fit_text(draw, text, font, room), anchor="lm", font=font, fill=text_color)
+
+
 def _draw_icon(draw: "ImageDraw.ImageDraw", icon: str, cx: int, cy: int, size: int) -> None:
     """Draw a white icon centered at (cx, cy) within a size×size bounding box."""
     r = size // 2
@@ -481,6 +545,13 @@ def _draw_icon(draw: "ImageDraw.ImageDraw", icon: str, cx: int, cy: int, size: i
         draw.polygon(
             [(hx, hy), (hx - head, hy - head // 2), (hx - head // 3, hy + head)], fill=f,
         )
+
+    elif icon == "gain":       # a gain knob: its scale arc, the knob, and its pointer
+        draw.arc([cx - r, cy - r, cx + r, cy + r], start=135, end=405, fill=f, width=max(1, lw // 2))
+        kr = int(r * 0.62)
+        draw.ellipse([cx - kr, cy - kr, cx + kr, cy + kr], outline=f, width=lw)
+        ang = math.radians(-45)  # pointing up-right: turned up
+        draw.line([cx, cy, cx + kr * math.cos(ang), cy + kr * math.sin(ang)], fill=f, width=lw)
 
     elif icon == "keys":       # three white piano keys with two black keys between
         kw = (2 * r) // 3
@@ -572,6 +643,13 @@ def recording_toggle_visual(phase: str, video_check_phase: str) -> tuple[str, st
     return icon, label, color
 
 
+def auto_gain_key_visual(sound_check: dict | None) -> tuple[str, str, tuple]:
+    running = ((sound_check or {}).get("auto_gain") or {}).get("phase") == "running"
+    if running:
+        return "gain", "Cancel", AUTO_GAIN_RUNNING_COLOR
+    return "gain", "Auto Gain", AUTO_GAIN_KEY_COLOR
+
+
 def voice_key_visual(voice: str) -> tuple[str, str, tuple]:
     """(icon, label, color) for the pre-session Voice key — see
     _RECORDING_VOICE."""
@@ -608,7 +686,7 @@ class StreamDeckController:
         # BUTTONS), "ready" (RECORDING_IDENTIFIED_BUTTONS), or "active"
         # (_active_recording_buttons()) — see update_recording_page —
         # paired with whether the Voice key (_RECORDING_VOICE) is part of it.
-        self._layout_state = ("idle", False)
+        self._layout_state = ("idle", False, False)
         self._dial_map: dict[int, tuple[str, str, str]] = dict(_SESSION_DIAL_MAP)
         self._lock = threading.Lock()
         # (icon, label, color) last painted on each key — every real key
@@ -644,6 +722,9 @@ class StreamDeckController:
         # tuner_cents parameters.
         self._touchscreen_tuner_note: str | None = None
         self._touchscreen_tuner_cents: float = 0.0
+        # The sound check (see update_recording_page's sound_check), in the
+        # title row: there's no song loaded while it runs.
+        self._touchscreen_sound_check: dict | None = None
         # The previous session's post-processing progress (phone videos
         # arriving, takes being cut, the vault upload) — see set_status_
         # line. Only drawn while no track is loaded, i.e. between sessions,
@@ -770,7 +851,7 @@ class StreamDeckController:
         deck are dropped rather than drawn out of range (e.g. the 6-key
         Mini)."""
         self._dial_map = dict(_SESSION_DIAL_MAP)
-        self._layout_state = ("idle", False)
+        self._layout_state = ("idle", False, False)
         self._apply_layout(list(RECORDING_IDLE_BUTTONS), skip_indices=frozenset())
 
     def _active_recording_buttons(self) -> list[tuple]:
@@ -891,6 +972,7 @@ class StreamDeckController:
         self, phase: str, video_check_phase: str = "idle", track_name: str | None = None,
         instrument_text: str | None = None, identify_state: str = "idle",
         tuner_note: str | None = None, tuner_cents: float = 0.0, voice: str | None = None,
+        sound_check: dict | None = None,
     ) -> None:
         """Refresh the session toggle and dim/light Next/Restart/volume for
         the current phase, swapping the whole button layout the moment
@@ -932,7 +1014,12 @@ class StreamDeckController:
         update_monitoring_mode() — and only exists in the active layout.
         `voice`, while idle, is the synth voice the Voice key (see
         _RECORDING_VOICE) shows — None hides that key; ignored once a
-        session is open."""
+        session is open. `sound_check`: the sound check's last
+        "sound_check_status" (backend.py), drawn in the touchscreen's top
+        row (see _draw_sound_check) and deciding whether "ready" shows the
+        Auto Gain key; None or inactive outside the identify cycle."""
+        if sound_check is not None and not sound_check.get("active"):
+            sound_check = None
         if not self.connected:
             return
         if track_name != self._touchscreen_track_name:
@@ -947,6 +1034,7 @@ class StreamDeckController:
         self._touchscreen_instrument_text = instrument_text
         self._touchscreen_tuner_note = tuner_note
         self._touchscreen_tuner_cents = tuner_cents
+        self._touchscreen_sound_check = sound_check if phase == "idle" else None
         is_idle = phase == "idle"
         if is_idle and identify_state in ("idle", "identifying", "ready"):
             desired_state = identify_state
@@ -955,8 +1043,9 @@ class StreamDeckController:
         else:
             desired_state = "active"
         show_voice = is_idle and voice is not None
-        if (desired_state, show_voice) != self._layout_state:
-            self._layout_state = (desired_state, show_voice)
+        show_gain = desired_state == "ready" and bool(sound_check and sound_check.get("auto_gain_available"))
+        if (desired_state, show_voice, show_gain) != self._layout_state:
+            self._layout_state = (desired_state, show_voice, show_gain)
             idle_family = {
                 "idle": RECORDING_IDLE_BUTTONS,
                 "identifying": RECORDING_IDENTIFYING_BUTTONS,
@@ -966,6 +1055,8 @@ class StreamDeckController:
                 buttons = list(idle_family[desired_state])
                 if show_voice:
                     buttons.append(_RECORDING_VOICE)
+                if show_gain:
+                    buttons.append(_RECORDING_AUTO_GAIN)
                 self._apply_layout(buttons, skip_indices=frozenset())
             else:
                 self._apply_layout(
@@ -976,6 +1067,8 @@ class StreamDeckController:
             with self._lock:
                 if show_voice and any(btn[0] == RECORDING_VOICE_KEY_INDEX for btn in self._buttons):
                     self._paint_key(RECORDING_VOICE_KEY_INDEX, *voice_key_visual(voice))
+                if show_gain and any(btn[3] == "g" for btn in self._buttons):
+                    self._paint_key(RECORDING_AUTO_GAIN_KEY_INDEX, *auto_gain_key_visual(sound_check))
                 if self._has_dials:
                     self._update_touchscreen()
             return
@@ -1181,6 +1274,8 @@ class StreamDeckController:
                 font = _load_font(22)
                 draw.text((w // 2, int(h * 0.20)), _fit_text(draw, alert[0], font, w - 20),
                           anchor="mm", font=font, fill="white")
+            elif self._touchscreen_sound_check is not None:
+                _draw_sound_check(draw, w, int(h * 0.18), self._touchscreen_sound_check)
             elif self._touchscreen_track_name:
                 draw.text((w // 2, int(h * 0.20)), self._touchscreen_track_name, anchor="mm",
                           font=_load_font(22), fill="white")

@@ -42,6 +42,7 @@ reminder, never a hard requirement for recording to work.
 from __future__ import annotations
 
 import struct
+import threading
 import time
 
 FOCUSRITE_DEVICE_NAME = "Scarlett 4i4 4th Gen"
@@ -57,6 +58,9 @@ _USB_INIT_1 = 0x00000000
 _USB_INIT_2 = 0x00000002
 _USB_GET_MIX = 0x00002001
 _USB_SET_MIX = 0x00002002
+_USB_GET_DATA = 0x00800000
+_USB_SET_DATA = 0x00800001
+_USB_DATA_CMD = 0x00800002
 
 _CLASS_INTERFACE_OUT = 0x21  # USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_OUT
 _CLASS_INTERFACE_IN = 0xA1   # USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN
@@ -90,6 +94,12 @@ def _channel_to_crosspoint(channel: int) -> int | None:
 
 class _ProtocolError(Exception):
     pass
+
+
+# One conversation with the device at a time, in this process: a direct-
+# monitor change and an Auto Gain run (scarlett2_gain.py, which keeps the
+# device open for its whole run) must never claim it at once.
+DEVICE_LOCK = threading.Lock()
 
 
 class _Scarlett2Device:
@@ -168,13 +178,36 @@ class _Scarlett2Device:
             raise _ProtocolError(f"device reported error {r_error:#x}")
         return resp[16:16 + resp_size]
 
-    def init(self) -> None:
+    def init(self) -> int:
+        """The handshake; returns the device's firmware version (the
+        kernel driver's step2_buf + 8)."""
         self._ctrl_in(_CMD_INIT, 24)  # step 0, response discarded
         time.sleep(0.02)
         self.seq = 1
         self._usb(_USB_INIT_1, b"", 0, seq_quirk=True)
         self.seq = 1
-        self._usb(_USB_INIT_2, b"", 84, seq_quirk=True)
+        step2 = self._usb(_USB_INIT_2, b"", 84, seq_quirk=True)
+        return struct.unpack("<I", step2[8:12])[0]
+
+    # --- the device's data space (configuration items) ---
+
+    def get_data(self, offset: int, size: int) -> bytes:
+        return self._usb(_USB_GET_DATA, struct.pack("<II", offset, size), size)
+
+    def set_data(self, offset: int, size: int, value: int) -> None:
+        self._usb(_USB_SET_DATA, struct.pack("<II", offset, size) + int(value).to_bytes(size, "little"), 0)
+
+    def activate(self, activate: int) -> None:
+        self._usb(_USB_DATA_CMD, struct.pack("<I", activate), 0)
+
+    def set_param(self, param_buf_addr: int, activate: int, index: int, value: int) -> None:
+        """Write a per-input setting through the parameter buffer, as the
+        kernel driver's scarlett2_usb_set_config does for a `pbuf` item:
+        the input's index, then its value, then the item's activate
+        command. Takes effect at once; nothing to save to NVRAM."""
+        self.set_data(param_buf_addr + 1, 1, index)
+        self.set_data(param_buf_addr, 1, value)
+        self.activate(activate)
 
     def get_mix(self, mix_num: int) -> list[int]:
         req = struct.pack("<HH", mix_num, _NUM_MIX_IN)
@@ -226,6 +259,10 @@ def set_channel_gains(volumes: dict[int, float], buses: tuple[int, ...] = MONITO
     except Exception:
         return False
 
+    # An Auto Gain run holds the device for up to half a minute: don't wait
+    # it out (this runs on a key press), say it didn't take.
+    if not DEVICE_LOCK.acquire(timeout=2.0):
+        return False
     try:
         with _Scarlett2Device(usb.core, usb.util) as dev:
             dev.init()
@@ -241,3 +278,5 @@ def set_channel_gains(volumes: dict[int, float], buses: tuple[int, ...] = MONITO
         return True
     except Exception:
         return False
+    finally:
+        DEVICE_LOCK.release()

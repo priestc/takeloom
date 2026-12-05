@@ -120,6 +120,11 @@ class RecordingDeckDriver:
         self.tuner_note: str | None = None
         self.tuner_cents: float = 0.0
         self._tuner_smoother = TunerSmoother()
+        # The sound check (backend.py's "sound_check_status"): the
+        # identified instrument's input level and which way to turn the
+        # gain, shown with the tuner through "ready" — and whether the
+        # Auto Gain key ("g") shows. None outside the identify cycle.
+        self.sound_check: dict | None = None
         # The synth voice the pre-session Voice key shows (see
         # streamdeck_controller.py's _RECORDING_VOICE) — Backend.get_voice_
         # switch()'s answer, or None to hide the key. Re-asked whenever
@@ -240,6 +245,7 @@ class RecordingDeckDriver:
         self.detected_instrument = None
         self.tuner_note = None
         self._tuner_smoother.reset()
+        self.sound_check = None
 
     def rebind_backend(self, backend: Backend) -> None:
         """Point this driver at a different backend (e.g. the Tk UI
@@ -258,6 +264,7 @@ class RecordingDeckDriver:
         self.identify_state = "idle"
         self._pending_streaming = False
         self.tuner_note = None
+        self.sound_check = None
         self.voice = None
         self._subscribe_backend_events()
         self._update_page()
@@ -268,6 +275,7 @@ class RecordingDeckDriver:
             self.phase, self.video_check_phase, self.track_name, self.detected_instrument,
             self.identify_state, self.tuner_note, self.tuner_cents,
             voice=self.voice if self.phase == "idle" else None,
+            sound_check=self.sound_check if self.phase == "idle" and self.identify_state != "idle" else None,
         )
 
     def _refresh_voice(self) -> None:
@@ -323,6 +331,7 @@ class RecordingDeckDriver:
         self.detected_instrument = None
         self.tuner_note = None
         self._tuner_smoother.reset()
+        self.sound_check = None
 
     def handle_key(self, key: str) -> None:
         try:
@@ -344,6 +353,13 @@ class RecordingDeckDriver:
             elif key == "p":
                 if self.phase == "idle" and self.identify_state == "ready":
                     self._confirm_start()
+            elif key == "g":
+                # The audio interface's own Auto Gain (backend.py's
+                # start_auto_gain): runs in the background, its progress
+                # arriving as sound_check_status; pressed again, cancels.
+                if (self.phase == "idle" and self.identify_state == "ready"
+                        and (self.sound_check or {}).get("auto_gain_available")):
+                    self._backend.start_auto_gain()
             elif key == "v":
                 if self.phase == "idle":
                     target = self._backend.cycle_synth_voice()
@@ -422,6 +438,7 @@ class RecordingDeckDriver:
         self.detected_instrument = "Detecting…"
         self.tuner_note = None
         self._tuner_smoother.reset()
+        self.sound_check = None
         self._update_page()
         self._backend.start_auto_detect_instrument()
 
@@ -434,6 +451,7 @@ class RecordingDeckDriver:
         self.detected_instrument = "Detecting…"
         self.tuner_note = None
         self._tuner_smoother.reset()
+        self.sound_check = None
         self._update_page()
         # Fire-and-forget the stop (a no-op if detection already committed
         # — "ready" means it has — since a finished scan already tore
@@ -627,6 +645,23 @@ class RecordingDeckDriver:
             # Detection can show or hide the Voice key — an identified
             # guitar hides it, an identified Keystation keeps it.
             self._refresh_voice()
+        elif event == "sound_check_status":
+            # Starts once auto-detect commits to an (analog) instrument,
+            # ends ({"active": False}) when its monitor closes — Play
+            # opening the session, or Re-identify.
+            if not data.get("active"):
+                if self.sound_check is not None:
+                    self.sound_check = None
+                    self._update_page()
+                return
+            if self.identify_state == "idle":
+                return
+            before = (self.sound_check or {}).get("auto_gain")
+            self.sound_check = dict(data)
+            done = (data.get("auto_gain") or {})
+            if done.get("phase") == "done" and (before or {}).get("phase") == "running":
+                self._log(f"StreamDeck: {done.get('message')}")
+            self._update_page()
         elif event == "tuner_status":
             # Meaningful throughout the whole identify cycle, not just
             # "identifying" — once auto-detect commits, Backend keeps the
