@@ -693,6 +693,15 @@ def _sync_setlists(
 
     if not projects.is_dir():
         return
+    if pull:
+        # A setlist file with takes in it (from before song_takes.py, or
+        # from a node still running older takeloom): opening it reads them
+        # in there and saves it without them, before it goes up.
+        for path in Project.list_projects(projects):
+            try:
+                Project.open(path, vault_root(config))
+            except Exception as e:  # noqa: BLE001 — best-effort, like the rest of sync
+                log(f"Vault sync: couldn't read the takes in setlist {path.stem}: {type(e).__name__}: {e}")
     for path in sorted(projects.glob("*.json")):
         if path.name.startswith("."):
             continue
