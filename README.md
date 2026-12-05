@@ -95,6 +95,8 @@ serves a web page for browsing sessions and watching their videos, and for contr
 recording nodes connected to it (each phone's lens and which one the stream shows, and every
 node's setlists — "project" in the code and file layout is the same thing: a setlist file): there's no remote mode, every takeloom UI runs on its own
 machine's hardware, and the vault's web page is how a node is controlled from anywhere else.
+In the studio the web page is at **http://takeloom.lan** (an nginx proxy on tank2 in front of
+the vault's port 51824; nodes and phones still talk to port 51824 directly).
 Takeloom pairs with it: click **Pair...** next to "Remote vault server" in Studio
 Setup (or run `takeloom vault pair tank2.lan`), then approve the code shown on the vault's web
 page. `takeloom vault status` checks the connection. If you have projects from before the vault existed, run
