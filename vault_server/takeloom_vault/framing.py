@@ -32,6 +32,10 @@ import time
 from pathlib import Path
 
 SESSION_FILE = "inset_framing.json"
+# The first version's: rectangles only, by camera file name. Read as
+# framings with no center point, and replaced by SESSION_FILE on the
+# session's next save.
+LEGACY_FILE = "inset_crops.json"
 PHONES_FILE = "camera_framing.json"
 SETUP_S = 12 * 3600
 MIN_SIZE = 0.05  # a rectangle's least width/height, of the picture's
@@ -118,16 +122,30 @@ def _write(path: Path, data: dict) -> None:
 
 
 def mtime(directory: Path) -> float:
-    try:
-        return (Path(directory) / SESSION_FILE).stat().st_mtime
-    except OSError:
-        return 0.0
+    m = 0.0
+    for name in (SESSION_FILE, LEGACY_FILE):
+        try:
+            m = max(m, (Path(directory) / name).stat().st_mtime)
+        except OSError:
+            pass
+    return m
 
 
 def load_session(directory: Path) -> dict[str, dict]:
     """{camera key: framing}."""
+    directory = Path(directory)
     out = {}
-    for key, f in _read(Path(directory) / SESSION_FILE).items():
+    legacy = _read(directory / LEGACY_FILE)
+    if legacy:
+        log = _read(directory / "session_log.json")
+        for file, crop in legacy.items():
+            try:
+                f = checked({"crop": crop})
+            except FramingError:
+                continue
+            if f:
+                out[camera_key(log, str(file))] = f
+    for key, f in _read(directory / SESSION_FILE).items():
         try:
             f = checked(f)
         except FramingError:
@@ -147,6 +165,7 @@ def save_session(directory: Path, key: str, framing) -> dict | None:
         else:
             data[key] = framing
         _write(Path(directory) / SESSION_FILE, data)
+        (Path(directory) / LEGACY_FILE).unlink(missing_ok=True)  # now in SESSION_FILE
     return framing
 
 

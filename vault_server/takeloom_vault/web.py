@@ -367,7 +367,7 @@ def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequ
         statuses = camera_statuses(directory, data)
         takes = _take_count(data)
         tracks = _track_names(data)
-        warning = _framing_warning(vault, name, directory, data) if has_video else ""
+        warning = _framing_warning(vault, name, directory, data)
         unframed += bool(warning)
         rows.append(
             "<tr><td><a href='/sessions/{q}'>{date}</a>{framing}</td><td>{project}</td><td>{instrument}</td>"
