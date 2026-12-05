@@ -99,7 +99,10 @@ class MainActivity : Activity() {
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
         onRotation()
 
-        val needed = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        // Notifications: the "Recording" one (RecordingService) — asked for
+        // with the rest, but not needed to run.
+        val notify = if (android.os.Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList()
+        val needed = (listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO) + notify)
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (needed.isNotEmpty()) requestPermissions(needed.toTypedArray(), 1) else startEverything()
     }
@@ -263,6 +266,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        RecordingService.stop(this)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         engine.stop()
         link.disconnect()
@@ -382,13 +386,20 @@ class MainActivity : Activity() {
         }
         recordingSession = sessionId
         recordingSince = SystemClock.elapsedRealtime()
+        RecordingService.start(this, sessionId)  // keeps the camera if the app leaves the screen
         engine.startRecording(
             sessionId, store.videoFile(sessionId),
             onStarted = { pts ->
                 link.sendJson(jsonOf("kind" to "recording_started", "session_id" to sessionId, "video_start_pts_ns" to pts))
             },
             onFailed = { error ->
-                main.post { if (recordingSession == sessionId) { recordingSession = null; pauseOffScreen() } }
+                main.post {
+                    if (recordingSession == sessionId) {
+                        recordingSession = null
+                        RecordingService.stop(this)
+                        pauseOffScreen()
+                    }
+                }
                 link.sendJson(jsonOf("kind" to "recording_failed", "session_id" to sessionId, "error" to error))
             },
         )
@@ -398,6 +409,7 @@ class MainActivity : Activity() {
     private fun stopRecording(sessionId: String) {
         if (recordingSession != sessionId) return
         recordingSession = null
+        RecordingService.stop(this)
         val host = settings.serverHost
         val clock = link.clockOffset
         engine.stopRecording(sessionId) { result ->
