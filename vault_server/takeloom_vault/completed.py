@@ -409,6 +409,10 @@ class Library:
                 t["norm_db"] = g.get("gain_db")
                 t["level_problems"] = g.get("problems") or []
                 t["session"] = g.get("session") or ""
+                # Where it hit full scale as it was recorded (levels.py): marked wherever it's picked.
+                t["clip_places"] = g.get("clip_places") or 0
+                t["alternates"] = [{**a, "clip_places": (gains.get(a.get("filename")) or {}).get("clip_places") or 0}
+                                   for a in t["alternates"]]
             labels = {t["instrument"] for t in takes}
             song["takes"] = takes
             song["unpreferred"] = {label: t for label, t in sorted(song.pop("scan").items()) if label not in labels}

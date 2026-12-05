@@ -95,7 +95,13 @@
       var toggle = el("span", {"class": "tri", text: open ? "▾" : "▸", onclick: function (ev) {
         ev.stopPropagation(); expanded[song.name] = !open; renderList();
       }});
-      var badges = el("td", {}, song.takes.map(function (t) { return badge(t.instrument); }).concat(
+      var badges = el("td", {}, song.takes.map(function (t) {
+        if (!t.clip_places) return badge(t.instrument);
+        // Its preferred take clipped (levels.py).
+        return el("span", {title: "This " + t.instrument + " take clipped in " + t.clip_places + " place" +
+                                  (t.clip_places === 1 ? "" : "s") + " as it was recorded"},
+                  [badge(t.instrument), el("span", {style: "color:#b00020;font-weight:600", text: "⚠ "})]);
+      }).concat(
         (song.requested || []).length ? [el("div", {"class": "small", style: "color:#c98a00",
           text: "take requested: " + song.requested.join(", ")})] : []));
       var row = el("tr", {"class": "song" + (mixer && mixer.song.name === song.name ? " on" : "") +
@@ -114,7 +120,9 @@
           body.appendChild(el("tr", {"class": "take"}, [
             el("td", {colspan: "2"}, [badge(t.instrument),
               el("span", {text: " take " + t.take_number + " · " + ago(t.recorded_at) + (t.has_video ? " · video" : "") +
-                (t.available ? "" : " · audio not in the vault")})])
+                (t.available ? "" : " · audio not in the vault")}),
+              t.clip_places ? el("span", {style: "color:#b00020;font-weight:600",
+                                          text: " · ⚠ clipped in " + t.clip_places + " place" + (t.clip_places === 1 ? "" : "s")}) : null])
           ]));
         });
       }
@@ -364,7 +372,9 @@
 
   function takeChooser(label, takes, current) {
     var sel = el("select", {"class": "takesel"});
-    takes.forEach(function (t) { sel.appendChild(el("option", {value: t.filename, text: "take " + t.take_number})); });
+    takes.forEach(function (t) {
+      sel.appendChild(el("option", {value: t.filename, text: "take " + t.take_number + (t.clip_places ? " ⚠ clipped" : "")}));
+    });
     sel.appendChild(el("option", {value: "", text: "none"}));
     sel.value = current || "";
     sel.addEventListener("change", function () {
@@ -387,7 +397,9 @@
       return el("div", {"class": "small muted", title: "Its session hasn't been measured yet, so it plays as recorded.",
                         text: "not normalized"});
     }
-    var problems = (take.level_problems || []).map(function (k) { return LEVEL_PROBLEMS[k] || k; });
+    // Clipping has its own alert (clipAlert): not repeated here.
+    var problems = (take.level_problems || []).filter(function (k) { return k !== "clipped"; })
+      .map(function (k) { return LEVEL_PROBLEMS[k] || k; });
     // A take no session on the vault lists was measured on its own: no page to send you to.
     var href = take.session ? "/sessions/" + encodeURIComponent(take.session) + "#levels" : null;
     var amount = (take.norm_db >= 0 ? "up " : "down ") + Math.abs(take.norm_db).toFixed(1) + " dB";
@@ -406,6 +418,30 @@
                                 text: "⚠ " + problems.join(", ")}));
     }
     return line;
+  }
+
+  // A take that hit full scale as it was recorded (levels.py): the tops of
+  // those notes are gone, which turning it down doesn't undo.
+  var CLIP_ADVICE = "The tops of those notes were cut off as it was recorded; turning it down doesn't bring them back. " +
+    "Solo it and listen at the loudest notes: a few short clips often can't be heard. If they can, pick another " +
+    "take, Request new take, or repair it with a declipper (Audacity's Clip Fix, iZotope RX's De-clip).";
+  function clipAlert(take) {
+    if (!take || !take.clip_places) return null;
+    return el("div", {"class": "small", title: CLIP_ADVICE,
+                      style: "color:#fff;background:#b00020;border-radius:4px;padding:.15em .4em;margin:.2em 0;font-weight:600",
+                      text: "⚠ Clipped in " + take.clip_places + " place" + (take.clip_places === 1 ? "" : "s")});
+  }
+  function clipBanner(strips) {
+    var clipped = strips.filter(function (s) { return s.take && s.take.clip_places; });
+    if (!clipped.length) return null;
+    return el("div", {"class": "small", style: "border:1px solid #b00020;background:#b000200f;border-radius:6px;" +
+                                               "padding:.4em .6em;margin:.4em 0"}, [
+      el("b", {style: "color:#b00020", text: "⚠ Clipping: "}),
+      document.createTextNode(clipped.map(function (s) {
+        return "the " + s.label + " take (take " + s.take.take_number + ") hit full scale in " + s.take.clip_places +
+               " place" + (s.take.clip_places === 1 ? "" : "s");
+      }).join("; ") + ". " + CLIP_ADVICE)
+    ]);
   }
 
   function renderMixer() {
@@ -432,6 +468,8 @@
       el("button", {id: "mx-play", "class": "ok", text: "▶ Play", onclick: function () { mixer.playing ? pause() : play(); }}),
       seek, el("span", {id: "mx-time", "class": "small muted"})
     ]));
+    var banner = clipBanner(mixer.strips);
+    if (banner) box.appendChild(banner);
     var strips = el("div", {"class": "strips"});
     var ordered = mixer.strips.filter(function (s) { return s.backing; }).concat(mixer.strips.filter(function (s) { return !s.backing; }));
     ordered.forEach(function (s) {
@@ -451,6 +489,7 @@
         badge(s.label),
         s.backing ? el("div", {"class": "muted small", text: "track"}) : takeChooser(s.label, s.take.alternates, s.take.filename),
         s.backing ? null : requestButton(song, s.label),
+        s.backing ? null : clipAlert(s.take),
         s.backing ? null : levelNote(s.take),
         s.take && s.take.glitches ? el("div", {"class": "small", style: "color:#b00020",
           title: "The audio dropped out while this take was recorded: it may be out of time after that point.",

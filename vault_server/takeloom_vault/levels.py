@@ -607,24 +607,27 @@ class Levels:
         return {name: self.report(name, everything) for name in everything}
 
     def take_gains(self) -> dict[str, dict]:
-        """{take filename: {"gain_db", "session", "problems": [kinds]}}
-        for every take of a measured session, and every take measured on
-        its own (its "session" "")."""
+        """{take filename: {"gain_db", "session", "problems": [kinds],
+        "clip_places"}} for every take of a measured session, and every
+        take measured on its own (its "session" ""). "clip_places": where
+        the take itself hit full scale, 0 if nowhere."""
         out = {}
         for filename, m in (self._read_lone().get("takes") or {}).items():
             if m.get("gain_db") is None:
                 continue
             kinds = [p["kind"] for p in assess({"lufs": m.get("lufs"), "noise_db": None, "segments": {filename: m}},
                                                 None, 0, "") if p["kind"] in ("clipped", "quiet", "loud")]
-            out[filename] = {"gain_db": m["gain_db"], "session": "", "problems": kinds}
+            out[filename] = {"gain_db": m["gain_db"], "session": "", "problems": kinds,
+                             "clip_places": int(m.get("clip_places") or 0)}
         for name, rep in self.reports().items():
             if rep is None or rep.get("gain_db") is None:
                 continue
             kinds = [p["kind"] for p in rep["problems"]]
-            clipped = {n for n, s in (rep.get("segments") or {}).items() if s.get("clip_places")}
+            segments = rep.get("segments") or {}
             for filename in rep.get("takes_measured") or []:
-                out[filename] = {"gain_db": rep["gain_db"], "session": name,
-                                 "problems": [k for k in kinds if k != "clipped" or filename in clipped]}
+                places = int((segments.get(filename) or {}).get("clip_places") or 0)
+                out[filename] = {"gain_db": rep["gain_db"], "session": name, "clip_places": places,
+                                 "problems": [k for k in kinds if k != "clipped" or places]}
         return out
 
 

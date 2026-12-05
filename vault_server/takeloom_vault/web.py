@@ -1031,6 +1031,8 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
     # so an event's frame minus that is its offset into the video.
     takes_by_index = data.get("takes") or {}
     titles_by_song = working_titles(vault.root)
+    report = levels.report(name) if levels is not None else None
+    clip_places = {fn: int(s.get("clip_places") or 0) for fn, s in ((report or {}).get("segments") or {}).items()}
     song_rows = []
     for e in events:
         if e.get("event_type") != "record_start":
@@ -1062,8 +1064,12 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
                 ))
             elif refs or (vault.root / "completed_takes" / f"{stem}.mp4").exists():
                 links.append(f"<a href='{video_url}'>video</a>")
+            clipped = clip_places.get(filename, 0)
             take_links.append(
                 f"<span class='pill'>{escape(take.get('instrument', ''))} take {take.get('take_number', '')}</span>"
+                + (f"<a class='pill' href='#levels' style='color:#fff;background:#b00020;border-color:#b00020;"
+                   f"text-decoration:none' title='It hit full scale as it was recorded: what you can do is under "
+                   f"Levels'>⚠ clipped ({clipped})</a>" if clipped else "")
                 + " ".join(links)
             )
         song = e.get("track_name", "")
@@ -1071,7 +1077,6 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
             f"<tr{' class=wt-row' if song in titles_by_song else ''}><td>{jump}</td><td>{_song_label(song, titles_by_song)}"
             f"</td><td>{'<br>'.join(take_links)}</td></tr>"
         )
-    report = levels.report(name) if levels is not None else None
     if report and report.get("problems"):
         parts.insert(2, "<p class='banner'><b>⚠ Levels:</b> " + escape("; ".join(p["title"] for p in report["problems"]))
                      + ". <a href='#levels'>What you can do</a></p>")
