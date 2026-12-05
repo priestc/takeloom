@@ -93,6 +93,11 @@ td.num { font-variant-numeric: tabular-nums; }
 .wt-row, .wt-row:hover { background: #e0a80017; }
 .wt-row:hover { background: #e0a80026; }
 .wt-was { color: var(--muted); font-size: .85em; font-weight: normal; }
+/* A session's Sound quality: each measurement beside its scale. */
+.sq-row { display: grid; grid-template-columns: 15em minmax(0, 1fr); gap: 1em; align-items: center; padding: .6em 0; border-bottom: 1px solid var(--line); }
+.sq-row .small { margin-top: .2em; }
+.sq-val { font-size: 1.25em; font-weight: 600; font-variant-numeric: tabular-nums; margin: .1em 0 .2em; }
+@media (max-width: 700px) { .sq-row { grid-template-columns: 1fr; } }
 """
 
 
@@ -363,7 +368,7 @@ def _levels_mark(name: str, report: dict | None) -> str:
         return ""
     tip = "; ".join(p["title"] for p in problems)
     return (f" <a class='pill' href='/sessions/{quote(name)}#levels' title='{escape(tip)}' "
-            "style='color:#d97a00;border-color:#d97a00;text-decoration:none'>levels</a>")
+            "style='color:#d97a00;border-color:#d97a00;text-decoration:none'>sound quality</a>")
 
 
 def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequest], levels=None) -> str:
@@ -907,11 +912,103 @@ def _inset_framing(name: str, rel: str, data: dict, cameras) -> str:
     )
 
 
-def _levels_section(report: dict | None, data: dict) -> str:
-    """How loud the session was recorded, its normalization in the mixer,
-    and what to do about any problem with it (levels.py)."""
-    from .levels import TARGET_LUFS
-    parts = ["<h2 id='levels'>Levels</h2>"]
+_RATING_COLOR = {"ok": "#2e9d4f", "check": "#e0a800", "rerecord": "#c62828"}
+_RATING_LABEL = {"ok": "Within range", "check": "Check it", "rerecord": "Needs re-recording"}
+_ZONE_LABEL = {"ok": "within range", "check": "check", "rerecord": "re-record"}
+
+
+def _rating_pill(rating: str | None, title: str = "") -> str:
+    if not rating:
+        return ""
+    return (f"<span class='badge' style='background:{_RATING_COLOR[rating]}'"
+            + (f" title='{escape(title)}'" if title else "") + f">{_RATING_LABEL[rating]}</span>")
+
+
+def _session_day(name: str) -> str:
+    """A session's date, from its name (they start with its start time)."""
+    try:
+        return datetime.datetime.strptime(name[:19], "%Y-%m-%d_%H-%M-%S").strftime("%b %-d, %Y · %-I:%M %p")
+    except ValueError:
+        return name
+
+
+def _gauge(lo: float, hi: float, zones: list[tuple[float, float, str]], value: float | None, rating: str | None,
+           peers: list[tuple[str, float]], usual: float | None, unit: str, value_label: str = "",
+           ticks: tuple[float, ...] = ()) -> str:
+    """One measurement on its scale, as an SVG: coloured zones (re-record,
+    check, within range) from `lo` at the left to `hi` at the right (either
+    way round), this session's value as a marker, a dot for each other
+    session of the instrument ((name, value): click one to open it) and a
+    dashed line where they usually are."""
+    w, left, right, top, bar = 640, 14, 18, 22, 16
+    span = w - left - right
+
+    def x(v: float) -> float:
+        return left + span * min(1.0, max(0.0, (v - lo) / (hi - lo)))
+
+    out = [f"<svg viewBox='0 0 {w} 74' width='100%' style='max-width:{w}px;display:block' role='img' "
+           f"font-size='11' fill='currentColor'>"]
+    for a, b, r in zones:
+        xa, xb = sorted((x(a), x(b)))
+        out.append(f"<rect x='{xa:.1f}' y='{top}' width='{xb - xa:.1f}' height='{bar}' fill='{_RATING_COLOR[r]}' "
+                   "fill-opacity='.28'/>")
+        if xb - xa > 46:
+            out.append(f"<text x='{(xa + xb) / 2:.1f}' y='{top + 12}' text-anchor='middle' fill-opacity='.75'>"
+                       f"{_ZONE_LABEL[r]}</text>")
+    for t in ticks:
+        out.append(f"<line x1='{x(t):.1f}' x2='{x(t):.1f}' y1='{top + bar}' y2='{top + bar + 3}' stroke='currentColor' "
+                   f"stroke-opacity='.4'/><text x='{x(t):.1f}' y='{top + bar + 26}' text-anchor='middle' "
+                   f"fill-opacity='.55' font-size='10'>{t:g}</text>")
+    if usual is not None:
+        out.append(f"<line x1='{x(usual):.1f}' x2='{x(usual):.1f}' y1='{top - 3}' y2='{top + bar + 3}' "
+                   "stroke='currentColor' stroke-dasharray='3 2' stroke-opacity='.7'>"
+                   f"<title>Usual for this instrument: {usual:.1f} {unit}</title></line>")
+    for name, v in peers:
+        out.append(f"<a href='/sessions/{quote(name)}#levels'><circle cx='{x(v):.1f}' cy='{top + bar + 9}' r='3.2' "
+                   f"fill='currentColor' fill-opacity='.45'><title>{escape(_session_day(name))}: {v:.1f} {unit}"
+                   "</title></circle></a>")
+    if value is not None:
+        vx, color = x(value), _RATING_COLOR.get(rating or "", "currentColor")
+        anchor = "start" if vx < 60 else "end" if vx > w - 60 else "middle"
+        out.append(f"<line x1='{vx:.1f}' x2='{vx:.1f}' y1='{top - 2}' y2='{top + bar + 2}' stroke='{color}' "
+                   f"stroke-width='3'/><path d='M{vx - 6:.1f},{top - 10} L{vx + 6:.1f},{top - 10} L{vx:.1f},{top - 2} Z' "
+                   f"fill='{color}'/><text x='{vx:.1f}' y='{top - 13}' text-anchor='{anchor}' font-weight='600'>"
+                   f"{escape(value_label or f'{value:.1f} {unit}')}</text>")
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _verdict_scale(rating: str) -> str:
+    """The session's overall rating, on the scale from needs re-recording
+    to within range."""
+    steps = []
+    for r in ("rerecord", "check", "ok"):
+        on = r == rating
+        steps.append(f"<div style='flex:1;text-align:center;padding:.45em .3em;border-radius:6px;font-weight:"
+                     f"{600 if on else 400};" + (f"background:{_RATING_COLOR[r]};color:#fff;"
+                                                 if on else f"border:1px dashed {_RATING_COLOR[r]};opacity:.55;")
+                     + f"'>{'● ' if on else ''}{_RATING_LABEL[r]}</div>")
+    return ("<div style='display:flex;gap:.4em;max-width:640px;margin:.4em 0 1em' role='img' "
+            f"aria-label='Sound quality: {_RATING_LABEL[rating]}'>" + "".join(steps) + "</div>")
+
+
+def _compare(value: float | None, usual: float | None, unit: str, lower: str, higher: str) -> str:
+    if value is None or usual is None:
+        return ""
+    d = value - usual
+    if abs(d) < 1:
+        return f"about usual ({usual:.1f} {unit})"
+    return f"{abs(d):.0f} dB {lower if d < 0 else higher} than usual ({usual:.1f} {unit})"
+
+
+def _levels_section(report: dict | None, data: dict, name: str = "") -> str:
+    """Sound quality: how loud the session was recorded, its noise floor and
+    its peaks, each on a scale from needs re-recording to within range and
+    against its instrument's other sessions; its normalization in the
+    mixer; and what to do about any problem with it (levels.py)."""
+    from .levels import (HOT_PEAK_DB, LOUD_LUFS, MIN_SNR_DB, QUIET_LUFS, RERECORD_LUFS, RERECORD_SNR_DB,
+                         TARGET_LUFS, quality)
+    parts = ["<h2 id='levels'>Sound quality</h2>"]
     if report is None:
         has_takes = any(isinstance(v, list) and v for v in (data.get("takes") or {}).values())
         parts.append("<p class='muted small'>" + (
@@ -920,38 +1017,105 @@ def _levels_section(report: dict | None, data: dict) -> str:
         return "".join(parts)
     lufs, gain, noise, usual = report.get("lufs"), report.get("gain_db"), report.get("noise_db"), report.get("usual_lufs")
     segments = report.get("segments") or {}
-    peaks = [s["peak_db"] for s in segments.values() if s.get("peak_db") is not None]
+    q = report.get("quality") or quality(report, usual)
+    peers = report.get("peers") or []
+    instrument = report.get("instrument") or "this instrument"
     if lufs is None:
-        parts.append("<p class='small'>Its takes are silent (or nearly): nothing to normalize.</p>")
+        parts.append("<p class='small'>Its takes are silent (or nearly): nothing to rate or normalize.</p>")
     else:
-        facts = [f"loudest peak {max(peaks):.1f} dBFS" if peaks else "",
-                 f"background noise {noise:.0f} dBFS" if noise is not None else ""]
-        facts = ", ".join(f for f in facts if f)
+        parts.append(_verdict_scale(q["rating"]))
+        rows = []
+
+        def row(title: str, value_html: str, part: dict | None, gauge: str, compare: str) -> None:
+            rows.append(
+                "<div class='sq-row'><div><b>" + title + "</b><div class='sq-val'>" + value_html + "</div>"
+                + (_rating_pill(part["rating"]) + (f"<div class='small'>{escape(part['why'])}</div>" if part["why"] else "")
+                   if part else "")
+                + (f"<div class='small muted'>{escape(compare)}</div>" if compare else "")
+                + "</div><div>" + gauge + "</div></div>")
+
+        # Volume: within range in the middle, too quiet left, too hot right.
+        row("Volume", f"{lufs:.1f} LUFS", q["volume"],
+            _gauge(-60, 0, [(-60, RERECORD_LUFS, "rerecord"), (RERECORD_LUFS, QUIET_LUFS, "check"),
+                            (QUIET_LUFS, LOUD_LUFS, "ok"), (LOUD_LUFS, 0, "check")],
+                   lufs, q["volume"]["rating"], [(p["name"], p["lufs"]) for p in peers if p["lufs"] is not None],
+                   usual, "LUFS", ticks=(-60, -50, -40, -30, -20, -10, 0)),
+            _compare(lufs, usual, "LUFS", "quieter", "louder"))
+        # Noise floor: noisier (re-record) left, quieter (within range)
+        # right; where the zones fall depends on how loud the playing was.
+        if noise is not None:
+            row("Noise floor", f"{noise:.0f} dBFS", q["noise"],
+                _gauge(-20, -100, [(-20, lufs - RERECORD_SNR_DB, "rerecord"),
+                                   (lufs - RERECORD_SNR_DB, lufs - MIN_SNR_DB, "check"),
+                                   (lufs - MIN_SNR_DB, -100, "ok")],
+                       noise, q["noise"]["rating"],
+                       [(p["name"], p["noise_db"]) for p in peers if p["noise_db"] is not None],
+                       report.get("usual_noise_db"), "dBFS", ticks=(-20, -40, -60, -80, -100)),
+                _compare(noise, report.get("usual_noise_db"), "dBFS", "quieter", "noisier"))
+        else:
+            row("Noise floor", "<span class='muted'>not measured</span>", None, "",
+                "There weren't enough gaps between takes (5 s or more in all) to hear the background on its own.")
+        # Peaks: clipped (re-record) left, plenty of headroom right.
+        peak = q["peak_db"]
+        if peak is not None:
+            places = q["clip_places"]
+            row("Peaks", f"{peak:.1f} dBFS" + (f" · clipped {places}×" if places else ""), q["peaks"],
+                _gauge(3, -30, [(3, 0, "rerecord"), (0, HOT_PEAK_DB, "check"), (HOT_PEAK_DB, -30, "ok")],
+                       1.5 if places else peak, q["peaks"]["rating"],
+                       [(p["name"], 1.5 if p["clip_places"] else p["peak_db"]) for p in peers
+                        if p["peak_db"] is not None],
+                       report.get("usual_peak_db"), "dBFS",
+                       value_label=f"clipped {places}×" if places else "", ticks=(0, -6, -12, -18, -24, -30)),
+                _compare(peak, report.get("usual_peak_db"), "dBFS", "lower", "higher"))
+        parts.append("<div class='sq'>" + "".join(rows) + "</div>")
         parts.append(
-            f"<p class='small'>Its takes were recorded at <b>{lufs:.1f} LUFS</b>" + (f" ({facts})" if facts else "")
-            + f", so they play <b>{gain:+.1f} dB</b> in the Completed takes mixer (and its exports): "
-            f"{TARGET_LUFS:.0f} LUFS, like every other session's, so at 100% each instrument is about as loud as the rest."
-            + (f" {escape(report.get('instrument') or 'This instrument')} usually records at about {usual:.1f} LUFS."
-               if usual is not None else "")
-            + (" <span class='muted'>Measured from its take files (this session's log doesn't say where each was "
-               "cut from its recording).</span>" if report.get("from") == "take files" else "")
-            + "</p>")
+            "<p class='small muted'>Dots: " + (f"{escape(instrument)}'s other {len(peers)} session"
+                                              f"{'s' if len(peers) != 1 else ''} (click one to open it)"
+                                              if peers else f"none yet, no other {escape(instrument)} session")
+            + "; dashed line: where they usually are. "
+            f"In the Completed takes mixer (and its exports) its takes play <b>{gain:+.1f} dB</b>, to "
+            f"{TARGET_LUFS:.0f} LUFS like every other session's, so at 100% each instrument is about as loud as the rest."
+            + (" Measured from its take files (this session's log doesn't say where each was cut from its "
+               "recording)." if report.get("from") == "take files" else "") + "</p>")
     for p in report.get("problems") or []:
         parts.append(
             "<div class='banner'><b>⚠ " + escape(p["title"]) + "</b><br>" + escape(p["detail"])
             + "<br><span class='small'>What you can do:</span><ul class='small' style='margin:.3em 0'>"
             + "".join(f"<li>{escape(a)}</li>" for a in p["advice"]) + "</ul></div>")
     if segments:
-        rows = "".join(
-            f"<tr><td>{escape(fn.rsplit('.', 1)[0])}</td>"
-            f"<td>{'' if s.get('lufs') is None else format(s['lufs'], '.1f')}</td>"
-            f"<td>{'' if s.get('peak_db') is None else format(s['peak_db'], '.1f')}</td>"
-            f"<td>{s.get('clip_places') or ''}</td></tr>"
-            for fn, s in sorted(segments.items()))
+        rows = []
+        for fn, s in sorted(segments.items()):
+            tq = quality(s, None)
+            why = "; ".join(p["why"] for p in (tq["volume"], tq["peaks"]) if p and p["rating"] != "ok")
+            rows.append(
+                f"<tr><td>{escape(fn.rsplit('.', 1)[0])}</td>"
+                f"<td>{'' if s.get('lufs') is None else format(s['lufs'], '.1f')}</td>"
+                f"<td>{'' if s.get('peak_db') is None else format(s['peak_db'], '.1f')}</td>"
+                f"<td>{s.get('clip_places') or ''}</td><td>{_rating_pill(tq['rating'], why)}</td></tr>")
         parts.append("<details class='small'><summary>Each take</summary><table class='small'><tr><th>Take</th>"
-                     "<th>Loudness (LUFS)</th><th>Peak (dBFS)</th><th>Clipped places</th></tr>" + rows
+                     "<th>Loudness (LUFS)</th><th>Peak (dBFS)</th><th>Clipped places</th><th>Rating</th></tr>"
+                     + "".join(rows)
                      + "</table><p class='muted'>The session is normalized as a whole, so its songs stay as loud as "
-                     "each other as they were played.</p></details>")
+                     "each other as they were played. A take's rating goes by its own volume and clipping (the "
+                     "noise floor is the session's).</p></details>")
+    if peers and lufs is not None:
+        me = {"name": "", "lufs": lufs, "noise_db": noise, "peak_db": q["peak_db"], "clip_places": q["clip_places"],
+              "rating": q["rating"]}
+        everyone = sorted(peers + [me], key=lambda p: p["name"] or name, reverse=True)
+        rows = []
+        for p in everyone:
+            this = not p["name"]
+            when = "This session" if this else f"<a href='/sessions/{quote(p['name'])}#levels'>{escape(_session_day(p['name']))}</a>"
+            rows.append(
+                ("<tr style='font-weight:600;background:#4a7dff14'>" if this else "<tr>") + f"<td>{when}</td>"
+                f"<td class='num'>{'' if p['lufs'] is None else format(p['lufs'], '.1f')}</td>"
+                f"<td class='num'>{'' if p['noise_db'] is None else format(p['noise_db'], '.0f')}</td>"
+                f"<td class='num'>{'' if p['peak_db'] is None else format(p['peak_db'], '.1f')}</td>"
+                f"<td class='num'>{p['clip_places'] or ''}</td><td>{_rating_pill(p['rating'])}</td></tr>")
+        parts.append(f"<details class='small'><summary>Compared with {escape(instrument)}'s other sessions "
+                     f"({len(peers)})</summary><table class='small'><tr><th>Session</th><th>Volume (LUFS)</th>"
+                     "<th>Noise floor (dBFS)</th><th>Peak (dBFS)</th><th>Clipped places</th><th>Rating</th></tr>"
+                     + "".join(rows) + "</table></details>")
     return "".join(parts)
 
 
@@ -1069,7 +1233,7 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
                 f"<span class='pill'>{escape(take.get('instrument', ''))} take {take.get('take_number', '')}</span>"
                 + (f"<a class='pill' href='#levels' style='color:#fff;background:#b00020;border-color:#b00020;"
                    f"text-decoration:none' title='It hit full scale as it was recorded: what you can do is under "
-                   f"Levels'>⚠ clipped ({clipped})</a>" if clipped else "")
+                   f"Sound quality'>⚠ clipped ({clipped})</a>" if clipped else "")
                 + " ".join(links)
             )
         song = e.get("track_name", "")
@@ -1078,9 +1242,9 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
             f"</td><td>{'<br>'.join(take_links)}</td></tr>"
         )
     if report and report.get("problems"):
-        parts.insert(2, "<p class='banner'><b>⚠ Levels:</b> " + escape("; ".join(p["title"] for p in report["problems"]))
+        parts.insert(2, "<p class='banner'><b>⚠ Sound quality:</b> " + escape("; ".join(p["title"] for p in report["problems"]))
                      + ". <a href='#levels'>What you can do</a></p>")
-    parts.append(_levels_section(report, data))
+    parts.append(_levels_section(report, data, name))
     if song_rows:
         parts.append(
             "<h2>Songs</h2><table class='songs'><tr><th>Starts</th><th>Song</th><th>Takes filed</th></tr>"

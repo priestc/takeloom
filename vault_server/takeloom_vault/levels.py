@@ -449,6 +449,100 @@ def assess(levels: dict, usual: float | None, others: int, instrument: str) -> l
     return problems
 
 
+# --- sound quality: each measurement rated on one scale ---
+#
+# The session page's Sound quality section (web.py) shows each of the
+# volume, the noise floor and the peaks on a scale from "needs to be
+# re-recorded" to "within range". In between, "check it": a problem the
+# advice above can usually fix, or one worth listening for first.
+
+OK, CHECK, RERECORD = "ok", "check", "rerecord"
+_ORDER = {OK: 0, CHECK: 1, RERECORD: 2}
+RERECORD_LUFS = TARGET_LUFS - MAX_GAIN_DB   # -48: so quiet the mixer can't bring it all the way up
+RERECORD_SNR_DB = 15.0       # background noise this close under the playing: it's in the music
+HOT_PEAK_DB = -1.0           # peaks above this: no headroom left, though nothing clipped
+RERECORD_CLIPS = 4           # clipped places in one take: hard to miss, more than a declipper fixes well
+
+
+def _worst(*ratings: str | None) -> str:
+    return max((r for r in ratings if r), key=_ORDER.__getitem__, default=OK)
+
+
+def rate_volume(lufs: float | None, usual: float | None = None) -> dict | None:
+    if lufs is None:
+        return None
+    if lufs < RERECORD_LUFS:
+        return {"rating": RERECORD, "why": f"So quiet the mixer can bring it up only {MAX_GAIN_DB:.0f} dB, not all the "
+                                            "way, and any hiss comes up with it."}
+    if lufs < QUIET_LUFS:
+        return {"rating": CHECK, "why": "Very quiet: fine if the background is clean when it's brought up."}
+    if lufs > LOUD_LUFS:
+        return {"rating": CHECK, "why": "Very hot: little headroom was left."}
+    if usual is not None and abs(lufs - usual) >= UNUSUAL_DB:
+        return {"rating": CHECK, "why": f"{abs(lufs - usual):.0f} dB {'quieter' if lufs < usual else 'louder'} than "
+                                         "usual for this instrument: was the gain knob moved?"}
+    return {"rating": OK, "why": ""}
+
+
+def rate_noise(lufs: float | None, noise_db: float | None) -> dict | None:
+    if lufs is None or noise_db is None:
+        return None
+    snr = lufs - noise_db
+    if snr < RERECORD_SNR_DB:
+        return {"rating": RERECORD, "snr_db": round(snr, 1),
+                "why": f"Only {snr:.0f} dB under the playing: the noise is part of the music, more than noise "
+                       "reduction can take out cleanly."}
+    if snr < MIN_SNR_DB:
+        return {"rating": CHECK, "snr_db": round(snr, 1),
+                "why": f"{snr:.0f} dB under the playing: audible in quiet passages; noise reduction usually fixes it."}
+    return {"rating": OK, "snr_db": round(snr, 1), "why": f"{snr:.0f} dB under the playing: within range."}
+
+
+def rate_peaks(peak_db: float | None, clip_places: int, worst_take_clips: int | None = None) -> dict | None:
+    """`clip_places`: in all; `worst_take_clips`: in the take with the
+    most (a session's rating goes by its worst take)."""
+    if peak_db is None:
+        return None
+    worst = clip_places if worst_take_clips is None else worst_take_clips
+    if worst >= RERECORD_CLIPS:
+        return {"rating": RERECORD, "why": f"Clipped in {clip_places} place{'s' if clip_places != 1 else ''}"
+                + ("" if worst_take_clips is None else f" ({worst} in one take)")
+                + ": the cut-off peaks can usually be heard."}
+    if clip_places:
+        return {"rating": CHECK, "why": f"Clipped in {clip_places} place{'s' if clip_places != 1 else ''}: listen "
+                                         "for it; a few short clips often can't be heard."}
+    if peak_db > HOT_PEAK_DB:
+        return {"rating": CHECK, "why": "Peaks within 1 dB of full scale: it nearly clipped."}
+    return {"rating": OK, "why": "Within range: no clipping, with headroom to spare."}
+
+
+def quality(levels: dict, usual: float | None) -> dict:
+    """A session's (or one take's, given its measurements as `levels` with
+    no "segments") sound quality: {"rating", "volume", "noise", "peaks"},
+    each part {"rating", "why"} or None where it wasn't measured. Its
+    rating is its worst part's."""
+    segments = levels.get("segments")
+    if segments is None:  # one take
+        peak, places, worst = levels.get("peak_db"), int(levels.get("clip_places") or 0), None
+    else:
+        peaks = [s["peak_db"] for s in segments.values() if s.get("peak_db") is not None]
+        clips = [int(s.get("clip_places") or 0) for s in segments.values()]
+        peak, places, worst = (max(peaks) if peaks else None), sum(clips), max(clips, default=0)
+    parts = {"volume": rate_volume(levels.get("lufs"), usual),
+             "noise": rate_noise(levels.get("lufs"), levels.get("noise_db")),
+             "peaks": rate_peaks(peak, places, worst)}
+    return {"rating": _worst(*(p["rating"] for p in parts.values() if p)), "peak_db": peak, "clip_places": places,
+            **parts}
+
+
+def _median(values: list[float]) -> float | None:
+    values = sorted(values)
+    if not values:
+        return None
+    mid = len(values) // 2
+    return round(values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2, 2)
+
+
 def _take_title(filename: str) -> str:
     stem = filename.rsplit(".", 1)[0]
     return stem.split(" [", 1)[0]
@@ -624,11 +718,20 @@ class Levels:
                         if n != name and v.get("instrument") == instrument and v.get("lufs") is not None
                         and QUIET_LUFS <= v["lufs"] <= LOUD_LUFS
                         and not any(seg.get("clip_places") for seg in (v.get("segments") or {}).values()))
-        usual = None
-        if len(others) >= MIN_OTHERS:
-            mid = len(others) // 2
-            usual = round(others[mid] if len(others) % 2 else (others[mid - 1] + others[mid]) / 2, 2)
+        usual = _median(others) if len(others) >= MIN_OTHERS else None
+        # Its instrument's other sessions, to compare it with (the session
+        # page's Sound quality section): each one's measurements and rating.
+        peers = []
+        for n, v in sorted(everything.items()):
+            if n == name or v.get("instrument") != instrument:
+                continue
+            q = quality(v, usual)
+            peers.append({"name": n, "lufs": v.get("lufs"), "noise_db": v.get("noise_db"), "peak_db": q["peak_db"],
+                          "clip_places": q["clip_places"], "rating": q["rating"]})
         return {**levels, "usual_lufs": usual,
+                "usual_noise_db": _median([p["noise_db"] for p in peers if p["noise_db"] is not None]),
+                "usual_peak_db": _median([p["peak_db"] for p in peers if p["peak_db"] is not None]),
+                "quality": quality(levels, usual), "peers": peers,
                 "problems": assess(levels, usual, len(others), instrument or "this instrument")}
 
     def reports(self) -> dict[str, dict]:
