@@ -101,8 +101,9 @@ Browser UI:
     GET  /takes/<filename>/video  a take's video (as the API route above)
     POST /pairing/<id>/approve|deny,  POST /clients/<id>/revoke
     POST /sessions/<name>/delete  delete a session and the takes it filed (store.py's delete_session)
-    POST /sessions/<name>/inset-crop  {"file", "crop": {x, y, w, h} or null}: how a camera is zoomed
-                                 as a stream inset (inset_crops.py)
+    POST /sessions/<name>/framing  {"file", "framing": {"crop": {x, y, w, h} or null, "center": {x, y}
+                                 or null} or null}: how a camera is framed as a stream inset (framing.py)
+    POST /cameras/<id>/framing   {"framing"}: a phone's framing for this setup (framing.py)
 """
 
 from __future__ import annotations
@@ -388,9 +389,9 @@ class _Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self._json({"state": "failed", "error": str(e)}, HTTPStatus.BAD_REQUEST)
                 return self._json(status)
-            if m := re.fullmatch(r"/sessions/([^/]+)/inset-crop", path):
-                # A camera's rectangle for the stream's insets (inset_crops.py).
-                from . import inset_crops
+            if m := re.fullmatch(r"/sessions/([^/]+)/framing", path):
+                # A camera's framing for the stream's insets (framing.py).
+                from . import framing
                 from .cameras import session_cameras
                 name = m.group(1)
                 data = vault.read_session_log(name)
@@ -402,11 +403,28 @@ class _Handler(BaseHTTPRequestHandler):
                 if file not in {c.path.name for c in session_cameras(directory, data)}:
                     return self._json({"error": f"{file!r} isn't one of this session's cameras"}, HTTPStatus.BAD_REQUEST)
                 try:
-                    crops = inset_crops.save(directory, file, body.get("crop"))
-                except inset_crops.CropError as e:
+                    saved = framing.save_session(directory, framing.camera_key(data, file), body.get("framing"))
+                except framing.FramingError as e:
                     return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
-                log(f"Inset framing of {file} in {name} {'set' if file in crops else 'cleared'} via web UI from {self.ip}")
-                return self._json({"crop": crops.get(file)})
+                log(f"Inset framing of {file} in {name} {'set' if saved else 'cleared'} via web UI from {self.ip}")
+                return self._json({"framing": saved})
+            if m := re.fullmatch(r"/cameras/([^/]+)/framing", path):
+                # A phone's framing for this setup (framing.py): kept for
+                # the session it's recording now, if any, and those it
+                # starts next.
+                from . import framing
+                device = m.group(1)
+                try:
+                    saved = framing.set_phone(vault.root, device, self._read_json().get("framing"))
+                except framing.FramingError as e:
+                    return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                sessions = [sid for sid, d in self.server.camera_hub.recording() if d == device]
+                for sid in sessions:
+                    framing.save_session(vault.session_dir(sid), device,
+                                         {"crop": saved["crop"], "center": saved["center"]} if saved else None)
+                log(f"Inset framing of phone {device} {'set' if saved else 'cleared'} via web UI from {self.ip}"
+                    + (f"; and for session {', '.join(sessions)}" if sessions else ""))
+                return self._json({"framing": saved, "sessions": sessions})
             if m := re.fullmatch(r"/sessions/([^/]+)/delete", path):
                 name = m.group(1)
                 if vault.read_session_log(name) is None and not vault.session_dir(name).is_dir():
@@ -475,8 +493,10 @@ class _Handler(BaseHTTPRequestHandler):
                               {"Cache-Control": "max-age=86400"})
         if path == "/cameras/data":
             hub = self.server.camera_hub
+            from . import framing
             return self._json({"cameras": hub.cameras(), "nodes": hub.nodes(), "streams": hub.streams(),
-                               "recording": [{"session": s, "device_id": d} for s, d in hub.recording()]})
+                               "recording": [{"session": s, "device_id": d} for s, d in hub.recording()],
+                               "framing": framing.phones(vault.root), "setup_hours": framing.SETUP_S / 3600})
         if m := re.fullmatch(r"/cameras/([^/]+)/preview\.jpg", path):
             jpeg = self.server.camera_hub.preview(m.group(1))
             if not jpeg:

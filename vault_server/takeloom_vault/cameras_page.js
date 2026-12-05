@@ -113,11 +113,15 @@
         if (!box) {
           box = document.createElement("div");
           box.id = id;
-          box.innerHTML = "<img style='width:100%;aspect-ratio:16/9;object-fit:contain;background:#000;border-radius:6px'><p class='small'></p><div class='lensbox'></div>";
+          box.innerHTML = "<div class='frbox'></div><p class='small'></p><div class='lensbox'></div>";
+          // Its picture is where it's framed for the stream's insets (framing.js).
+          box.frame = Framing.phoneCard(c.device_id, null);
+          box.querySelector(".frbox").appendChild(box.frame.el);
           el.appendChild(box);
         }
         var s = c.status || {};
-        box.querySelector("img").src = "/cameras/" + encodeURIComponent(c.device_id) + "/preview.jpg?" + Date.now();
+        box.frame.img.src = "/cameras/" + encodeURIComponent(c.device_id) + "/preview.jpg?" + Date.now();
+        box.frame.update(j);
         box.querySelector("p").innerHTML = "<b>" + esc(labels[device] || c.client_name) + "</b>" + (device === program ? " <span class='pill'>● on the stream</span>" : "") +
           " <span class='muted'>" + esc(c.client_name) + " · " + esc(c.ip) + " · app " + esc(c.app_version) + "</span><br>" +
           (s.width ? esc(s.width + "×" + s.height + " " + (s.fps || "") + " fps") : "") + batteryText(device, s) +

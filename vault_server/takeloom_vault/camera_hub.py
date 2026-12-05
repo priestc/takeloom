@@ -737,6 +737,14 @@ class CameraHub:
             self._log(f"Refused to record {device_id} for {session_id!r}: {e}")
             return
         self._register(session_id, device_id, live_file, upload_file)
+        # Its framing for the stream's insets, as set up on the Cameras or
+        # Streaming page for this setup (framing.py).
+        try:
+            from . import framing
+            if framing.session_started(self.vault.root, directory, device_id):
+                self._log(f"Inset framing of {device_id} for this setup kept for session {session_id}")
+        except Exception as e:  # noqa: BLE001 — never in the way of recording
+            self._log(f"Couldn't keep {device_id}'s inset framing for {session_id}: {type(e).__name__}: {e}")
         if live_file:
             def first(pts_ns: int) -> None:
                 with self._lock:

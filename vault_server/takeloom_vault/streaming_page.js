@@ -264,11 +264,31 @@
         btn.textContent = on ? "Shown on the stream" : "Show on the stream";
         btn.disabled = on || !node;
         btn.classList.toggle("on", on);
+        frameCamera(c, labels[device] || c.client_name, pictures, j);
       });
       Array.prototype.slice.call(el.children).forEach(function (b) {
         if (b.id && !j.cameras.some(function (c) { return "stc-" + c.device_id.replace(/[^\w-]/g, "_") === b.id; })) el.removeChild(b);
       });
+      Array.prototype.slice.call($("st-framing").children).forEach(function (b) {
+        if (b.id && !j.cameras.some(function (c) { return "stf-" + c.device_id.replace(/[^\w-]/g, "_") === b.id; })) b.remove();
+      });
     }).catch(function () {}).then(function () { setTimeout(loadCameras, streaming ? 5000 : 2000); });
+  }
+
+  // Each phone's framing for the insets, for this setup (framing.js).
+  function frameCamera(c, name, pictures, data) {
+    var id = "stf-" + c.device_id.replace(/[^\w-]/g, "_"), box = $(id);
+    if (!box) {
+      box = document.createElement("div");
+      box.id = id;
+      box.frame = Framing.phoneCard(c.device_id, name);
+      box.appendChild(box.frame.el);
+      $("st-framing").appendChild(box);
+      pictures = true;
+    }
+    box.frame.title(name);
+    if (pictures) box.frame.img.src = "/cameras/" + encodeURIComponent(c.device_id) + "/preview.jpg?" + Date.now();
+    box.frame.update(data);
   }
 
   // --- what's going out ---

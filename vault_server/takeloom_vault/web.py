@@ -339,8 +339,25 @@ def _video_column(statuses: list[dict], has_video: bool) -> str:
     return ("▶ " if has_video else "") + "".join(marks)
 
 
+def _framing_warning(vault: Vault, name: str, directory: Path, data: dict) -> str:
+    """A ⚠ after a session on the list if a camera of it has no center
+    point for the stream's insets (framing.py)."""
+    from .cameras import session_cameras
+    from .framing import missing_centers
+    try:
+        missing = missing_centers(directory, data, session_cameras(directory, data))
+    except Exception:  # noqa: BLE001 — the list still shows
+        return ""
+    if not missing:
+        return ""
+    tip = "No inset center point for " + ", ".join(missing) + ": set it on the session's page"
+    return (f" <a href='/sessions/{quote(name)}#framing' title='{escape(tip)}' "
+            "style='color:#d97a00;text-decoration:none;font-weight:600'>⚠</a>")
+
+
 def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequest]) -> str:
     rows = []
+    unframed = 0
     for name, data in sorted(
         logs.items(), key=lambda kv: (kv[1].get("events") or [{}])[0].get("wall_time", ""), reverse=True,
     ):
@@ -350,10 +367,13 @@ def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequ
         statuses = camera_statuses(directory, data)
         takes = _take_count(data)
         tracks = _track_names(data)
+        warning = _framing_warning(vault, name, directory, data) if has_video else ""
+        unframed += bool(warning)
         rows.append(
-            "<tr><td><a href='/sessions/{q}'>{date}</a></td><td>{project}</td><td>{instrument}</td>"
+            "<tr><td><a href='/sessions/{q}'>{date}</a>{framing}</td><td>{project}</td><td>{instrument}</td>"
             "<td>{duration}</td><td>{songs}</td><td>{takes}</td><td>{video}</td><td class='muted small'>{size}</td></tr>".format(
                 q=quote(name),
+                framing=warning,
                 date=escape(_format_date(events[0]["wall_time"]) if events else name),
                 project=escape(data.get("project", "")),
                 instrument=escape(data.get("instrument", "")),
@@ -369,6 +389,10 @@ def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequ
         "<th>Takes</th><th>Video</th><th>Size</th></tr>" + "".join(rows) + "</table>"
         if rows else "<p class='muted'>No sessions in the vault yet.</p>"
     )
+    if unframed:
+        table = ("<p class='muted small'><span style='color:#d97a00;font-weight:600'>⚠</span> A camera of that "
+                 "session has no center point for the live stream's insets: set it on the session's page, in "
+                 f"Inset framing ({unframed} session{'s' if unframed != 1 else ''}).</p>" + table)
     refresh = "<meta http-equiv='refresh' content='5'>" if pending else ""
     return page("Sessions", refresh + _pairing_banner(pending) + f"<h1>Sessions <span class='muted small'>{len(rows)}</span></h1>" + table)
 
@@ -831,108 +855,42 @@ def timeline_editor(titles: list[str], plan: dict | None, status: dict, availabl
     )
 
 
-_INSET_FRAMING_JS = r"""
-(function(){
-  var MIN = 0.05;
-  function clamp(v){ return Math.max(0, Math.min(1, v)); }
-  document.querySelectorAll('.ifr').forEach(function(card){
-    var pic = card.querySelector('.ifr-pic'), video = pic.querySelector('video'),
-        sel = pic.querySelector('.ifr-sel'), seek = card.querySelector('.ifr-seek'),
-        msg = card.querySelector('.ifr-msg'), clear = card.querySelector('.ifr-clear'),
-        crop = JSON.parse(card.dataset.crop || 'null'), drag = null;
-    function show(c){
-      clear.disabled = !crop;
-      if (!c) { sel.style.display = 'none'; return; }
-      sel.style.display = 'block';
-      sel.style.left = (c.x * 100) + '%'; sel.style.top = (c.y * 100) + '%';
-      sel.style.width = (c.w * 100) + '%'; sel.style.height = (c.h * 100) + '%';
-    }
-    function save(c){
-      msg.textContent = 'Saving…';
-      fetch(card.dataset.url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                               body: JSON.stringify({file: card.dataset.file, crop: c})})
-        .then(function(r){ return r.json().then(function(j){ if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
-        .then(function(j){ crop = j.crop; show(crop);
-                           msg.textContent = crop ? 'Saved: insets show only this rectangle.' : 'Saved: insets show the whole picture.'; })
-        .catch(function(e){ show(crop); msg.textContent = 'Not saved: ' + e.message; });
-    }
-    function at(e){
-      var r = pic.getBoundingClientRect();
-      return {x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height)};
-    }
-    pic.addEventListener('pointerdown', function(e){
-      e.preventDefault();
-      pic.setPointerCapture(e.pointerId);
-      var p = at(e);
-      if (crop && p.x > crop.x && p.x < crop.x + crop.w && p.y > crop.y && p.y < crop.y + crop.h)
-        drag = {move: true, from: p, orig: crop, c: crop};
-      else
-        drag = {move: false, from: p, c: null};
-    });
-    pic.addEventListener('pointermove', function(e){
-      if (!drag) return;
-      var p = at(e), c;
-      if (drag.move) {
-        var o = drag.orig;
-        c = {x: clamp(Math.min(1 - o.w, o.x + p.x - drag.from.x)), y: clamp(Math.min(1 - o.h, o.y + p.y - drag.from.y)), w: o.w, h: o.h};
-      } else {
-        c = {x: Math.min(p.x, drag.from.x), y: Math.min(p.y, drag.from.y),
-             w: Math.abs(p.x - drag.from.x), h: Math.abs(p.y - drag.from.y)};
-      }
-      drag.c = c; show(c);
-    });
-    function end(){
-      if (!drag) return;
-      var c = drag.c; drag = null;
-      if (c && c.w >= MIN && c.h >= MIN) save(c);
-      else { show(crop); if (c) msg.textContent = 'Too small: drag a bigger rectangle.'; }
-    }
-    pic.addEventListener('pointerup', end);
-    pic.addEventListener('pointercancel', end);
-    clear.addEventListener('click', function(){ save(null); });
-    seek.addEventListener('input', function(){
-      if (video.duration) video.currentTime = video.duration * seek.value / 1000;
-    });
-    video.addEventListener('loadedmetadata', function(){
-      if (video.duration) { video.currentTime = video.duration * 0.1; seek.value = 100; }
-    });
-    show(crop);
-  });
-})();
-"""
+_FRAMING_JS = Path(__file__).with_name("framing.js")
 
 
-def _inset_framing(name: str, rel: str, cameras) -> str:
-    """A rectangle to draw over each camera: how much of it a stream inset
-    shows of a take it recorded (inset_crops.py; insets.py)."""
-    from .inset_crops import load
-    crops = load(cameras[0].path.parent)
-    url = f"/sessions/{quote(name, safe='')}/inset-crop"
-    cards = "".join(
-        f"<div class='ifr' data-file='{escape(cam.path.name)}' data-url='{escape(url)}' "
-        f"data-crop='{escape(json.dumps(crops.get(cam.path.name)))}'>"
-        f"<div class='small'><b>{escape(cam.title)}</b></div>"
-        f"<div class='ifr-pic'><video src='{_media_url(rel + '/' + cam.path.name)}' preload='metadata' muted playsinline></video>"
-        "<div class='ifr-sel'></div></div>"
-        "<input class='ifr-seek' type='range' min='0' max='1000' value='0' title='Find a frame to frame it by'>"
-        "<div class='small'><button class='ifr-clear'>Whole picture</button> <span class='ifr-msg muted'></span></div>"
-        "</div>"
-        for cam in cameras
-    )
+def _script_json(value) -> str:
+    """`value` as JSON that's safe inside a <script>."""
+    return json.dumps(value).replace("</", "<\\/")
+
+
+def _inset_framing(name: str, rel: str, data: dict, cameras) -> str:
+    """Each camera's framing for the stream's insets (framing.py), over
+    its recording: a center point and a rectangle."""
+    from .framing import camera_key, load_session
+    framings = load_session(cameras[0].path.parent)
+    cams = [{"title": cam.title, "file": cam.path.name, "src": _media_url(rel + "/" + cam.path.name),
+             "framing": framings.get(camera_key(data, cam.path.name))} for cam in cameras]
+    url = f"/sessions/{quote(name, safe='')}/framing"
     return (
-        "<h2>Inset framing</h2>"
-        "<p class='muted small'>When a take from this session is shown as an inset on the live stream, "
-        "it's zoomed into the rectangle drawn on its camera here. Drag over a camera to draw one, drag "
-        "inside it to move it; the slider finds a frame to frame it by. It's saved as soon as it's drawn, "
-        "and a stream that's on picks it up within a second. If the inset's box is a different shape, "
-        "the rectangle's middle is shown.</p>"
-        "<style>.ifr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:1em}"
-        ".ifr-pic{position:relative;overflow:hidden;background:#000;border-radius:4px;touch-action:none;"
-        "cursor:crosshair;user-select:none;margin:.3em 0}"
-        ".ifr-pic video{display:block;width:100%;height:auto;pointer-events:none}"
-        ".ifr-sel{position:absolute;display:none;border:2px solid #fff;box-sizing:border-box;cursor:move;"
-        "box-shadow:0 0 0 9999px rgba(0,0,0,.55)}.ifr-seek{width:100%}</style>"
-        f"<div class='ifr-grid'>{cards}</div><script>{_INSET_FRAMING_JS}</script>"
+        "<h2 id='framing'>Inset framing</h2>"
+        "<p class='muted small'>How each camera's takes from this session look as insets on the live stream. "
+        "<span id='fr-help'></span> A stream that's on picks it up within a second. The Cameras and Streaming "
+        "pages frame the phones the same way as they're set up, for the sessions recorded next.</p>"
+        "<div id='fr-cards' style='display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:1em'></div>"
+        f"<script>{_FRAMING_JS.read_text()}</script>"
+        "<script>(function(){"
+        f"var CAMS={_script_json(cams)},URL={_script_json(url)};"
+        "document.getElementById('fr-help').textContent=Framing.HELP;"
+        "var box=document.getElementById('fr-cards');"
+        "CAMS.forEach(function(c){"
+        "var v=document.createElement('video');v.src=c.src;v.preload='metadata';v.muted=true;v.playsInline=true;"
+        "var seek=document.createElement('input');seek.type='range';seek.min=0;seek.max=1000;seek.value=100;"
+        "seek.style.width='100%';seek.title='Find a frame to frame it by';"
+        "seek.oninput=function(){if(v.duration)v.currentTime=v.duration*seek.value/1000;};"
+        "v.addEventListener('loadedmetadata',function(){if(v.duration)v.currentTime=v.duration*0.1;});"
+        "box.appendChild(Framing.card({title:c.title,media:v,value:c.framing,extra:seek,save:function(f){"
+        "return Framing.post(URL,{file:c.file,framing:f}).then(function(j){return j.framing;});}}).el);"
+        "});})();</script>"
     )
 
 
@@ -1002,9 +960,9 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
 
     if statuses:
         parts.append(_camera_status_table(statuses))
-    framing = session_cameras(directory, data) if has_video else []
-    if framing:
-        parts.append(_inset_framing(name, rel, framing))
+    framed = session_cameras(directory, data) if has_video else []
+    if framed:
+        parts.append(_inset_framing(name, rel, data, framed))
 
     # One row per play-through of a song: where its recording started, in
     # the session video's own timeline. session_video.mp4 is muxed against
@@ -1215,8 +1173,14 @@ def cameras_page(pending: list[PairingRequest]) -> str:
         "which one the live stream shows. <span id='cm-status'></span></p>"
         + _node_picker("cm") +
         "<p id='cm-program'></p>"
-        "<div id='cams' style='display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:1em'></div>"
+        "<p class='muted small'><b>Inset framing:</b> how a phone's takes look as insets on the live stream, set "
+        "for each setup of the tripods, over its picture below. <span id='fr-help'></span> It's kept for the "
+        "session the phone is recording and those it starts in the next 12 hours; a session's own page can "
+        "change it afterwards.</p>"
+        "<div id='cams' style='display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:1em'></div>"
         "<h2>Recording nodes</h2><p id='nodes' class='muted'></p>"
+        f"<script>{_FRAMING_JS.read_text()}</script>"
+        "<script>document.getElementById('fr-help').textContent=Framing.HELP;</script>"
         f"<script>{_CAMERAS_JS.read_text()}</script>"
     )
     return page("Cameras", body)
@@ -1288,6 +1252,13 @@ def streaming_page(pending: list[PairingRequest]) -> str:
         "<button data-layout='clear'>None</button></p>"
         "<table class='small' style='width:auto'><thead><tr><th>#</th><th>Shows</th><th>Left</th><th>Top</th>"
         "<th>Width</th><th>Height</th><th></th></tr></thead><tbody id='st-boxes'></tbody></table>"
+        "<h3 id='framing'>Framing each camera</h3>"
+        "<p class='muted small'>How each phone's takes look in an inset, set for each setup of the tripods. "
+        "<span id='fr-help'></span> It's kept for the session the phone is recording and those it starts in the "
+        "next 12 hours; a session's own page can change it afterwards.</p>"
+        "<div id='st-framing' style='display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:1em'></div>"
+        f"<script>{_FRAMING_JS.read_text()}</script>"
+        "<script>document.getElementById('fr-help').textContent=Framing.HELP;</script>"
         "<h2>Where it goes</h2>"
         "<table class='st-form'>"
         "<tr><td>YouTube stream key</td><td><input type='password' id='st-key' autocomplete='off'> "

@@ -24,7 +24,8 @@ fast as the stream needs it; a jump in the song (back to the start,
 another song) starts it again from the new place.
 
 Each camera can be zoomed into: a rectangle drawn over it on its
-session's page (inset_crops.py) is all of it that's shown, filling the box.
+Each camera is framed per session (framing.py): a box shows as much of
+the camera's rectangle as fits its shape, around its center point.
 
 The composite is drawn on the program camera's JPEG (Pillow) just
 before it's written to the stream's ffmpeg: a frame with no insets to
@@ -41,7 +42,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import inset_crops, streaming
+from . import framing, streaming
 
 FPS = 30
 _BEHIND_S = 0.4      # a decoder this far behind where it should be starts again there
@@ -137,25 +138,25 @@ class _Take:
         self.camera = camera
         self.decoder: _Decoder | None = None
         self.end_s: float | None = None
-        # The rectangle drawn over this camera on its session's page
-        # (inset_crops.py): reread when it changes, even mid-song.
-        self._crops_dir = camera.path.parent
-        self._crops_mtime = -1.0
+        # The camera's framing in its session (framing.py): reread when it
+        # changes, even mid-song.
+        self._dir = camera.path.parent
+        self._mtime = -1.0
         self._checked_at = 0.0
-        self.zoom = ""
+        self._framing: dict | None = None
 
-    def _check_zoom(self) -> None:
+    def _check_framing(self) -> None:
         now = time.monotonic()
         if now - self._checked_at < _RELOAD_S:
             return
         self._checked_at = now
-        m = inset_crops.mtime(self._crops_dir)
-        if m == self._crops_mtime:
+        m = framing.mtime(self._dir)
+        if m == self._mtime:
             return
-        self._crops_mtime = m
-        zoom = inset_crops.ffmpeg_filter(inset_crops.load(self._crops_dir).get(self.camera.path.name))
-        if zoom != self.zoom:
-            self.zoom = zoom
+        self._mtime = m
+        f = framing.for_file(self._dir, self.camera.path.name)
+        if f != self._framing:
+            self._framing = f
             if self.decoder is not None:
                 self.decoder.stop()
                 self.decoder = None
@@ -164,7 +165,7 @@ class _Take:
         file_t = self.camera.file_time(song_t)
         if file_t < 0 or (self.end_s is not None and file_t > self.end_s):
             return None
-        self._check_zoom()
+        self._check_framing()
         d = self.decoder
         if d is not None and (d.w, d.h) != (w, h):
             d.stop()
@@ -182,7 +183,8 @@ class _Take:
                     return None
         if d is None:
             # From a little ahead: by then it's seeked and decoding.
-            d = self.decoder = _Decoder(self.camera.path, file_t + _LEAD_S, w, h, self.zoom)
+            d = self.decoder = _Decoder(self.camera.path, file_t + _LEAD_S, w, h,
+                                             framing.ffmpeg_filter(self._framing, w, h))
         return d.frame_at(file_t)
 
     def stop(self) -> None:
