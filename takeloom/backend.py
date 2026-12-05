@@ -1696,6 +1696,7 @@ class _ActiveSession:
     session_video_raw: Path | None = None
     session_mix_flac: Path | None = None
     stream_switcher: object | None = None  # phone_camera/vault_stream.py's VaultStream, when streaming
+    level_watch: object | None = None  # audio/level_watch.py's: the gain set too high or low
     # Each song's other takes as the stream's insets name them (_stream_playback_state), by song.
     stream_takes: dict = field(default_factory=dict)
     youtube_broadcast_id: str | None = None  # set when a titled broadcast was created/bound for this session
@@ -5570,6 +5571,8 @@ class LocalBackend(Backend):
         orphaned, take-less session behind. Called with self._record_lock
         held."""
         self._active_session = None
+        if session.level_watch is not None:
+            session.level_watch.stop()
         session.engine.set_on_song_end(None)
         session.engine.set_stream_sink(None)
         session.engine.stop()
@@ -7325,9 +7328,24 @@ class LocalBackend(Backend):
         if stream_switcher is not None:
             session = self._active_session
             stream_switcher.set_playback_source(lambda: self._stream_playback_state(session))
+        self._start_level_watch(self._active_session)
         self._log_session_event("session_start", f"instrument={inst.full_name}")
         if cameras:
             self._log_program_camera(self._active_session, self._resolve_program_camera(cameras), cameras)
+
+    def _start_level_watch(self, session: "_ActiveSession") -> None:
+        """Say so, in the headphones and on the Stream Deck, if the input
+        clips or a song's being played with the gain far too low
+        (audio/level_watch.py)."""
+        from .audio.level_watch import LevelWatch
+
+        def alert(kind: str, text: str) -> None:
+            self._emit("level_alert", {"kind": kind, "status": text})
+            self._emit("recording_status", {"status": "⚠ " + text})
+
+        watch = LevelWatch(session.engine, lambda: session.playing and session.engine.mixer.is_playing, alert)
+        session.level_watch = watch
+        watch.start()
 
     def end_session(self) -> None:
         self._end_session(missing_ok=False)
@@ -7358,6 +7376,8 @@ class LocalBackend(Backend):
             self._commit_instrument_pitch_locked(session, self.get_config())
             self._log_session_event("session_end", frame=session.engine.session_frames)
             self._active_session = None
+            if session.level_watch is not None:
+                session.level_watch.stop()
 
             session.engine.set_on_song_end(None)
             session.engine.set_stream_sink(None)

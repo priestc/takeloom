@@ -1708,6 +1708,10 @@ class RecordFrame(ttk.Frame):
         )
 
     def _handle_backend_event(self, event: str, data: dict) -> None:
+        if event == "level_alert":
+            # The input clipping, or played far too quietly (audio/level_watch.py).
+            self.streamdeck_emulator.show_alert(data.get("status") or "")
+            return
         if event == "recording_status":
             if "status" in data:
                 self.status_var.set(data["status"])

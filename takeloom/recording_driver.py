@@ -574,6 +574,11 @@ class RecordingDeckDriver:
             # From this deck's own Voice key, the Record page's "Sound"
             # picker, or a keyboard's own voice button.
             self._refresh_voice()
+        elif event == "level_alert":
+            # The input clipping, or played far too quietly (audio/level_watch.py):
+            # also said in the headphones.
+            self._log(data.get("status") or "")
+            self.streamdeck.show_level_alert(data.get("status") or "")
         elif event == "monitoring_mode_changed":
             # Fired by set_monitoring_mode() from any client (this deck's
             # own "m" key, the Tk UI's radio toggle, or a Remote client) —

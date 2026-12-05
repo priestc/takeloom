@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from typing import Callable
 
 from .instrument_colors import color_for_label, hex_to_rgb
@@ -520,9 +521,12 @@ def _paint_key_face(
     font = None
     if label:
         font = _load_font(label_px)
-        lines = [label]
-        if label_px > 11 and " " in label and draw.textlength(label, font=font) > w - 4:
-            lines = label.split(" ", 1)
+        if "\n" in label:  # already split (the monitor toggle's "Live\nMonitor")
+            lines = label.split("\n", 1)
+        else:
+            lines = [label]
+            if label_px > 11 and " " in label and draw.textlength(label, font=font) > w - 4:
+                lines = label.split(" ", 1)
         while label_px > 9 and max(draw.textlength(t, font=font) for t in lines) > w - 4:
             label_px -= 1
             font = _load_font(label_px)
@@ -645,6 +649,9 @@ class StreamDeckController:
         # line. Only drawn while no track is loaded, i.e. between sessions,
         # in the title row it would otherwise leave empty.
         self._touchscreen_status_line: str | None = None
+        # A level alert (audio/level_watch.py: "Clipping detected"), over
+        # the top of the touchscreen until the time.monotonic() it's for.
+        self._touchscreen_alert: tuple[str, float] | None = None
         # Only set when a device was actually found but failed to open/
         # configure — "no device plugged in" (the common case for anyone
         # without a Stream Deck) deliberately leaves this unset, so callers
@@ -1012,6 +1019,29 @@ class StreamDeckController:
         with self._lock:
             self._update_touchscreen()
 
+    def show_level_alert(self, text: str, seconds: float = 8.0) -> None:
+        """A red banner across the top of the touchscreen for `seconds`
+        (dial decks only): the input clipping, or played far too quietly
+        (audio/level_watch.py). Drawn as part of the touchscreen, so the
+        progress bar's updates don't wipe it."""
+        self._touchscreen_alert = (text, time.monotonic() + seconds)
+        if not self.connected or not self._has_dials:
+            return
+        with self._lock:
+            self._update_touchscreen()
+        timer = threading.Timer(seconds + 0.1, self._clear_level_alert)
+        timer.daemon = True
+        timer.start()
+
+    def _clear_level_alert(self) -> None:
+        alert = self._touchscreen_alert
+        if alert is None or time.monotonic() < alert[1]:
+            return  # a newer one's still up
+        self._touchscreen_alert = None
+        if self.connected and self._has_dials:
+            with self._lock:
+                self._update_touchscreen()
+
     def update_monitoring_mode(self, mode: str) -> None:
         """Redraw the monitor-mode toggle key (index 3) to reflect the
         current Production/Recording monitoring mode (see
@@ -1144,7 +1174,14 @@ class StreamDeckController:
             w, h = img.size  # 800×100
             section_w = w // 4
 
-            if self._touchscreen_track_name:
+            alert = self._touchscreen_alert
+            if alert is not None and time.monotonic() < alert[1]:
+                # Over the song title: the one thing to act on right now.
+                draw.rectangle([0, 0, w, int(h * 0.40)], fill=(176, 0, 32))
+                font = _load_font(22)
+                draw.text((w // 2, int(h * 0.20)), _fit_text(draw, alert[0], font, w - 20),
+                          anchor="mm", font=font, fill="white")
+            elif self._touchscreen_track_name:
                 draw.text((w // 2, int(h * 0.20)), self._touchscreen_track_name, anchor="mm",
                           font=_load_font(22), fill="white")
             elif self._touchscreen_status_line:

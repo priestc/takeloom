@@ -89,7 +89,27 @@ class StreamDeckEmulator(ttk.Frame):
             button.grid(row=row, column=col, padx=scaled_px(3), pady=scaled_px(3))
             self._buttons[idx] = button
 
+        # A level alert (audio/level_watch.py), as the real deck's
+        # touchscreen shows it: under the keys, for a few seconds.
+        self._alert = tk.Label(self, text="", bg="#b00020", fg="white", font=("TkDefaultFont", _LABEL_PX, "bold"),
+                               padx=scaled_px(8), pady=scaled_px(4))
+        self._alert.grid(row=max(_ALL_KEY_INDICES) // _COLS + 1, column=0, columnspan=_COLS, sticky="ew",
+                         pady=(scaled_px(4), 0))
+        self._alert.grid_remove()
+        self._alert_job: str | None = None
+
         self._redraw()
+
+    def show_alert(self, text: str, seconds: float = 8.0) -> None:
+        self._alert.configure(text="⚠ " + text)
+        self._alert.grid()
+        if self._alert_job is not None:
+            self.after_cancel(self._alert_job)
+        self._alert_job = self.after(int(seconds * 1000), self._hide_alert)
+
+    def _hide_alert(self) -> None:
+        self._alert_job = None
+        self._alert.grid_remove()
 
     def _key_char_for(self, idx: int) -> str:
         buttons = self._current_buttons()

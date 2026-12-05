@@ -17,6 +17,10 @@ from .synth import Synth
 from .devices import match_device_rate_settings
 
 _DROPOUT_REPORT_SECONDS = 5.0
+# A sample this near full scale has clipped (the vault's levels.py: 32760/32768).
+CLIP_LEVEL = 0.9995
+# Blocks of input level kept for level_watch.py: over a minute at 512-frame blocks.
+_LEVEL_RING = 8192
 
 
 class AudioEngine:
@@ -139,6 +143,17 @@ class AudioEngine:
         self._worst_dur = 0.0
         self._peak_level: float = 0.0
         self._backing_peak_level: float = 0.0
+        # The input's level, block by block, for level_watch.py (watching
+        # for a gain set too high or low while a session records): each
+        # block's peak and mean square in a ring, and every sample that's
+        # hit full scale counted. Single writer (the callback).
+        self._levels_peak = np.zeros(_LEVEL_RING, dtype=np.float32)
+        self._levels_ms = np.zeros(_LEVEL_RING, dtype=np.float32)
+        self._levels_count = 0
+        self._clipped_samples = 0
+        # A spoken cue (level_watch.py's "Clipping detected") playing into
+        # the headphones only: [samples, position], or None.
+        self._cue: list | None = None
         self._on_song_end: Callable[[], None] | None = None
         self._stream_sink: Callable[[np.ndarray], None] | None = None
         self._instrument_sink: Callable[[np.ndarray], None] | None = None
@@ -157,6 +172,30 @@ class AudioEngine:
     @property
     def peak_level(self) -> float:
         return self._peak_level
+
+    @property
+    def clipped_samples(self) -> int:
+        """Input samples at full scale (CLIP_LEVEL) since the engine started."""
+        return self._clipped_samples
+
+    def level_history(self, seconds: float) -> tuple[np.ndarray, np.ndarray]:
+        """The input's last `seconds` (at most the ring's), block by block:
+        (peaks, mean squares), oldest first."""
+        blocks = max(1, int(seconds * self.sample_rate / max(1, self.buffer_size)))
+        count = self._levels_count
+        n = min(blocks, count, _LEVEL_RING)
+        idx = (np.arange(count - n, count) % _LEVEL_RING) if n else np.zeros(0, dtype=int)
+        return self._levels_peak[idx].copy(), self._levels_ms[idx].copy()
+
+    @property
+    def level_blocks(self) -> int:
+        """Blocks measured so far (level_history's), to tell new ones from old."""
+        return self._levels_count
+
+    def play_cue(self, samples: np.ndarray) -> None:
+        """Play mono float32 `samples` (at this engine's rate) into the
+        headphones, once, over whatever else is playing there."""
+        self._cue = [np.asarray(samples, dtype=np.float32).reshape(-1), 0]
 
     @property
     def backing_peak_level(self) -> float:
@@ -391,7 +430,15 @@ class AudioEngine:
 
         # Update peak level for VU meter — reflects the raw input actually
         # being captured, same reasoning as recording it raw above.
-        self._peak_level = float(np.max(np.abs(mono)))
+        level = np.abs(mono)
+        self._peak_level = float(np.max(level))
+        if self.synth is None:  # a synth's level is its own, not a gain knob's
+            i = self._levels_count % _LEVEL_RING
+            self._levels_peak[i] = self._peak_level
+            self._levels_ms[i] = float(np.dot(mono[:, 0], mono[:, 0])) / max(1, frames)
+            self._levels_count += 1
+            if self._peak_level >= CLIP_LEVEL:
+                self._clipped_samples += int(np.count_nonzero(level >= CLIP_LEVEL))
         if self._instrument_sink:
             self._instrument_sink(mono)
 
@@ -441,6 +488,18 @@ class AudioEngine:
             np.clip(heard, -1.0, 1.0, out=heard)
         else:
             heard, instrument_out = mix[:, :self.mix_channels], None
+
+        cue = self._cue
+        if cue is not None:
+            # Headphones only: never the recordings, the stream or the speakers.
+            part = cue[0][cue[1]:cue[1] + frames]
+            cue[1] += len(part)
+            if len(part):
+                heard = heard.copy()
+                heard[:len(part)] += part[:, None]
+                np.clip(heard, -1.0, 1.0, out=heard)
+            if cue[1] >= len(cue[0]) and self._cue is cue:
+                self._cue = None
 
         if self.speaker_channels is None:
             outdata[:] = heard
