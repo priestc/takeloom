@@ -180,9 +180,10 @@ var Framing = (function () {
                "records now don't get it. Set it again (or click Clear) for this one.</span>";
       }
       var left = entry ? Math.max(0, hours - (Date.now() / 1000 - entry.at) / 3600) : hours;
-      return head + "Framed " + (entry ? ago(entry.at) : "just now") +
-             (session ? "; kept for the session it's recording (" + session.replace(/</g, "&lt;") + ")" : "") +
-             " and any it starts in the next " + (left >= 1.5 ? Math.round(left) + " hours" : Math.round(left * 60) + " min") + ".";
+      var within = left >= 1.5 ? Math.round(left) + " hours" : Math.round(left * 60) + " min";
+      return head + "Framed " + (entry ? ago(entry.at) : "just now") + ": kept for " +
+             (session ? "the session it's recording (" + session.replace(/</g, "&lt;") + ") and any" : "the sessions") +
+             " it starts recording in the next " + within + ".";
     }
     var c = card({
       title: title, media: img, value: null, describe: describePhone,
