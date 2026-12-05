@@ -274,6 +274,22 @@ class VaultClient:
             return None
         return data if isinstance(data, dict) and "server" in data else None
 
+    def session_levels(self, session_dir_name: str, timeout: float = 300.0) -> dict | None:
+        """How loud a session was recorded, its normalization in the vault's
+        mixer and any problems with it, with advice (the vault's levels.py:
+        {"lufs", "gain_db", "problems": [{"kind", "title", "detail",
+        "advice"}], ...}). The vault measures it first if it hasn't, which
+        can take a minute on a long session. None if it couldn't (no takes,
+        an older vault, unreachable)."""
+        path = f"/api/sessions/{quote(session_dir_name, safe='')}/levels"
+        try:
+            with self._request("GET", path, timeout=timeout) as resp:
+                data = json.loads(resp.read() or b"{}")
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+        levels = data.get("levels") if isinstance(data, dict) else None
+        return levels if isinstance(levels, dict) else None
+
     def set_youtube(self, data: dict) -> None:
         """Give the vault this machine's YouTube account (or "" refresh_token
         to forget it), for publishing edits from there (the vault's

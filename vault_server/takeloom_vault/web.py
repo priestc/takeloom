@@ -355,9 +355,21 @@ def _framing_warning(vault: Vault, name: str, directory: Path, data: dict) -> st
             "style='color:#d97a00;text-decoration:none;font-weight:600'>⚠</a>")
 
 
-def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequest]) -> str:
+def _levels_mark(name: str, report: dict | None) -> str:
+    """The session list's mark for a session whose recording level has a
+    problem (levels.py)."""
+    problems = (report or {}).get("problems") or []
+    if not problems:
+        return ""
+    tip = "; ".join(p["title"] for p in problems)
+    return (f" <a class='pill' href='/sessions/{quote(name)}#levels' title='{escape(tip)}' "
+            "style='color:#d97a00;border-color:#d97a00;text-decoration:none'>levels</a>")
+
+
+def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequest], levels=None) -> str:
     rows = []
     unframed = 0
+    reports = levels.reports() if levels is not None else {}
     for name, data in sorted(
         logs.items(), key=lambda kv: (kv[1].get("events") or [{}])[0].get("wall_time", ""), reverse=True,
     ):
@@ -369,6 +381,7 @@ def sessions_page(vault: Vault, logs: dict[str, dict], pending: list[PairingRequ
         tracks = _track_names(data)
         warning = _framing_warning(vault, name, directory, data)
         unframed += bool(warning)
+        warning += _levels_mark(name, reports.get(name))
         rows.append(
             "<tr><td><a href='/sessions/{q}'>{date}</a>{framing}</td><td>{project}</td><td>{instrument}</td>"
             "<td>{duration}</td><td>{songs}</td><td>{takes}</td><td>{video}</td><td class='muted small'>{size}</td></tr>".format(
@@ -894,7 +907,55 @@ def _inset_framing(name: str, rel: str, data: dict, cameras) -> str:
     )
 
 
-def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=None) -> str:
+def _levels_section(report: dict | None, data: dict) -> str:
+    """How loud the session was recorded, its normalization in the mixer,
+    and what to do about any problem with it (levels.py)."""
+    from .levels import TARGET_LUFS
+    parts = ["<h2 id='levels'>Levels</h2>"]
+    if report is None:
+        has_takes = any(isinstance(v, list) and v for v in (data.get("takes") or {}).values())
+        parts.append("<p class='muted small'>" + (
+            "Not measured yet: the vault measures a session once its upload is done, in a minute or two."
+            if has_takes else "No takes to measure.") + "</p>")
+        return "".join(parts)
+    lufs, gain, noise, usual = report.get("lufs"), report.get("gain_db"), report.get("noise_db"), report.get("usual_lufs")
+    segments = report.get("segments") or {}
+    peaks = [s["peak_db"] for s in segments.values() if s.get("peak_db") is not None]
+    if lufs is None:
+        parts.append("<p class='small'>Its takes are silent (or nearly): nothing to normalize.</p>")
+    else:
+        facts = [f"loudest peak {max(peaks):.1f} dBFS" if peaks else "",
+                 f"background noise {noise:.0f} dBFS" if noise is not None else ""]
+        facts = ", ".join(f for f in facts if f)
+        parts.append(
+            f"<p class='small'>Its takes were recorded at <b>{lufs:.1f} LUFS</b>" + (f" ({facts})" if facts else "")
+            + f", so they play <b>{gain:+.1f} dB</b> in the Completed takes mixer (and its exports): "
+            f"{TARGET_LUFS:.0f} LUFS, like every other session's, so at 100% each instrument is about as loud as the rest."
+            + (f" {escape(report.get('instrument') or 'This instrument')} usually records at about {usual:.1f} LUFS."
+               if usual is not None else "")
+            + (" <span class='muted'>Measured from its take files (this session's log doesn't say where each was "
+               "cut from its recording).</span>" if report.get("from") == "take files" else "")
+            + "</p>")
+    for p in report.get("problems") or []:
+        parts.append(
+            "<div class='banner'><b>⚠ " + escape(p["title"]) + "</b><br>" + escape(p["detail"])
+            + "<br><span class='small'>What you can do:</span><ul class='small' style='margin:.3em 0'>"
+            + "".join(f"<li>{escape(a)}</li>" for a in p["advice"]) + "</ul></div>")
+    if segments:
+        rows = "".join(
+            f"<tr><td>{escape(fn.rsplit('.', 1)[0])}</td>"
+            f"<td>{'' if s.get('lufs') is None else format(s['lufs'], '.1f')}</td>"
+            f"<td>{'' if s.get('peak_db') is None else format(s['peak_db'], '.1f')}</td>"
+            f"<td>{s.get('clip_places') or ''}</td></tr>"
+            for fn, s in sorted(segments.items()))
+        parts.append("<details class='small'><summary>Each take</summary><table class='small'><tr><th>Take</th>"
+                     "<th>Loudness (LUFS)</th><th>Peak (dBFS)</th><th>Clipped places</th></tr>" + rows
+                     + "</table><p class='muted'>The session is normalized as a whole, so its songs stay as loud as "
+                     "each other as they were played.</p></details>")
+    return "".join(parts)
+
+
+def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=None, levels=None) -> str:
     directory = vault.session_dir(name)
     rel = f"sessions/{name}"
     events = data.get("events") or []
@@ -1010,6 +1071,11 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
             f"<tr{' class=wt-row' if song in titles_by_song else ''}><td>{jump}</td><td>{_song_label(song, titles_by_song)}"
             f"</td><td>{'<br>'.join(take_links)}</td></tr>"
         )
+    report = levels.report(name) if levels is not None else None
+    if report and report.get("problems"):
+        parts.insert(2, "<p class='banner'><b>⚠ Levels:</b> " + escape("; ".join(p["title"] for p in report["problems"]))
+                     + ". <a href='#levels'>What you can do</a></p>")
+    parts.append(_levels_section(report, data))
     if song_rows:
         parts.append(
             "<h2>Songs</h2><table class='songs'><tr><th>Starts</th><th>Song</th><th>Takes filed</th></tr>"
@@ -1069,7 +1135,9 @@ def completed_page(pending: list[PairingRequest]) -> str:
         + "<h1>Completed takes <span id='ct-count' class='muted small'></span> "
           "<button id='ct-reload'>⟳ Reload</button> <span id='ct-loaded' class='muted small'></span></h1>"
         "<p class='muted small'>Every completed take across the whole vault, grouped by song. "
-        "Click a song to load its takes into the mixer. <span id='ct-pending'></span></p>"
+        "Click a song to load its takes into the mixer. Each take plays at its session's normalization (the "
+        "\"norm\" under its fader: how loud that session was recorded, measured once it reached the vault), so at 100% "
+        "every instrument is about as loud as the rest. <span id='ct-pending'></span></p>"
         "<details class='comp' id='ct-comp'><summary>Compressor, per instrument</summary>"
         "<p class='muted small'>What a take sounds like through each instrument's compressor: in this mixer, "
         "an exported mix, and takeloom's own monitoring and playback (it picks a change up when a session opens, "

@@ -7511,6 +7511,8 @@ class LocalBackend(Backend):
         # unless a new session has opened meanwhile (it may need them).
         with _vault_sync_lock:
             self._sync_vault(config, log=status, prune=not self.is_session_active())
+        if uploaded:
+            self._report_levels(config, session_dir.name, status)
         from .video import render_jobs
         if not uploaded and render_jobs.pending(session_dir):
             # Left for the vault, but it never got the session: this
@@ -7520,6 +7522,26 @@ class LocalBackend(Backend):
                 status("Session videos encoded.")
             else:
                 status(f"Session video encoding failed — raw files kept in {session_dir}")
+
+    def _report_levels(self, config, session_name: str, status) -> None:
+        """Once the vault has the session: how loud it was recorded (the
+        vault measures it: its levels.py), and a warning if it was
+        clipped, very quiet, noisy or far off the instrument's usual."""
+        from .vault import remote_vault
+        client = remote_vault(config)
+        if client is None or self.is_session_active():
+            return  # a new session's open: no network work now (its page on the vault says it all)
+        status("Measuring the session's recording level on the vault...")
+        levels = client.session_levels(session_name)
+        if not levels or levels.get("lufs") is None:
+            return
+        problems = levels.get("problems") or []
+        if problems:
+            status("⚠ Levels: " + "; ".join(str(p.get("title") or "") for p in problems)
+                   + ". What you can do about it is on this session's page on the vault (Levels).")
+        else:
+            status(f"Levels fine: recorded at {levels['lufs']:.1f} LUFS, played {levels.get('gain_db') or 0:+.1f} dB "
+                   "in the vault's mixer to match the other instruments.")
 
     def is_session_active(self) -> bool:
         return self._active_session is not None

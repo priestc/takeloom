@@ -33,6 +33,8 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/deleted-sessions        -> {"deleted": [{"session", "takes", "deleted_at"}]}: sessions
                                            deleted from the web UI, for takeloom to drop too
     GET    /api/sessions/<name>/log     -> session_log.json
+    GET    /api/sessions/<name>/levels  -> {"levels": how loud it was recorded, its normalization and any
+                                       problems with it (levels.py), measured first if it hasn't been}
     PUT    /api/sessions/<name>/log     <- session_log.json (existing session only)
     GET    /api/list/<dir>              -> {"files": [{"name", "size"}]}
     GET    /api/files/<vault path>      -> raw bytes
@@ -206,7 +208,10 @@ class VaultHTTPServer(ThreadingHTTPServer):
         self.camera_uploads = CameraUploads(vault)
         self.session_cameras = CameraUploads(vault, in_session=True)
         self.aligner = Aligner(vault, log)
+        from .levels import Levels
+        self.levels = Levels(vault, log)  # each session's loudness and normalization (levels.py)
         self.library = Library(vault, take_videos.dir.parent / "backing-playback", take_videos, log)
+        self.library.levels = self.levels
         from .song_video import Songs
         self.songs = Songs(vault, self.library, log, editor)
         from .camera_hub import CameraHub
@@ -470,7 +475,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self._html(web.stats_page(vault.all_session_logs(), auth.pending_requests()))
         if path == "/sessions":
-            return self._html(web.sessions_page(vault, vault.all_session_logs(), auth.pending_requests()))
+            return self._html(web.sessions_page(vault, vault.all_session_logs(), auth.pending_requests(), self.server.levels))
         if path == "/clients":
             return self._html(web.clients_page(list(auth.clients), auth.pending_requests()))
         if path == "/cameras":
@@ -540,7 +545,8 @@ class _Handler(BaseHTTPRequestHandler):
             data = vault.read_session_log(m.group(1))
             if data is None:
                 raise _HTTPError(HTTPStatus.NOT_FOUND, f"No session named {m.group(1)!r}")
-            return self._html(web.session_page(vault, m.group(1), data, self.server.editor, self.server.publisher))
+            return self._html(web.session_page(vault, m.group(1), data, self.server.editor, self.server.publisher,
+                                                self.server.levels))
         if path.startswith("/media/"):
             return self._send_file(vault.resolve(path[len("/media/"):]))
         if m := re.fullmatch(r"/takes/([^/]+)/video", path):
@@ -643,6 +649,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(inspiration.load())
         if path == "/deleted-sessions" and method == "GET":
             return self._json({"deleted": vault.deleted_sessions()})
+        if (m := re.fullmatch(r"/sessions/([^/]+)/levels", path)) and method == "GET":
+            # How loud the session was recorded, measured now if it hasn't
+            # been (levels.py): a node asks as its post-processing ends.
+            name = m.group(1)
+            if vault.read_session_log(name) is None:
+                raise _HTTPError(HTTPStatus.NOT_FOUND, f"No session named {name!r}")
+            self.server.levels.analyze(name, only_if_stale=True)
+            return self._json({"levels": self.server.levels.report(name)})
         if m := re.fullmatch(r"/sessions/([^/]+)/log", path):
             name = m.group(1)
             if method == "GET":
@@ -655,6 +669,7 @@ class _Handler(BaseHTTPRequestHandler):
                     with self.server.aligner.lock:
                         vault.write_session_log(name, merge_sources(self._read_json(), vault.read_session_log(name)))
                     self.server.aligner.enqueue(name)
+                    self.server.levels.enqueue(name)
                 except FileNotFoundError:
                     raise _HTTPError(HTTPStatus.NOT_FOUND, f"No session named {name!r}") from None
                 log(f"{label} ({self.ip}) updated sessions/{name}/session_log.json")
@@ -937,6 +952,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self.server.vault.write_session_log(name, merged)
             self.server.renderer.enqueue(name)
             self.server.aligner.enqueue(name)
+            self.server.levels.enqueue(name)
         elif m := re.fullmatch(r"sessions/([^/]+)/([^/]+\.mp4)", relative):
             # Maybe a phone's recording, sent on by the studio machine (an
             # app that uploaded there): the same as one arriving directly.
@@ -1025,6 +1041,7 @@ def serve(vault: Vault, auth: Auth, take_videos: TakeVideoCache, host: str, port
     editor = EditRenderer(vault, log, renderer.available)
     httpd = VaultHTTPServer((host, port), vault, auth, take_videos, renderer, editor, Publisher(vault, log, editor))
     httpd.aligner.start()
+    httpd.levels.start()
     log(f"takeloom-vault serving {vault.root} on http://{socket.gethostname()}:{port} (pid {os.getpid()})")
     try:
         httpd.serve_forever()

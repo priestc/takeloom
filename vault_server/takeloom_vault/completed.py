@@ -187,6 +187,8 @@ class Library:
         self._log = log
         self._lock = threading.Lock()  # setlist_edits.json, mixes, the backing cache
         self.compressors = compressor.CompressorStore(vault.root)  # each label's (compressor.py)
+        # Each session's normalization (levels.py's Levels), set by the server.
+        self.levels = None
         # session name -> (session_log.json mtime, {take filename: its source}
         # for the takes it cut in line)
         self._aligned_cache: dict[str, tuple[float, dict]] = {}
@@ -396,9 +398,17 @@ class Library:
             for label, takes in scans[key].items():
                 song["scan"].setdefault(label, takes)
         titles = working_titles(self.vault.root)
+        gains = self._take_gains()
         out = []
         for song in sorted(songs.values(), key=lambda s: s["name"].lower()):
             takes = sorted(song.pop("takes").values(), key=lambda t: t["instrument"])
+            for t in takes:
+                # Its session's normalization (levels.py): played at it, so
+                # 100% on every fader is the same loudness.
+                g = gains.get(t["filename"]) or {}
+                t["norm_db"] = g.get("gain_db")
+                t["level_problems"] = g.get("problems") or []
+                t["session"] = g.get("session") or ""
             labels = {t["instrument"] for t in takes}
             song["takes"] = takes
             song["unpreferred"] = {label: t for label, t in sorted(song.pop("scan").items()) if label not in labels}
@@ -721,6 +731,15 @@ class Library:
             _encode(data, out, ["-c:a", "flac"])
         return out
 
+    def _take_gains(self) -> dict[str, dict]:
+        if self.levels is None:
+            return {}
+        try:
+            return self.levels.take_gains()
+        except Exception as e:  # noqa: BLE001 — the mixer still works, unnormalized
+            self._log(f"Take normalization unavailable: {type(e).__name__}: {e}")
+            return {}
+
     # --- the song's own audio, for its video and export (song_video.py) ---
 
     def takes_mix(self, tracks: list[dict], trim_start: float, trim_end: float) -> tuple[np.ndarray, list[dict], list[str]]:
@@ -733,6 +752,7 @@ class Library:
         "offset_seconds"}] for the takes in it, notes)."""
         notes, mixed, used = [], [], []
         aligned = self._aligned_takes()
+        gains = self._take_gains()
         for track in tracks:
             if track.get("backing"):
                 continue
@@ -756,9 +776,14 @@ class Library:
                 data = data[offset:]
             else:
                 data = np.concatenate([np.zeros((-offset, data.shape[1]), dtype=data.dtype), data])
+            norm_db = (gains.get(filename) or {}).get("gain_db")
+            if norm_db:
+                # Its session's normalization (levels.py), before its compressor, as the mixer plays it.
+                data = data * np.float32(10 ** (norm_db / 20))
             data = compressor.apply(data, SAMPLE_RATE, self.compressors.for_label(label))
             mixed.append((data, gain))
-            used.append({"filename": filename, "label": label, "gain": gain, "offset_seconds": offset_s})
+            used.append({"filename": filename, "label": label, "gain": gain, "offset_seconds": offset_s,
+                         "norm_db": norm_db})
         if not mixed:
             raise EditError("Nothing to mix: every take is muted.")
         length = max(len(d) for d, _ in mixed)

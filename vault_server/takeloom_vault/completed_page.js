@@ -280,9 +280,16 @@
     if (at < mixer.trimStart || at >= windowEnd() - 0.05) at = mixer.trimStart;
     var gains = effectiveGains(), when = ctx.currentTime + 0.05;
     mixer.sources = mixer.strips.map(function (s, i) {
-      var src = ctx.createBufferSource(), g = ctx.createGain();
+      var src = ctx.createBufferSource(), g = ctx.createGain(), head = src;
       src.buffer = s.buffer; g.gain.value = gains[i];
-      compressorChain(src, s.backing ? null : s.label).connect(g); g.connect(ctx.destination);
+      if (s.take && s.take.norm_db) {
+        // Its session's normalization (levels.py), before the compressor:
+        // so 100% on every fader is the same loudness.
+        head = ctx.createGain();
+        head.gain.value = Math.pow(10, s.take.norm_db / 20);
+        src.connect(head);
+      }
+      compressorChain(head, s.backing ? null : s.label).connect(g); g.connect(ctx.destination);
       s.node = g;
       var from = at + (s.offset || 0), dur = windowEnd() - at;
       if (from < 0) { dur += from; if (dur > 0) src.start(when - from, 0, dur); }
@@ -370,6 +377,32 @@
     return sel;
   }
 
+  // A take's normalization (its session's: levels.py), and any trouble with
+  // how loud its session was recorded, linking to that session's advice.
+  var LEVEL_PROBLEMS = {clipped: "clipped", quiet: "recorded very quietly", loud: "recorded very hot",
+                        noisy: "noisy", unusual: "unusual level"};
+  function levelNote(take) {
+    if (!take) return null;
+    if (take.norm_db == null) {
+      return el("div", {"class": "small muted", title: "Its session hasn't been measured yet, so it plays as recorded.",
+                        text: "not normalized"});
+    }
+    var problems = (take.level_problems || []).map(function (k) { return LEVEL_PROBLEMS[k] || k; });
+    var href = "/sessions/" + encodeURIComponent(take.session) + "#levels";
+    var line = el("div", {"class": "small"}, [
+      el("a", {href: href, "class": "muted", style: "text-decoration:none",
+               title: "Brought " + (take.norm_db >= 0 ? "up " : "down ") + Math.abs(take.norm_db).toFixed(1) +
+                      " dB to the same loudness as every other take: its session's level, measured after it was recorded.",
+               text: "norm " + (take.norm_db >= 0 ? "+" : "") + take.norm_db.toFixed(1) + " dB"})
+    ]);
+    if (problems.length) {
+      line.appendChild(el("br"));
+      line.appendChild(el("a", {href: href, style: "color:#d97a00;font-weight:600;text-decoration:none",
+                                title: "What to do about it: on its session's page", text: "⚠ " + problems.join(", ")}));
+    }
+    return line;
+  }
+
   function renderMixer() {
     var box = $("mixer");
     box.innerHTML = "";
@@ -413,6 +446,7 @@
         badge(s.label),
         s.backing ? el("div", {"class": "muted small", text: "track"}) : takeChooser(s.label, s.take.alternates, s.take.filename),
         s.backing ? null : requestButton(song, s.label),
+        s.backing ? null : levelNote(s.take),
         s.take && s.take.glitches ? el("div", {"class": "small", style: "color:#b00020",
           title: "The audio dropped out while this take was recorded: it may be out of time after that point.",
           text: "⚠ " + s.take.glitches + " dropout" + (s.take.glitches === 1 ? "" : "s")}) : null
