@@ -5,7 +5,7 @@ takeloom/vault.py describes it:
     ├── sessions/<session_name>_<project_name>/   session.flac, session_log.json, session_video.mp4, ...
     ├── backing_tracks/<filename>
     ├── completed_takes/<filename>                 .mp3 (LAME V2), .video.json, .mid
-    ├── backing_tuning.json, inspiration_takes.json
+    ├── backing_tuning.json, song_takes.json (every song's takes; inspiration_takes.json before it)
     ├── deleted_sessions.json                      sessions deleted from the web UI (delete_session)
     ├── mixes/<song>.json                          the Completed Takes mixer's saved mixes
     ├── final_mixes/<song>.mp3                     exported song mixes
@@ -37,7 +37,7 @@ TOP_LEVEL_DIRS = (
     "sessions", "backing_tracks", "completed_takes", "projects", "mixes", "final_mixes", "camera_uploads",
     "songs",
 )
-ROOT_FILES = ("inspiration_takes.json", "backing_tuning.json")
+ROOT_FILES = ("inspiration_takes.json", "backing_tuning.json", "song_takes.json")
 
 # In-progress uploads land beside their destination under this prefix and
 # are renamed into place only once their hash checks out — so a dropped

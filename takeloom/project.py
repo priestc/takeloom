@@ -1,7 +1,9 @@
 """Project, Setlist, and TrackEntry management.
 
-A project is just a setlist file (<projects_dir>/<name>.json) — nothing
-session- or file-storage-shaped lives with it. Backing tracks, completed
+A project is just a setlist file (<projects_dir>/<name>.json): a list of
+songs to record, nothing else. Not even their takes: those are the vault's
+(song_takes.py), the same whichever setlist a song is in or was recorded
+from. Backing tracks, completed
 takes, and recorded sessions all live in the Studio Session Vault instead
 (see takeloom/vault.py), shared across every project rather than each
 project owning its own copies. That's what lets two different projects
@@ -70,9 +72,8 @@ class TakeInfo:
     source: dict | None = None
     # When it became the song's take for its instrument (recorded, or
     # picked in a take chooser), as a Unix time; 0 from before this was
-    # kept. Where two records of a song disagree (two setlists, two nodes'
-    # inspiration indexes), the latest choice is the song's take — see
-    # vault.py's unify_song_takes.
+    # kept. Where two copies of a song's takes disagree (two nodes'), the
+    # latest choice is the song's take — see song_takes.py's merge.
     chosen_at: float = 0.0
 
     def rank(self) -> tuple[float, int]:
@@ -120,6 +121,9 @@ class TrackEntry:
     # entry. See backend.py's _next_filter_draw_locked. Ignored for
     # everything but a song set slot.
     depth: int = 1
+    # The song's takes: not the setlist's, but the vault's (song_takes.py),
+    # filled in as a setlist is opened and written back there as it's
+    # saved — never into the setlist file.
     preferred_takes: dict[str, TakeInfo] = field(default_factory=dict)
     # key = instrument label (not full_name — a Stratocaster and a
     # Telecaster take of the same song share one "electric-guitar" key
@@ -165,8 +169,13 @@ class TrackEntry:
             return "inspiration"
         return self.source
 
+    # Each label's take filename as song_takes.attach gave them (None:
+    # never attached): what save_entries compares with to find what changed.
+    loaded_takes: dict | None = field(default=None, repr=False, compare=False)
+
     def to_dict(self) -> dict:
         d = asdict(self)
+        d.pop("loaded_takes", None)
         return d
 
     @classmethod
@@ -239,6 +248,7 @@ class Project:
     def __init__(self, setlist_path: Path, vault_root: Path) -> None:
         self.setlist_path = setlist_path
         self.name = setlist_path.stem
+        self.vault_root = vault_root
         self.backing_tracks_dir = vault_root / "backing_tracks"
         self.completed_takes_dir = vault_root / "completed_takes"
         self.setlist = Setlist()
@@ -256,9 +266,7 @@ class Project:
         """Open an existing project from its setlist file."""
         proj = cls(setlist_path, vault_root)
         if proj.setlist_path.exists():
-            data = json.loads(proj.setlist_path.read_text())
-            proj.setlist = Setlist.from_dict(data)
-            proj._sync_derived_take_flags()
+            proj.load_setlist()
         return proj
 
     def _sync_derived_take_flags(self) -> None:
@@ -285,12 +293,29 @@ class Project:
         return proj
 
     def save_setlist(self) -> None:
-        atomic_write_text(self.setlist_path, json.dumps(self.setlist.to_dict(), indent=2))
+        """The setlist file (only its songs: their takes go to the vault's
+        song_takes.py, whatever setlist they were recorded from)."""
+        from .song_takes import save_entries
+        save_entries(self.vault_root, self.setlist.tracks)
+        data = self.setlist.to_dict()
+        for track in data["tracks"]:
+            track.pop("preferred_takes", None)
+        atomic_write_text(self.setlist_path, json.dumps(data, indent=2))
 
     def load_setlist(self) -> None:
+        """Its songs from the file, their takes from song_takes.py. A file
+        from before that, with takes in it: they're read in there (where
+        nothing's been chosen since), and the file saved without them."""
         if self.setlist_path.exists():
+            from .song_takes import attach
             data = json.loads(self.setlist_path.read_text())
             self.setlist = Setlist.from_dict(data)
+            if attach(self.vault_root, self.setlist.tracks):
+                try:
+                    self.save_setlist()
+                except OSError:
+                    pass
+            self._sync_derived_take_flags()
 
     def add_song_set_slot(self, label: str, songs: list[dict], duration_seconds: float = 0.0) -> TrackEntry:
         """Add a standing "draw a random song from this set each session"

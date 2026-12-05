@@ -693,12 +693,6 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
 
     project.save_setlist()
     homes.save()
-    if saved:
-        # The new takes replace the ones before them in every setlist the
-        # song's in, not just the one it was recorded from.
-        from ..vault import unify_song_takes
-        for line in unify_song_takes(projects_dir, root):
-            print(f"Take replaced: {line}")
 
     # Snapshot written back into session_log.json itself — see
     # session_takes' own docstring above for why get_session_detail needs

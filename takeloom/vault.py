@@ -59,91 +59,30 @@ def vault_session_dir(config: StudioConfig, project_name: str, session_name: str
     return vault_root(config) / "sessions" / f"{session_name}_{project_name}"
 
 
-# --- shared inspiration-take index ---
+# --- the inspiration server's songs and their takes ---
 #
-# A project's own setlist.json only knows about takes recorded while that
-# project's own TrackEntry was loaded. Since backing_tracks/completed_takes
-# are shared vault-wide now, this index is what makes a take findable by
-# *any* project referencing the same inspiration_track_id — keyed by
-# str(track_id) rather than by which project or session happened to record
-# it, each entry shaped exactly like an ordinary TrackEntry (name,
-# backing_track, duration_seconds, preferred_takes) so it can be treated
-# as one wherever a track is needed.
+# Now part of every song's takes (song_takes.py, at the vault's root): the
+# songs there drawn from the inspiration server, by track id — so a take is
+# findable from any setlist, or song set slot, with the same song. Each
+# shaped like an ordinary TrackEntry (name, backing_track,
+# duration_seconds, preferred_takes) so it can be treated as one wherever
+# a track is needed. (It was inspiration_takes.json, read in once.)
 
-_INDEX_FILENAME = "inspiration_takes.json"
-
-
-def _index_path(root: Path) -> Path:
-    return root / _INDEX_FILENAME
+_INDEX_FILENAME = "inspiration_takes.json"  # the old file
 
 
 def load_inspiration_index(root: Path) -> dict[str, TrackEntry]:
     """`root` is a vault root (see vault_root()) — taken directly rather
     than a StudioConfig so this is callable from splicer.py, which has a
     bare vault path but no full config object."""
-    path = _index_path(root)
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text())
-    return {key: TrackEntry.from_dict(entry) for key, entry in data.items()}
+    from .song_takes import inspiration_entries
+    return inspiration_entries(root)
 
 
 def save_inspiration_index(root: Path, index: dict[str, TrackEntry]) -> None:
-    ensure_dir(root)
-    atomic_write_text(_index_path(root), json.dumps({k: v.to_dict() for k, v in index.items()}, indent=2))
-
-
-def unify_song_takes(projects_dir: Path, root: Path) -> list[str]:
-    """One take per instrument per song, the same everywhere: a song can be
-    in more than one setlist (and the shared inspiration index), each with
-    its own record of the song's takes, and a new take only goes into the
-    record it was recorded from. So for each song (its name and backing
-    track), each instrument's take is the one any record chose last
-    (TakeInfo.rank): a new take, or one picked in a take chooser, replaces
-    the one before it in every record, including those that had none for
-    that instrument. Records that already
-    agree are left untouched. Returns a line per change, for the log.
-
-    (Several takes of one instrument playing at once — parallel takes, say
-    a song of only electric guitar layers — isn't a feature yet.)"""
-    from dataclasses import replace
-    records: list[tuple[Project | None, TrackEntry]] = []
-    for path in Project.list_projects(Path(projects_dir)):
-        try:
-            project = Project.open(path, root)
-        except Exception:  # noqa: BLE001 — one unreadable setlist mustn't stop the rest
-            continue
-        records += [(project, t) for t in project.setlist.tracks if not t.is_inspiration_filter]
-    index = load_inspiration_index(root)
-    records += [(None, e) for e in index.values()]
-
-    newest: dict[tuple, dict[str, TakeInfo]] = {}
-    for _project, entry in records:
-        song = newest.setdefault((entry.name, entry.backing_track), {})
-        for label, take in entry.preferred_takes.items():
-            if label not in song or take.rank() > song[label].rank():
-                song[label] = take
-    changes: list[str] = []
-    touched: dict[int, Project] = {}
-    index_touched = False
-    for project, entry in records:
-        for label, take in newest.get((entry.name, entry.backing_track), {}).items():
-            had = entry.preferred_takes.get(label)
-            if had is not None and had.filename == take.filename:
-                continue
-            entry.set_preferred_take(label, replace(take))
-            where = project.name if project is not None else "the inspiration index"
-            changes.append(f"{entry.name}: {label} take {take.take_number} in {where}"
-                           + (f" (was take {had.take_number})" if had is not None else ""))
-            if project is None:
-                index_touched = True
-            else:
-                touched[id(project)] = project
-    for project in touched.values():
-        project.save_setlist()
-    if index_touched:
-        save_inspiration_index(root, index)
-    return changes
+    """Whatever's changed in `index`'s takes, written to song_takes.py's file."""
+    from .song_takes import save_entries
+    save_entries(root, index.values())
 
 
 def get_inspiration_entry(root: Path, track_id: int) -> TrackEntry | None:
@@ -173,6 +112,7 @@ def record_inspiration_take(
     if entry is None:
         entry = TrackEntry(
             name=name, backing_track=backing_track, duration_seconds=duration_seconds, inspiration_track_id=track_id,
+            source="inspiration",
         )
         index[key] = entry
     entry.set_preferred_take(instrument, take)
@@ -537,7 +477,7 @@ _PRUNABLE = {
 # saves them; nothing here writes them any more), so an old copy here must
 # never overwrite one saved there.
 _SYNCED_DIRS = ("completed_takes", "backing_tracks", "final_mixes")
-_ROOT_FILES = (_INDEX_FILENAME, "backing_tuning.json")
+_ROOT_FILES = ("backing_tuning.json",)  # (and song_takes.py's file, merged: sync_vault_files)
 
 
 # (vault URL, vault path) -> (size, mtime_ns) of the copy this process last
@@ -601,17 +541,17 @@ def sync_vault_files(config: StudioConfig, log: LogFn | None = None, prune: bool
         if _uploaded.get((client.url, relative)) != (st.st_size, st.st_mtime_ns):
             upload(path, relative)
 
-    # The inspiration index is every node's: merged with the vault's copy
+    # Every song's takes are every node's: merged with the vault's copy
     # (one node's never replaces another's), then sent back if it differs.
-    index_there = _merge_inspiration_index(root, client, log, counts)
+    from .song_takes import SONG_TAKES_FILE
+    takes_there = _merge_song_takes(root, client, log, counts)
     _sync_setlists(config, client, log, counts, upload, pull=prune)
     for name in _ROOT_FILES:
-        if not (root / name).is_file():
-            continue
-        if name != _INDEX_FILENAME:
+        if (root / name).is_file():
             upload_if_changed(root / name, name)
-        elif index_there is not _UNREACHABLE and (index_there is None or (root / name).read_bytes() != index_there):
-            upload(root / name, name)
+    ours = root / SONG_TAKES_FILE
+    if ours.is_file() and takes_there is not _UNREACHABLE and (takes_there is None or ours.read_bytes() != takes_there):
+        upload(ours, SONG_TAKES_FILE)
 
     prune = prune and config.session_vault_mode == "remote"
     for folder in _SYNCED_DIRS:
@@ -662,47 +602,35 @@ def sync_vault_files(config: StudioConfig, log: LogFn | None = None, prune: bool
 _UNREACHABLE = b"\0unreachable"
 
 
-def _merge_inspiration_index(root: Path, client: "VaultClient", log: LogFn, counts: dict) -> bytes | None:
-    """Bring the vault's inspiration index into this one: every song either
-    has, and for each instrument the take chosen last (TakeInfo.rank, as
-    unify_song_takes). Returns the vault's copy as it was, to tell
-    whether ours needs sending: None, its copy is unreadable (ours replaces
-    it); _UNREACHABLE, it couldn't be fetched (ours isn't sent this time,
-    rather than over a copy it might have takes ours hasn't)."""
+def _merge_song_takes(root: Path, client: "VaultClient", log: LogFn, counts: dict) -> bytes | None:
+    """Bring the vault's copy of every song's takes (song_takes.py) into
+    this one: for each song's instruments, the latest choice wins, so one
+    node's copy never replaces another's. Returns the vault's copy as it
+    was, to tell whether ours needs sending: None, it has none or it's
+    unreadable (ours replaces it); _UNREACHABLE, it couldn't be fetched
+    (ours isn't sent this time, rather than over a copy that may have takes
+    ours hasn't)."""
     import urllib.error
+    from .song_takes import SONG_TAKES_FILE, merge_from
     try:
         try:
-            with client._request("GET", f"/api/files/{_INDEX_FILENAME}") as resp:
+            with client._request("GET", f"/api/files/{SONG_TAKES_FILE}") as resp:
                 there_bytes = resp.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
+                merge_from(root, b'{"songs": {}}')  # (makes ours, from the old files, if it isn't yet)
                 return None  # the vault has none yet: ours goes up
             raise
         try:
-            there = {k: TrackEntry.from_dict(v) for k, v in json.loads(there_bytes).items()}
-        except (ValueError, TypeError, KeyError, AttributeError):
-            log(f"Vault sync: the vault's {_INDEX_FILENAME} couldn't be read; ours replaces it.")
+            if merge_from(root, there_bytes):
+                counts["pulled"] = counts.get("pulled", 0) + 1
+                log(f"Vault sync: merged the vault's {SONG_TAKES_FILE} into this one.")
+        except (ValueError, TypeError, AttributeError):
+            log(f"Vault sync: the vault's {SONG_TAKES_FILE} couldn't be read; ours replaces it.")
             return None
-        here = load_inspiration_index(root)
-        changed = False
-        for key, entry in there.items():
-            mine = here.get(key)
-            if mine is None:
-                here[key] = entry
-                changed = True
-                continue
-            for label, take in entry.preferred_takes.items():
-                have = mine.preferred_takes.get(label)
-                if have is None or take.rank() > have.rank():
-                    mine.set_preferred_take(label, take)
-                    changed = True
-        if changed:
-            save_inspiration_index(root, here)
-            counts["pulled"] = counts.get("pulled", 0) + 1
-            log(f"Vault sync: merged the vault's {_INDEX_FILENAME} into this one.")
         return there_bytes
     except (urllib.error.URLError, OSError) as e:
-        log(f"Vault sync: couldn't fetch {client.url}/api/files/{_INDEX_FILENAME} to merge it: {e}")
+        log(f"Vault sync: couldn't fetch {client.url}/api/files/{SONG_TAKES_FILE} to merge it: {e}")
         return _UNREACHABLE
 
 
@@ -765,15 +693,6 @@ def _sync_setlists(
 
     if not projects.is_dir():
         return
-    if pull:
-        # One take per instrument per song, in every setlist it's in
-        # (and the index): a take recorded on another node, or into another
-        # setlist, replaces the one before it here too.
-        try:
-            for line in unify_song_takes(projects, vault_root(config)):
-                log(f"Take replaced: {line}")
-        except Exception as e:  # noqa: BLE001 — best-effort, like the rest of sync
-            log(f"Vault sync: couldn't line up the setlists' takes: {type(e).__name__}: {e}")
     for path in sorted(projects.glob("*.json")):
         if path.name.startswith("."):
             continue

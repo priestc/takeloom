@@ -1,8 +1,8 @@
 """The Completed Takes page's data: every completed take across the vault,
 grouped by song — what takeloom's old Completed Takes tab showed (its
 Backend.list_completed_takes), worked out here from the vault's own copies
-of every project setlist (projects/*.json) and the shared inspiration-take
-index (inspiration_takes.json), which takeloom keeps mirrored up.
+of every setlist (projects/*.json: the songs) and every song's takes
+(song_takes.json, apart from any setlist), which takeloom keeps synced.
 
 Setlists are still takeloom's to write: the studio machine owns them and
 uploads them on every sync. So a change made here — a song's preferred
@@ -74,6 +74,83 @@ MAX_GAIN = 2.0
 # recorded on the Mac Mini, whose hand-tuned latency this was.
 LEGACY_TAKE_LATENCY_MS = 60.7
 
+
+
+# --- every song's takes (takeloom's song_takes.py: keep in step) ---
+#
+# A song's takes aren't its setlists': SONG_TAKES_FILE at the vault's root,
+# kept by the nodes (merged at each sync), one take per instrument per song
+# whatever setlist it was recorded from. Setlist files (and the old
+# inspiration_takes.json) from before that still carry takes of their own:
+# read in where nothing's been chosen since, as takeloom does.
+
+SONG_TAKES_FILE = "song_takes.json"
+
+
+def _song_key(name: str, backing_track: str) -> str:
+    return f"{name}\n{backing_track}"
+
+
+def _take_rank(take: dict) -> tuple:
+    return (float(take.get("chosen_at") or 0.0), int(take.get("take_number") or 0))
+
+
+def _offer_take(song: dict, label: str, take) -> None:
+    if not isinstance(take, dict) or not take.get("filename"):
+        return
+    have = song["takes"].get(label)
+    if have is not None and (have.get("filename") == take.get("filename") or _take_rank(have) >= _take_rank(take)):
+        return
+    removed = float(song["removed"].get(label) or 0.0)
+    if removed and float(take.get("chosen_at") or 0.0) <= removed:
+        return
+    song["takes"][label] = dict(take)
+    song["removed"].pop(label, None)
+
+
+def _with_song_takes(root: Path, records: list[dict]) -> list[dict]:
+    """`records` with each song's takes (SONG_TAKES_FILE's) as every
+    record's preferred_takes, plus a record (project None) for each song
+    with takes in no setlist."""
+    try:
+        data = json.loads((root / SONG_TAKES_FILE).read_text())
+        songs = data.get("songs") if isinstance(data, dict) else None
+        songs = json.loads(json.dumps(songs)) if isinstance(songs, dict) else {}
+    except (OSError, ValueError):
+        songs = {}
+    for song in songs.values():
+        song.setdefault("takes", {})
+        song.setdefault("removed", {})
+    keyed = []
+    for r in records:
+        entry = r["entry"]
+        if entry.get("is_inspiration_filter"):
+            keyed.append((r, None))
+            continue
+        key = _song_key(entry["name"], entry.get("backing_track") or "")
+        song = songs.setdefault(key, {"name": entry["name"], "backing_track": entry.get("backing_track") or "",
+                                      "takes": {}, "removed": {}})
+        for field in ("source", "inspiration_track_id", "duration_seconds"):
+            if entry.get(field) and not song.get(field):
+                song[field] = entry[field]
+        for label, take in (entry.get("preferred_takes") or {}).items():
+            _offer_take(song, str(label), take)
+        keyed.append((r, key))
+    out, seen = [], set()
+    for r, key in keyed:
+        if key is not None:
+            seen.add(key)
+            r = {**r, "entry": {**r["entry"], "preferred_takes": dict(songs[key]["takes"])}}
+        out.append(r)
+    for key, song in songs.items():
+        if key in seen or not song.get("takes") or not song.get("name"):
+            continue
+        out.append({"entry": {"name": song["name"], "backing_track": song.get("backing_track") or "",
+                              "source": song.get("source") or "upload",
+                              "inspiration_track_id": int(song.get("inspiration_track_id") or 0),
+                              "duration_seconds": float(song.get("duration_seconds") or 0.0),
+                              "preferred_takes": dict(song["takes"])}, "project": None})
+    return out
 
 class EditError(ValueError):
     pass
@@ -271,6 +348,7 @@ class Library:
         for entry in (index.values() if isinstance(index, dict) else []):
             if isinstance(entry, dict) and entry.get("name"):
                 records.append({"entry": entry, "project": None})
+        records = _with_song_takes(root, records)
         files = self._take_files()
         for edit in self.edits():
             try:
