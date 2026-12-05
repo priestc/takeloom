@@ -15,7 +15,8 @@ from its take files instead. Measured:
   an export (completed.py's takes_mix), before its instrument's compressor,
   so 100% on every fader is the same loudness, whatever the input gain
   knob was at;
-- the takes' sample peak and any clipping (runs at full scale);
+- the takes' sample peak and any clipping: runs of _CLIP_RUN samples or
+  more at full scale, counted as places _CLIP_GAP_S apart;
 - the background noise: the quiet end (10th percentile) of the 400 ms
   levels in the recording's gaps between takes, when there's enough of
   them (NOISE_MIN_S).
@@ -56,7 +57,7 @@ LEVELS_FILE = "levels.json"
 # the vault's root. {filename: {"size", "mtime", **its measurements}}.
 LONE_TAKES_FILE = "take_levels.json"
 _ORPHANS = "\0lone takes"   # the queue's name for measuring them
-VERSION = 2
+VERSION = 3
 TARGET_LUFS = -18.0          # ReplayGain 2.0's reference level
 MIN_GAIN_DB, MAX_GAIN_DB = -20.0, 30.0
 SR = 48000
@@ -64,6 +65,7 @@ _BLOCK = int(0.4 * SR)       # BS.1770's gating blocks: 400 ms, 75% overlap
 _HOP = _BLOCK // 4
 _CLIP = 32760 / 32768        # a sample this near full scale has clipped
 _CLIP_GAP_S = 0.05           # clipped samples this far apart are separate places
+_CLIP_RUN = 3                # samples in a row at full scale: clipping (one alone can be a peak, or an MP3's ripple)
 NOISE_MIN_S = 5.0            # of gaps between takes, to say what the background noise is
 
 # What counts as a problem.
@@ -151,6 +153,32 @@ class _Meter:
         ok[ok] = pos[ok] < self.ends[i[ok]]
         return np.where(ok, i, -1)
 
+    @staticmethod
+    def _clips(info: dict, full, first: int) -> None:
+        """Count the runs of _CLIP_RUN or more samples at full scale in
+        `full` (a segment's samples from position `first`), carrying a run
+        over from the last chunk ("_run": its length so far)."""
+        import numpy as np
+        if not full.any():
+            info["_run"] = 0
+            return
+        edges = np.diff(np.concatenate([[0], full.astype(np.int8), [0]]))
+        starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+        for start, end in zip(starts.tolist(), ends.tolist()):
+            carried = info["_run"] if start == 0 else 0
+            length = carried + end - start
+            if length >= _CLIP_RUN:
+                counted = carried >= _CLIP_RUN  # its start's already been counted
+                info["clipped"] += (end - start) if counted else length
+                at = first + start - carried
+                if not counted:
+                    if at - info["_last"] > _CLIP_GAP_S * SR:
+                        info["places"] += 1
+                info["_last"] = first + end - 1
+            info["_run"] = length if end == len(full) else 0
+        if ends[-1] != len(full):
+            info["_run"] = 0
+
     def feed(self, chunk) -> None:
         np = self.np
         if self.ranges:
@@ -158,15 +186,11 @@ class _Meter:
             seg = self._segment(pos)
             level = np.abs(chunk).max(axis=1)
             for s in np.unique(seg[seg >= 0]):
-                m = seg == s
+                where = np.flatnonzero(seg == s)  # one range: a contiguous stretch of the chunk
+                a, b = int(where[0]), int(where[-1]) + 1
                 info = self.segments[self.ranges[s][2]]
-                info["peak"] = max(info["peak"], float(level[m].max()))
-                clipped = pos[m][level[m] >= _CLIP]
-                if len(clipped):
-                    info["clipped"] += int(len(clipped))
-                    gaps = np.diff(np.concatenate([[info["_last"]], clipped])) > _CLIP_GAP_S * SR
-                    info["places"] += int(gaps.sum())
-                    info["_last"] = int(clipped[-1])
+                info["peak"] = max(info["peak"], float(level[a:b].max()))
+                self._clips(info, level[a:b] >= _CLIP, self.total + a)
         self.total += len(chunk)
 
         self.buf = chunk if self.buf is None else np.concatenate([self.buf, chunk])
@@ -248,7 +272,7 @@ def measure(spec: dict) -> dict:
     raw: dict = {}
     names = [s["name"] for s in spec.get("segments") or []] + [f["name"] for f in spec.get("files") or []]
     for name in names:
-        raw[name] = {"peak": 0.0, "clipped": 0, "places": 0, "_last": -10 ** 9, "_z": []}
+        raw[name] = {"peak": 0.0, "clipped": 0, "places": 0, "_last": -10 ** 9, "_run": 0, "_z": []}
     noise = None
     if spec.get("recording"):
         noise = []
