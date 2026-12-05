@@ -617,8 +617,13 @@ class Levels:
         if levels is None:
             return None
         instrument = levels.get("instrument") or ""
+        # Its usual level: its other sessions' that were recorded right
+        # (not too quiet, hot or clipped), so a run of sessions with the
+        # gain left down doesn't make a properly set one look "unusual".
         others = sorted(v["lufs"] for n, v in everything.items()
-                        if n != name and v.get("instrument") == instrument and v.get("lufs") is not None)
+                        if n != name and v.get("instrument") == instrument and v.get("lufs") is not None
+                        and QUIET_LUFS <= v["lufs"] <= LOUD_LUFS
+                        and not any(seg.get("clip_places") for seg in (v.get("segments") or {}).values()))
         usual = None
         if len(others) >= MIN_OTHERS:
             mid = len(others) // 2
