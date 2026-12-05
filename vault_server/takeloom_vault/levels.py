@@ -16,8 +16,9 @@ from its take files instead. Measured:
   so 100% on every fader is the same loudness, whatever the input gain
   knob was at;
 - the takes' sample peak and any clipping (runs at full scale);
-- the background noise, between the songs too: the quiet end (10th
-  percentile) of the whole recording's 400 ms levels.
+- the background noise: the quiet end (10th percentile) of the 400 ms
+  levels in the recording's gaps between takes, when there's enough of
+  them (NOISE_MIN_S).
 
 Kept in LEVELS_FILE in the session's folder (the node never writes it):
 the measurements only. What they mean (assess) is worked out as they're
@@ -47,7 +48,7 @@ from pathlib import Path
 from typing import Callable
 
 LEVELS_FILE = "levels.json"
-VERSION = 1
+VERSION = 2
 TARGET_LUFS = -18.0          # ReplayGain 2.0's reference level
 MIN_GAIN_DB, MAX_GAIN_DB = -20.0, 30.0
 SR = 48000
@@ -55,11 +56,12 @@ _BLOCK = int(0.4 * SR)       # BS.1770's gating blocks: 400 ms, 75% overlap
 _HOP = _BLOCK // 4
 _CLIP = 32760 / 32768        # a sample this near full scale has clipped
 _CLIP_GAP_S = 0.05           # clipped samples this far apart are separate places
+NOISE_MIN_S = 5.0            # of gaps between takes, to say what the background noise is
 
 # What counts as a problem.
 QUIET_LUFS = -40.0           # brought up by over 22 dB
 LOUD_LUFS = -9.0
-NOISE_AFTER_DB = -50.0       # background noise, once normalized, louder than this
+MIN_SNR_DB = 25.0            # background noise less than this far under the playing
 UNUSUAL_DB = 10.0            # this far from the instrument's usual (median) loudness
 MIN_OTHERS = 2               # other sessions needed to have a "usual"
 
@@ -115,8 +117,9 @@ def _gated(zs) -> float | None:
 class _Meter:
     """One decoded stream, fed in chunks: its K-weighted 400 ms blocks inside
     each segment (`ranges`: (start, end, name), sample positions), the
-    plain level of every block (into `noise`, if given: for the noise
-    floor), and each segment's peak and clipping, into `segments`."""
+    plain level of every block wholly outside them (into `noise`, if
+    given: for the noise floor), and each segment's peak and clipping,
+    into `segments`."""
 
     def __init__(self, ranges: list[tuple[int, int, str]], segments: dict, noise: list | None) -> None:
         import numpy as np
@@ -164,9 +167,14 @@ class _Meter:
         if count > 0:
             starts = self.next_block + _HOP * np.arange(count, dtype=np.int64)
             keep = np.zeros(count, dtype=bool)
+            gap = np.ones(count, dtype=bool)
             if self.ranges:
                 s0, s1 = self._segment(starts), self._segment(starts + _BLOCK - 1)
                 keep = (s0 >= 0) & (s0 == s1)
+                # Wholly between takes: no segment starts inside it either.
+                nxt = np.searchsorted(self.starts, starts, side="left")
+                after = np.where(nxt < len(self.starts), self.starts[np.minimum(nxt, len(self.starts) - 1)], 1 << 62)
+                gap = (s0 < 0) & (s1 < 0) & (after >= starts + _BLOCK)
             plain, weighted = np.zeros(count), np.zeros(int(keep.sum()))
             channels = self.buf.shape[1]
             for c in range(channels):
@@ -178,7 +186,7 @@ class _Meter:
                     weighted += (spec * self.weights).sum(axis=1) / _BLOCK / _BLOCK
             # Channels averaged: a dual-mono take reads the same as its mono.
             if self.noise is not None:
-                self.noise.extend((plain / channels).tolist())
+                self.noise.extend((plain[gap] / channels).tolist())
             if keep.any():
                 for z, s in zip((weighted / channels).tolist(), s0[keep].tolist()):
                     self.segments[self.ranges[s][2]]["_z"].append(z)
@@ -253,7 +261,7 @@ def measure(spec: dict) -> dict:
     if noise:
         levels = np.asarray(noise)
         levels = levels[levels > 1e-12]  # not digital silence (a synth between songs)
-        if len(levels) >= 50:
+        if len(levels) >= NOISE_MIN_S * SR / _HOP:
             noise_db = round(10 * log10(float(np.percentile(levels, 10))), 1)
     return {"lufs": _gated(all_z), "segments": segments, "noise_db": noise_db}
 
@@ -375,13 +383,14 @@ def assess(levels: dict, usual: float | None, others: int, instrument: str) -> l
             "advice": ["Next time, turn the interface's gain down a little: peaks around -12 to -6 dBFS leave room "
                        "for the loudest notes."],
         })
-    if noise is not None and gain is not None and noise + gain > NOISE_AFTER_DB:
+    if noise is not None and lufs is not None and lufs - noise < MIN_SNR_DB:
         problems.append({
             "kind": "noisy",
             "title": f"Noisy: the background is only {lufs - noise:.0f} dB under the playing",
-            "detail": f"Between notes and songs the recording sits at {noise:.0f} dBFS; at this session's "
+            "detail": f"Between songs the recording sits at {noise:.0f} dBFS; at this session's "
                       f"normalization ({_db(gain)}) that plays at {noise + gain:.0f} dBFS, loud enough to hear "
-                      "under quiet passages.",
+                      "in quiet passages and gaps. (If you were playing between songs, that counts too: then "
+                      "this may be nothing.)",
             "advice": [
                 "Noise reduction on the takes (Audacity's Noise Reduction, iZotope RX's Spectral De-noise or "
                 "De-hum for a steady hum), learning the noise from a gap between songs.",
