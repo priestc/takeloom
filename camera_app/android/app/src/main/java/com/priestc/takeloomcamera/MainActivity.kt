@@ -189,6 +189,32 @@ class MainActivity : Activity() {
         configureTransform(engine.width, engine.height)
     }
 
+    /** Whether the camera and the server link were shut down because the
+     *  app left the screen (onStop), to bring back in onStart. */
+    private var backgrounded = false
+
+    override fun onStart() {
+        super.onStart()
+        if (!backgrounded) return  // the first start: onCreate's startEverything does it
+        backgrounded = false
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startEverything()
+    }
+
+    /** Off the screen (home, another app, the screen off): no camera and no
+     *  video to the server until it's back. Android takes the camera from an
+     *  app in the background on some phones but not all, and the engine
+     *  reopens it whenever it's taken (CameraEngine.reopenLater), so on the
+     *  rest it kept filming and streaming from behind the home screen. A
+     *  recording under way is finished as if the server had stopped it, so
+     *  what was filmed still uploads. */
+    override fun onStop() {
+        recordingSession?.let { stopRecording(it) }
+        engine.stop()
+        link.disconnect()
+        backgrounded = true
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         mountSleep.start()
