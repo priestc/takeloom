@@ -63,6 +63,7 @@ referencing the same song can find it too.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -651,6 +652,7 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
                 take_info = TakeInfo(
                     instrument=take_label, take_number=take_num, filename=audio_name, has_video=has_video,
                     has_midi=has_midi, input_label=take.input_label or input_label, source=source,
+                    chosen_at=time.time(),
                 )
                 if slot.is_inspiration_filter:
                     # Recorded into the shared vault-wide index (vault.py),
@@ -691,6 +693,12 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
 
     project.save_setlist()
     homes.save()
+    if saved:
+        # The new takes replace the ones before them in every setlist the
+        # song's in, not just the one it was recorded from.
+        from ..vault import unify_song_takes
+        for line in unify_song_takes(projects_dir, root):
+            print(f"Take replaced: {line}")
 
     # Snapshot written back into session_log.json itself — see
     # session_takes' own docstring above for why get_session_detail needs

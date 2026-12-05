@@ -68,6 +68,17 @@ class TakeInfo:
     # session audio). None for a take from before this existed; see
     # take_original.py for how an exported mix finds its original anyway.
     source: dict | None = None
+    # When it became the song's take for its instrument (recorded, or
+    # picked in a take chooser), as a Unix time; 0 from before this was
+    # kept. Where two records of a song disagree (two setlists, two nodes'
+    # inspiration indexes), the latest choice is the song's take — see
+    # vault.py's unify_song_takes.
+    chosen_at: float = 0.0
+
+    def rank(self) -> tuple[float, int]:
+        """Which of two takes of an instrument wins: the later chosen, then
+        (both from before chosen_at) the higher take number."""
+        return (self.chosen_at, self.take_number)
 
 
 @dataclass

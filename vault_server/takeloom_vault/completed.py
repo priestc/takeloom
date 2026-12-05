@@ -334,7 +334,7 @@ class Library:
                     raise EditError(f"{new!r} isn't a {label} take of {matched[0]['entry']['name']!r}.")
                 take = {"instrument": label, "take_number": match["take_number"], "filename": new, "volume": 1.0,
                         "has_video": match["has_video"], "has_midi": match["has_midi"], "input_label": "",
-                        "source": None}
+                        "source": None, "chosen_at": time.time()}
             for r in matched:
                 takes = r["entry"].setdefault("preferred_takes", {})
                 if take is None:
@@ -375,12 +375,22 @@ class Library:
                 "backing_track": entry.get("backing_track") or "",
                 "trim_start_seconds": float(entry.get("trim_start_seconds") or 0.0),
                 "trim_end_seconds": float(entry.get("trim_end_seconds") or 0.0),
-                "takes": {}, "scan": {},
+                "takes": {}, "scan": {}, "ranks": {},
             })
             key = (entry["name"], source_label(entry), entry.get("backing_track") or "")
             if key not in scans:
                 scans[key] = self._scan(names, entry)
             for label, take in preferred.items():
+                # One take per instrument (parallel takes aren't a feature):
+                # where records disagree, the one chosen last (takeloom's
+                # TakeInfo.rank), as every node's setlists will once synced.
+                rank = (float(take.get("chosen_at") or 0.0), int(take.get("take_number") or 0))
+                had = song["ranks"].get(label)
+                if had is not None and had[0] >= rank:
+                    continue
+                if had is not None:
+                    song["takes"].pop(had[1], None)
+                song["ranks"][label] = (rank, take["filename"])
                 alternates = {t["filename"]: t for t in scans[key].get(label, [])}
                 alternates.setdefault(take["filename"], {
                     "take_number": take.get("take_number", 0), "filename": take["filename"],
@@ -401,6 +411,7 @@ class Library:
         gains = self._take_gains()
         out = []
         for song in sorted(songs.values(), key=lambda s: s["name"].lower()):
+            song.pop("ranks")
             takes = sorted(song.pop("takes").values(), key=lambda t: t["instrument"])
             for t in takes:
                 # Its session's normalization (levels.py): played at it, so

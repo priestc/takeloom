@@ -3669,7 +3669,7 @@ class LocalBackend(Backend):
                 )
             new_take = TakeInfo(
                 instrument=instrument, take_number=match["take_number"], filename=new_filename,
-                has_video=match["has_video"], has_midi=match["has_midi"],
+                has_video=match["has_video"], has_midi=match["has_midi"], chosen_at=time.time(),
             )
 
         shared_touched = False
