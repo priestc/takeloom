@@ -189,30 +189,39 @@ class MainActivity : Activity() {
         configureTransform(engine.width, engine.height)
     }
 
-    /** Whether the camera and the server link were shut down because the
-     *  app left the screen (onStop), to bring back in onStart. */
+    /** Off the screen (onStop until onStart). */
     private var backgrounded = false
+    /** The camera and the server link are shut down for being off the
+     *  screen, to bring back in onStart. */
+    private var pausedOffScreen = false
 
     override fun onStart() {
         super.onStart()
-        if (!backgrounded) return  // the first start: onCreate's startEverything does it
         backgrounded = false
+        if (!pausedOffScreen) return  // still running (or the first start: onCreate's startEverything does it)
+        pausedOffScreen = false
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startEverything()
     }
 
-    /** Off the screen (home, another app, the screen off): no camera and no
-     *  video to the server until it's back. Android takes the camera from an
-     *  app in the background on some phones but not all, and the engine
-     *  reopens it whenever it's taken (CameraEngine.reopenLater), so on the
-     *  rest it kept filming and streaming from behind the home screen. A
-     *  recording under way is finished as if the server had stopped it, so
-     *  what was filmed still uploads. */
+    /** Off the screen (home, another app, the screen off): a session that's
+     *  recording (and so maybe streaming) carries on, as far as Android
+     *  lets it; otherwise, and once that session ends, no camera and no
+     *  video to the server until the app's back. Android takes the camera
+     *  from an app in the background on some phones but not all, and the
+     *  engine reopens it whenever it's taken (CameraEngine.reopenLater), so
+     *  on the rest it kept filming and streaming from behind the home screen
+     *  for as long as the app stayed open. */
     override fun onStop() {
-        recordingSession?.let { stopRecording(it) }
+        backgrounded = true
+        if (recordingSession == null) pauseOffScreen()
+        super.onStop()
+    }
+
+    private fun pauseOffScreen() {
+        if (pausedOffScreen || !backgrounded || recordingSession != null) return
+        pausedOffScreen = true
         engine.stop()
         link.disconnect()
-        backgrounded = true
-        super.onStop()
     }
 
     override fun onResume() {
@@ -379,7 +388,7 @@ class MainActivity : Activity() {
                 link.sendJson(jsonOf("kind" to "recording_started", "session_id" to sessionId, "video_start_pts_ns" to pts))
             },
             onFailed = { error ->
-                main.post { if (recordingSession == sessionId) recordingSession = null }
+                main.post { if (recordingSession == sessionId) { recordingSession = null; pauseOffScreen() } }
                 link.sendJson(jsonOf("kind" to "recording_failed", "session_id" to sessionId, "error" to error))
             },
         )
@@ -405,7 +414,10 @@ class MainActivity : Activity() {
                 link.sendJson(jsonOf("kind" to "recording_failed", "session_id" to sessionId,
                     "error" to (e.message ?: "Recording failed.")))
             }
-            main.post { refreshUploadText() }
+            main.post {
+                refreshUploadText()
+                pauseOffScreen()  // the session ended with the app off the screen (after saying so)
+            }
             uploader.kick()
         }
         link.sendStatus()
