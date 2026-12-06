@@ -9,7 +9,6 @@ here depends on.
 from __future__ import annotations
 
 import tkinter as tk
-from typing import Callable
 
 _BG = "#ffffff"
 _BG_SELECTED = "#2f6fed"
@@ -35,24 +34,16 @@ class SetlistRow(tk.Frame):
 
     `index` is this row's position in the setlist at the time it was
     built — record.py rebuilds every row from scratch on each refresh
-    (_refresh_setlist), so it's always current. Press/motion/release/
-    right-click are forwarded to record.py: press and right-click with
-    this index, motion with the raw event, since a drag started on one
-    row keeps receiving motion events even once the pointer has moved
-    over another (record.py hit-tests the whole row list by y position
-    to figure out which row a drag is currently over — see
-    RecordFrame._row_index_at_y)."""
+    (_refresh_setlist), so it's always current. Only shown: the setlist
+    (Up next) is the vault's, made and edited on its Setlists page, so a
+    row isn't clicked, dragged or edited here."""
 
     def __init__(
         self,
         master: tk.Misc,
         index: int,
-        on_press: Callable[[int], None],
-        on_motion: Callable[[tk.Event], None],
-        on_release: Callable[[], None],
-        on_right_click: Callable[[int, tk.Event], None],
     ) -> None:
-        super().__init__(master, bg=_BG, cursor="hand2")
+        super().__init__(master, bg=_BG)
         self.index = index
 
         self.title_label = tk.Label(
@@ -78,14 +69,6 @@ class SetlistRow(tk.Frame):
 
         separator = tk.Frame(self, height=1, bg=_SEPARATOR)
         separator.pack(fill="x", side="bottom")
-
-        for widget in (self, self.title_label, self.stats_label, self.highlight_label):
-            widget.bind("<ButtonPress-1>", lambda _e, i=index: on_press(i))
-            widget.bind("<B1-Motion>", on_motion)
-            widget.bind("<ButtonRelease-1>", lambda _e: on_release())
-            widget.bind("<Button-3>", lambda e, i=index: on_right_click(i, e))
-            widget.bind("<Button-2>", lambda e, i=index: on_right_click(i, e))
-            widget.bind("<Control-Button-1>", lambda e, i=index: on_right_click(i, e))
 
         self.bind("<Configure>", self._on_resize)
 

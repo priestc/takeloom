@@ -82,9 +82,13 @@ tr.take td { border-bottom: none; padding: .15em .6em .15em 2.2em; font-size: .8
 .ac .list { position: absolute; left: 0; right: 0; top: 100%; z-index: 5; background: var(--bg, #fff); border: 1px solid var(--line); border-top: none; max-height: 18em; overflow: auto; }
 .sugg { padding: .25em .5em; cursor: pointer; font-size: .9em; } .sugg:hover { background: #8882; }
 .rq-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(24em, 1fr)); gap: .8em; margin: .6em 0 1.4em; }
-.rq-card { border: 1px solid var(--line); border-radius: 8px; padding: .7em .9em; display: flex; flex-direction: column; gap: .55em; }
-.rq-card.off { border-style: dashed; }
-.rq-head { display: flex; align-items: baseline; gap: .6em; } .rq-head b { font-size: 1.05em; } .rq-head .pill { color: #c98a00; border-color: #c98a0066; }
+.rq-card { --inst: #616161; border: 1px solid var(--line); border-top: 5px solid var(--inst); border-radius: 8px;
+           padding: .7em .9em; display: flex; flex-direction: column; gap: .55em;
+           background: linear-gradient(color-mix(in srgb, var(--inst) 9%, transparent), transparent 3.2em); }
+.rq-card.off { border-style: dashed; border-top-style: solid; opacity: .85; }
+.rq-head { display: flex; align-items: center; gap: .6em; }
+.rq-inst { background: var(--inst); color: #fff; font-weight: 700; padding: .12em .65em; border-radius: 1em; letter-spacing: .01em; }
+.rq-count { font-size: .8em; font-weight: 600; color: var(--inst); }
 .rq-list { list-style: none; margin: 0; padding: 0; }
 .rq-list li { display: flex; align-items: center; gap: .5em; padding: .3em 0; border-bottom: 1px solid var(--line); }
 .rq-list li:last-child { border-bottom: none; }
@@ -96,6 +100,15 @@ tr.take td { border-bottom: none; padding: .15em .6em .15em 2.2em; font-size: .8
 .ac.rq-add { display: block; } .rq-add input { width: 100%; box-sizing: border-box; padding: .3em .5em; }
 .rq-then { display: flex; align-items: center; gap: .5em; font-size: .88em; border-top: 1px dashed var(--line); padding-top: .55em; margin-top: auto; }
 .rq-then select { flex: 1; min-width: 0; }
+.sec-head { display: flex; align-items: baseline; gap: .7em; flex-wrap: wrap; font-size: 1.3em; font-weight: 700;
+            margin: 2.2em 0 .8em; padding: .5em .8em; border-left: 6px solid var(--accent); border-radius: 0 8px 8px 0;
+            background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.sec-head:first-of-type { margin-top: .6em; }
+.sec-head .sec-sub { font-size: .62em; font-weight: 400; color: var(--muted); }
+.sec-head .sec-n { display: inline-flex; align-items: center; justify-content: center; width: 1.6em; height: 1.6em;
+                   border-radius: 50%; background: var(--accent); color: #fff; font-size: .7em; align-self: center; }
+.sl-bar { display: flex; align-items: center; gap: .5em; flex-wrap: wrap; margin: .4em 0 .8em; }
+.sl-bar select#pj-project { font-size: 1.05em; font-weight: 600; min-width: 14em; }
 .stats { display: flex; gap: 1em; flex-wrap: wrap; margin-bottom: 1.4em; }
 .stat { border: 1px solid var(--line); border-radius: 8px; padding: .7em 1.1em; min-width: 9em; }
 .stat .n { font-size: 1.8em; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -1347,37 +1360,43 @@ def _node_picker(prefix: str) -> str:
             "(takeloom running on the Mac Mini or the laptop connects by itself).</span></p>")
 
 
+# takeloom's instrument_colors.py LABEL_COLORS (and completed_page.js's copy).
+LABEL_COLORS = {
+    "acoustic-guitar": "#2E7D32", "electric-guitar": "#43A047", "electric-bass": "#1565C0",
+    "electric-bass-fretless": "#0D47A1", "drums": "#E65100", "midi-keyboard": "#C62828",
+    "piano": "#C62828", "organ": "#AD1457",
+}
+
+
 def projects_page(pending: list[PairingRequest]) -> str:
-    """A recording node's setlists (called projects in the code: a project
-    is a setlist file), edited through the vault (camera_hub.py's
-    node_rpc; its workings are projects_page.js)."""
+    """The setlists (a "project" in the code is a setlist file), made and
+    edited here and only here (setlists.py; its workings are
+    projects_page.js). No recording node is involved."""
     body = (
         _pairing_banner(pending)
         + "<h1>Setlists <button id='pj-reload'>⟳ Reload</button></h1>"
-        "<h2>What sessions play</h2>"
-        "<p class='muted small'>A session on any node plays the takes requested of its instrument first, then "
-        "that instrument's overflow setlist. The node gets this list from the vault as the session opens "
-        "(its setlist called Up next) and can't change it; Next skips a song. An overflow setlist set to "
-        "shuffle plays, after the requested takes, in a random order for its minutes: each song once, and "
-        "each song set again and again, a different song from it every time.</p>"
-        "<h3>By instrument <span id='rq-status' class='small'></span></h3>"
-        "<p class='muted small'>Top to bottom, what a session on each plays. A requested take is answered "
-        "(and dropped) once a new take of it reaches the vault.</p>"
+        "<h2 class='sec-head'><span class='sec-n'>1</span>What each instrument plays"
+        "<span id='rq-status' class='sec-sub'></span></h2>"
+        "<p class='muted small'>A session on any node plays, from the top of its instrument's card: the takes "
+        "requested of it, in order (each dropped once a new take of it reaches the vault), then its overflow "
+        "setlist. The node gets this from the vault as the session opens (its Up next) and only shows it: "
+        "Next skips a song, back to start replays it. An overflow setlist set to shuffle plays in a random "
+        "order for its minutes.</p>"
         "<div id='rq-cards' class='rq-cards'><p class='muted small'>Loading…</p></div>"
-        "<h2>Setlists</h2>"
-        "<p class='muted small'>Each recording node keeps its own copy of every setlist, edited on it through "
-        "the vault, and sent up to the vault as a session opens. <span id='pj-status'></span></p>"
-        + _node_picker("pj") +
+        "<h2 class='sec-head'><span class='sec-n'>2</span>Setlists"
+        "<span class='sec-sub'>kept on the vault; nodes only read them</span></h2>"
+        "<p id='pj-none' class='muted' style='display:none'>No setlists yet. <button class='ok' id='pj-new2'>+ New setlist</button></p>"
         "<div id='pj-main'>"
-        "<p>Setlist <select id='pj-project'></select> <button id='pj-new'>+ New setlist</button> "
-        "<span id='pj-count' class='muted small'></span></p>"
+        "<div class='sl-bar'><select id='pj-project'></select> <button id='pj-new'>+ New</button> "
+        "<button id='pj-rename'>Rename</button> <button id='pj-delete'>Delete</button> "
+        "<span id='pj-count' class='muted small'></span> <span id='pj-status' class='small'></span></div>"
         "<p id='pj-play'>Plays <select id='pj-mode'><option value='order'>straight through, in order</option>"
         "<option value='shuffle'>shuffled, for</option></select> "
         "<span id='pj-minutes-box'><input id='pj-minutes' type='number' min='1' step='1' style='width:4.5em'> minutes "
         "<span class='muted small'>(no song twice; a song set comes up again with a different song)</span></span></p>"
         "<table><thead><tr><th>#</th><th>Song</th><th>Source</th><th>Length</th><th></th></tr></thead>"
         "<tbody id='pj-tracks'></tbody></table>"
-        "<h2>Add to the setlist</h2>"
+        "<h2 class='sec-head'><span class='sec-n'>3</span>Add to <span id='add-target'></span></h2>"
         "<div class='tabs'><button class='on' data-tab='t-file'>File</button><button data-tab='t-yt'>YouTube</button>"
         "<button data-tab='t-insp'>Inspiration</button><button data-tab='t-set'>Song set</button>"
         "<button data-tab='t-wt'>By working title</button></div>"
@@ -1385,11 +1404,12 @@ def projects_page(pending: list[PairingRequest]) -> str:
         "<input type='file' id='add-file' accept='audio/*,video/*'> "
         "Name <input id='add-file-name' placeholder='(the file name)'> <button class='ok' id='add-file-go'>Add</button></p></div>"
         "<div class='tab' id='t-yt' style='display:none'><p>YouTube URL <input id='add-yt' style='width:28em'> "
-        "<button class='ok' id='add-yt-go'>Add</button></p><p class='muted small'>The node downloads the whole video.</p></div>"
+        "<button class='ok' id='add-yt-go'>Add</button></p><p class='muted small'>The vault downloads the whole video.</p></div>"
         "<div class='tab' id='t-insp' style='display:none'><p>"
         "Artist <span class='ac'><input id='insp-artist' autocomplete='off'><div class='list' id='insp-artist-list'></div></span> "
         "Title <span class='ac'><input id='insp-title' autocomplete='off' style='width:18em'><div class='list' id='insp-title-list'></div></span> "
-        "<button class='ok' id='insp-go'>Add</button></p></div>"
+        "<button class='ok' id='insp-go'>Add</button></p><p class='muted small'>A node downloads the song as a session "
+        "that plays it opens.</p></div>"
         "<div class='tab' id='t-set' style='display:none'><p class='muted small'>A song set is a slot that draws a "
         "different song from its list each session.</p><p>"
         "Artist <input id='ss-artist' style='width:10em'> Genre <input id='ss-genre' style='width:8em'> "
@@ -1406,6 +1426,7 @@ def projects_page(pending: list[PairingRequest]) -> str:
         "<div id='wt-list' style='max-height:24em;overflow:auto'></div>"
         "<p><button class='ok' id='wt-go'>Add the ticked songs</button></p></div>"
         "</div>"
+        f"<script>window.LABEL_COLORS = {json.dumps(LABEL_COLORS)};</script>"
         f"<script>{_PROJECTS_JS.read_text()}</script>"
     )
     return page("Setlists", body)

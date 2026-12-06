@@ -92,8 +92,9 @@ lossless left stays FLAC, since it's the only lossless copy. It needs takeloom-v
 The remote vault is a separate small server, `takeloom-vault` (this repo's
 [`vault_server/`](vault_server/README.md) folder), running on the storage machine. It also
 serves a web page for browsing sessions and watching their videos, and for controlling the
-recording nodes connected to it (each phone's lens and which one the stream shows, and every
-node's setlists — "project" in the code and file layout is the same thing: a setlist file): there's no remote mode, every takeloom UI runs on its own
+recording nodes connected to it (each phone's lens and which one the stream shows). The
+setlists live there too, made and edited only on its Setlists page ("project" in the code and
+file layout is the same thing: a setlist file); a node just pulls them. There's no remote mode, every takeloom UI runs on its own
 machine's hardware, and the vault's web page is how a node is controlled from anywhere else.
 In the studio the web page is at **http://takeloom.lan** (an nginx proxy on tank2 in front of
 the vault's port 51824; nodes and phones still talk to port 51824 directly).
@@ -113,26 +114,13 @@ Opens a desktop window (built with tkinter) on this machine's own hardware: Reco
 Setup, Recording Devices, and This Computer (version and development mode). To control
 another machine (the Mac Mini's headless `takeloom server`), use the vault's web page.
 
-### Creating a Project
+### Setlists
 
-```bash
-takeloom new-project
-```
-
-Enter a project name (e.g. "My Album"). Creates `~/Takeloom Projects/My Album.json` — an
-empty setlist.
-
-### Updating the Setlist
-
-Copy audio files (FLAC, WAV, MP3, M4A) into the vault's `backing_tracks/` directory, then:
-
-```bash
-takeloom update-setlist "My Album"
-```
-
-Adds any of the vault's backing tracks not yet in this project's setlist (omit the project
-name to use the last-used project). Each track in the setlist includes a `volume` field
-(default 100%) that you can edit manually to adjust backing track playback level.
+Setlists live on the vault and are made and edited only on its web page (Setlists): songs
+from a file, YouTube, or the inspiration server, song sets, play order, and what each
+instrument plays (its requested takes, then its overflow setlist). A recording node never
+changes one: it pulls them from the vault, and a session plays "Up next", which the vault
+makes for the session's instrument as it opens.
 
 ### Recording Session
 

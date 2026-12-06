@@ -791,20 +791,6 @@ def setup_instruments() -> None:
             click.echo(f"  - {inst.full_name} ({inst.input_label})")
 
 
-@main.command()
-def new_project() -> None:
-    """Create a new recording project."""
-    config = StudioConfig.load()
-    projects_dir = Path(config.projects_dir)
-
-    name = click.prompt("Project name")
-    project = Project.create_new(projects_dir, name, Path(config.session_vault_path))
-
-    click.echo(f"Created project: {project.setlist_path}")
-    click.echo(f"Add backing tracks to the shared vault's backing_tracks/ folder, then run:")
-    click.echo(f"  takeloom update-setlist {name!r}")
-
-
 def _paired_vault_client(config: StudioConfig):
     from .vault_client import VaultClient
     if not config.vault_server or not config.vault_server_token:
@@ -815,31 +801,10 @@ def _paired_vault_client(config: StudioConfig):
 
 
 @main.command()
-def sync_push() -> None:
-    """Push every project's setlist file to the remote vault's projects/
-    folder. A project is just <projects_dir>/<name>.json — this pushes
-    them all at once. Recorded sessions, backing tracks, and completed
-    takes sync separately via the Studio Session Vault itself."""
-    from .vault_client import VaultError
-    config = StudioConfig.load()
-    client = _paired_vault_client(config)
-    failed = 0
-    for path in sorted(Path(config.projects_dir).iterdir()):
-        if not path.is_file() or path.name.startswith("."):
-            continue
-        try:
-            client.upload_file(path, f"projects/{path.name}")
-            click.echo(f"Pushed {path.name}")
-        except VaultError as e:
-            click.echo(f"Warning: could not push {path.name}: {e}", err=True)
-            failed += 1
-    click.echo("Sync push complete." if not failed else f"Sync push finished with {failed} failure(s).")
-
-
-@main.command()
 def sync_pull() -> None:
-    """Pull every project's setlist file from the remote vault's projects/
-    folder, overwriting local copies. See sync-push."""
+    """Pull every setlist from the remote vault's projects/ folder,
+    overwriting local copies. Setlists are the vault's: made and edited on
+    its Setlists page, never on a node."""
     config = StudioConfig.load()
     client = _paired_vault_client(config)
     files = client.list_files("projects")
@@ -1107,49 +1072,6 @@ def vault_status() -> None:
 
 @main.command()
 @click.argument("project_name", required=False, default=None)
-def update_setlist(project_name: str | None) -> None:
-    """Add any of the vault's backing tracks not yet in PROJECT_NAME's
-    setlist (falls back to the last-used project). backing_tracks/ is
-    shared vault-wide across every project now (see 'takeloom
-    setup-studio'), so this only adds — it never removes a track for a
-    file that's simply used by some other project instead."""
-    config = StudioConfig.load()
-    project = _resolve_project(config, project_name)
-
-    from .vault import vault_backing_tracks_dir
-    backing_dir = vault_backing_tracks_dir(config)
-    if not backing_dir.exists():
-        click.echo(f"Error: vault backing_tracks/ directory not found ({backing_dir}).", err=True)
-        raise SystemExit(1)
-
-    existing_files = {t.backing_track for t in project.setlist.tracks}
-    found_files = {
-        f.name for f in backing_dir.iterdir()
-        if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS
-    }
-
-    added = 0
-    for fname in sorted(found_files - existing_files):
-        fpath = backing_dir / fname
-        try:
-            duration = get_duration(fpath)
-        except Exception:
-            duration = 0.0
-        track = TrackEntry(
-            name=fpath.stem,
-            backing_track=fname,
-            duration_seconds=duration,
-        )
-        project.setlist.add_track(track)
-        click.echo(f"  + {fname} ({format_duration(duration)})")
-        added += 1
-
-    project.save_setlist()
-    click.echo(f"\nSetlist updated: {added} added, {len(project.setlist.tracks)} total.")
-
-
-@main.command()
-@click.argument("project_name", required=False, default=None)
 def listen(project_name: str | None) -> None:
     """Listen to mixed takes for a track (without backing track), from
     PROJECT_NAME (falls back to the last-used project)."""
@@ -1366,8 +1288,6 @@ def start_session(instrument: str) -> None:
     # Recorded session, backing tracks, and completed takes are already
     # uploaded to the remote vault by LocalBackend itself as part of
     # ending the session (see vault.py) — nothing further to do here.
-    # If this project's own setlist.json needs pushing too (e.g. another
-    # machine will pick it up), run 'takeloom sync-push'.
 
 
 @main.command()

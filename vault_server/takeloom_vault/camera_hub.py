@@ -51,11 +51,10 @@ Messages on a node's connection:
                    {"kind": "stop_recording", "device_id", "session_id"}
                    {"kind": "rpc_result", "id", "ok", "result"|"error"}
 
-and the web UI's operations on the node (cameras, projects, setlists:
+and the web UI's operations on the node (its cameras, and its instruments:
 takeloom's node_rpc.py has the table):
 
-    vault -> node  {"kind": "rpc", "id", "op", "args"}               ("upload" in args: a file_chunk id)
-                   {"kind": "file_chunk", "id", "name", "data": base64}
+    vault -> node  {"kind": "rpc", "id", "op", "args"}
 
 A node streaming a session opens a second connection (role "stream";
 live_stream.py has its messages): the vault makes the stream.
@@ -598,7 +597,7 @@ class CameraHub:
 
     # --- each node's configured instruments ---
     #
-    # Asked of a node as it connects (and as the Setlists page loads), and
+    # Asked of a node as it connects, and
     # kept, by node, in NODE_INSTRUMENTS_FILE: so a node that's asleep (the
     # laptop, mostly) still counts. Only these labels are offered for
     # overflow setlists and requested takes — not every label a take
@@ -665,26 +664,6 @@ class CameraHub:
         if not reply.get("ok"):
             raise RpcError(str(reply.get("error") or f"{op} failed on {node.label}"))
         return reply.get("result") or {}
-
-    def send_file(self, node_id: str, name: str, body, length: int) -> str:
-        """Pass a file from the browser on to a node, ahead of the operation
-        that uses it (its args' "upload": the id returned)."""
-        import base64
-        import secrets
-        node = self.node(node_id)
-        if node is None:
-            raise RpcError("That recording node isn't connected to the vault any more.")
-        upload_id = secrets.token_hex(8)
-        remaining = length
-        while remaining > 0:
-            chunk = body.read(min(1024 * 1024, remaining))
-            if not chunk:
-                raise RpcError("The upload was cut short.")
-            remaining -= len(chunk)
-            if not node.send_json({"kind": "file_chunk", "id": upload_id, "name": name,
-                                   "data": base64.b64encode(chunk).decode("ascii")}):
-                raise RpcError(f"Couldn't send the file on to {node.label}.")
-        return upload_id
 
     def _on_node_message(self, node: _Node, msg: dict) -> None:
         kind = msg.get("kind")

@@ -15,25 +15,21 @@ import io
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
 from ..audio.pitch import TunerSmoother
 from ..audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
 from ..backend import SESSION_OPEN_CANCELLED, BackendError, StartRecordingRequest
 from ..streamdeck_controller import STOP_SESSION_KEY
 from ..config import StudioConfig
-from ..inspiration import average_duration
 from ..project import SESSION_SETLIST, Setlist, TrackEntry
 from ..recording_driver import RecordingDeckDriver
 from ..utils import format_duration
-from .add_to_setlist_chooser import AddToSetlistChooser
 from .app_state import AppState
 from .instrument_colors import color_for_label
 from .level_meter import LevelMeter
 from .tuner_meter import TunerMeter
-from .new_project_dialog import NewProjectDialog
 from .setlist_row import SetlistRow
-from .song_set_dialog import SongSetDialog
 from .streamdeck_emulator import StreamDeckEmulator
 from .video_check_dialog import VideoCheckDialog
 
@@ -61,7 +57,7 @@ class RecordFrame(ttk.Frame):
         # One SetlistRow widget per current track, rebuilt from scratch by
         # _refresh_setlist on every change — see that method's docstring
         # comment. Parallel array, same order as self._setlist.tracks
-        # (kept in sync by every mutator: _on_row_motion/_on_delete_track).
+        # (it's only shown here: Up next is the vault's).
         self._setlist_rows: list[SetlistRow] = []
         # Per-track-index preview of what each song set slot
         # would draw right now for each installed instrument label (None
@@ -70,23 +66,11 @@ class RecordFrame(ttk.Frame):
         # (_on_setlist_loaded) and deliberately left stale afterward so
         # the "next up" picks shown stay put for the rest of that visit
         # rather than re-randomizing every setlist redisplay; only
-        # refetched when the track count changes (_apply_refreshed_setlist)
-        # or a song set's songs are edited (_on_edit_song_set).
+        # refetched when the track count changes (_apply_refreshed_setlist).
         self._filter_previews: list[dict | None] = []
-        # Whether the setlist can currently be clicked/reordered/right-
-        # clicked at all — mirrors the old tk.Listbox's own "disabled"
-        # state (see _set_controls_enabled), which used to block native
-        # selection changes for free; SetlistRow has no such built-in
-        # concept, so this is checked by hand in _on_row_press.
-        self._setlist_interactive = True
 
         self._selected_track: TrackEntry | None = None
         self._selected_track_index: int | None = None
-        # Index the current click-and-drag started at, and whether it's
-        # actually moved a track (vs. just being a plain click) — see
-        # _on_row_press/_on_row_motion/_on_row_release.
-        self._drag_index: int | None = None
-        self._drag_moved = False
 
         # "idle" (no session) | "waiting" (session open, track cued or
         # between songs) | "recording" (backing playing). Non-idle means a
@@ -848,11 +832,7 @@ class RecordFrame(ttk.Frame):
         inst_name = self._detected_instrument
         for i, track in enumerate(self._setlist.tracks):
             preview = self._filter_previews[i] if i < len(self._filter_previews) else None
-            row = SetlistRow(
-                self.setlist_rows_frame, i,
-                on_press=self._on_row_press, on_motion=self._on_row_motion,
-                on_release=self._on_row_release, on_right_click=self._on_row_right_click,
-            )
+            row = SetlistRow(self.setlist_rows_frame, i)
             stats, highlight = self._track_stats(track, preview, inst_name)
             row.set_content(self._track_title(track, inst_name), stats, highlight)
             row.set_selected(i == self._selected_track_index)
@@ -899,33 +879,6 @@ class RecordFrame(ttk.Frame):
         backend = self.app_state.backend
         project_name = self._project_name
         self._run_backend(lambda: backend.get_setlist(project_name), self._on_setlist_loaded)
-
-    def _on_new_project(self) -> None:
-        NewProjectDialog(self, self.app_state.backend, self._on_project_created)
-
-    def _on_add_to_setlist(self) -> None:
-        if not self._project_name:
-            messagebox.showerror("Cannot add", "Select a setlist first.")
-            return
-        AddToSetlistChooser(self, self.app_state.backend, self._project_name, self._refresh_setlist_from_server)
-
-    def _on_project_created(self, project_name: str) -> None:
-        backend = self.app_state.backend
-        self._run_backend(
-            lambda: backend.list_projects(),
-            lambda projects, error: self._apply_new_project_list(
-                projects if error is None else self._project_names, project_name
-            ),
-        )
-
-    def _apply_new_project_list(self, projects: list[str], project_name: str) -> None:
-        if not self.winfo_exists():
-            return
-        self._project_names = projects
-        self.project_combo.configure(values=projects)
-        self.project_var.set(project_name)
-        self._on_project_change()
-        self._persist_last_selection()
 
     def _on_setlist_loaded(self, data: dict | None, error: str | None) -> None:
         if error or data is None:
@@ -1297,140 +1250,6 @@ class RecordFrame(ttk.Frame):
             row.set_selected(row.index == index)
         self._update_start_button_state()
 
-    def _row_index_at_y(self, y_root: int) -> int | None:
-        """Which setlist row (by index) currently covers root-window y
-        coordinate y_root, clamped to the first/last row — the SetlistRow
-        equivalent of tk.Listbox.nearest(), needed since a drag started on
-        one row keeps receiving <B1-Motion> events (with coordinates
-        relative to that original row) even once the pointer has moved
-        over another; x_root/y_root stay accurate regardless."""
-        if not self._setlist_rows:
-            return None
-        y_local = y_root - self.setlist_rows_frame.winfo_rooty()
-        if y_local <= 0:
-            return self._setlist_rows[0].index
-        for row in self._setlist_rows:
-            top = row.winfo_y()
-            if top <= y_local < top + row.winfo_height():
-                return row.index
-        return self._setlist_rows[-1].index
-
-    def _on_row_press(self, index: int) -> None:
-        # Up next is the vault's: not picked from, reordered or edited here.
-        self._drag_index = None
-
-    def _on_row_motion(self, event: object) -> None:
-        if self._drag_index is None or not self._setlist or not self._setlist.tracks:
-            return
-        target = self._row_index_at_y(event.y_root)  # type: ignore[attr-defined]
-        if target is None or target == self._drag_index:
-            return
-        self._setlist.move_track(self._drag_index, target)
-        if len(self._filter_previews) == len(self._setlist.tracks):
-            preview = self._filter_previews.pop(self._drag_index)
-            self._filter_previews.insert(target, preview)
-        self._drag_index = target
-        self._drag_moved = True
-        if self._selected_track_index is not None:
-            self._selected_track_index = target
-        self._refresh_setlist()
-
-    def _on_row_release(self) -> None:
-        if self._drag_moved:
-            self._save_setlist_and_refresh()
-        self._drag_index = None
-        self._drag_moved = False
-
-    def _on_row_right_click(self, index: int, event: object) -> None:
-        pass  # Up next is the vault's: not edited here
-
-    def _on_edit_song_set(self, index: int) -> None:
-        if not self._setlist or index >= len(self._setlist.tracks):
-            return
-        track = self._setlist.tracks[index]
-
-        def on_saved(name: str, songs: list[dict]) -> None:
-            if not self._setlist or index >= len(self._setlist.tracks) or self._setlist.tracks[index] is not track:
-                return  # setlist reloaded/reordered while the dialog was open
-            track.song_set = songs
-            track.name = name or track.name
-            track.duration_seconds = average_duration(songs)
-            if self._selected_track_index == index:
-                self.selection_var.set(f"Selected: {track.name}")
-            # The slot's "next up" previews were picked from the old list.
-            self._save_setlist_and_refresh(refresh_filter_previews=True)
-
-        SongSetDialog(
-            self, self.app_state.backend, title="Edit Song Set", on_saved=on_saved,
-            initial_name=track.name, initial_songs=track.song_set,
-        )
-
-    def _on_set_song_set_depth(self, index: int) -> None:
-        """How many songs from this set play back to back each time it
-        comes up in a session — see TrackEntry.depth."""
-        if not self._setlist or index >= len(self._setlist.tracks):
-            return
-        track = self._setlist.tracks[index]
-        depth = simpledialog.askinteger(
-            "Song Set Depth",
-            f"How many songs from '{track.name}' should play in a row\n"
-            "each time it comes up in a session?",
-            initialvalue=track.depth, minvalue=1, maxvalue=max(1, len(track.song_set)), parent=self,
-        )
-        if depth is None or depth == track.depth:
-            return
-        if not self._setlist or index >= len(self._setlist.tracks) or self._setlist.tracks[index] is not track:
-            return  # setlist reloaded/reordered while the dialog was open
-        track.depth = depth
-        self._save_setlist_and_refresh()
-
-    def _on_rename_track(self, index: int) -> None:
-        if not self._setlist or index >= len(self._setlist.tracks):
-            return
-        track = self._setlist.tracks[index]
-        new_name = simpledialog.askstring(
-            "Rename Track", "Track name:", initialvalue=track.name, parent=self,
-        )
-        new_name = (new_name or "").strip()
-        if not new_name or new_name == track.name:
-            return
-        track.name = new_name
-        if self._selected_track_index == index:
-            self.selection_var.set(f"Selected: {track.name}")
-        self._save_setlist_and_refresh()
-
-    def _on_delete_track(self, index: int) -> None:
-        if not self._setlist or index >= len(self._setlist.tracks):
-            return
-        track = self._setlist.tracks[index]
-        if not messagebox.askyesno("Delete Track", f'Remove "{track.name}" from the setlist?', parent=self):
-            return
-        self._setlist.remove_track(index)
-        if len(self._filter_previews) > index:
-            self._filter_previews.pop(index)
-        if self._selected_track_index == index:
-            self._clear_selection()
-        self._save_setlist_and_refresh()
-
-    def _save_setlist_and_refresh(self, refresh_filter_previews: bool = False) -> None:
-        if not self._project_name or not self._setlist:
-            return
-        backend = self.app_state.backend
-        project_name = self._project_name
-        setlist_data = self._setlist.to_dict()
-        self._run_backend(
-            lambda: backend.save_setlist(project_name, setlist_data),
-            lambda _result, error: self._on_setlist_saved(error, refresh_filter_previews),
-        )
-
-    def _on_setlist_saved(self, error: str | None, refresh_filter_previews: bool = False) -> None:
-        if error:
-            messagebox.showerror("Save failed", error)
-            return
-        if refresh_filter_previews:
-            self._fetch_filter_previews()
-        self._refresh_setlist()
-
     def _update_start_button_state(self) -> None:
         if not hasattr(self, "video_check_button"):
             return
@@ -1446,7 +1265,6 @@ class RecordFrame(ttk.Frame):
             self.video_check_button.state(["!disabled"] if can_check else ["disabled"])
 
     def _set_controls_enabled(self, enabled: bool) -> None:
-        self._setlist_interactive = enabled
         self.refresh_devices_button.state(["!disabled"] if enabled else ["disabled"])
         self.redetect_button.state(
             ["!disabled" if (enabled and self._identify_state in ("identifying", "ready")) else "disabled"]

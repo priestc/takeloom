@@ -127,8 +127,7 @@ def _post_track_query(config: StudioConfig, filters: list[dict], all_matches: bo
 def search_tracks_by_filter(config: StudioConfig, filter_criteria: dict, all_matches: bool = False) -> list[dict]:
     """Query the inspiration server for every track matching one arbitrary
     filter dict (e.g. {"artist": "Miles Davis"} or {"genre": "Rock"}).
-    Backs the song set builder's "Add from filter" tab (see
-    ui/song_set_dialog.py)."""
+    (The vault's Setlists page has its own copy of this: setlists.py.)"""
     if not filter_criteria:
         raise InspirationError("Enter at least one filter field.")
     return _post_track_query(config, [filter_criteria], all_matches=all_matches)

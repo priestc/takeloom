@@ -279,77 +279,6 @@ class Backend(ABC):
         return start_index if 0 <= start_index < len(setlist.tracks) else None
 
     @abstractmethod
-    def create_project(self, name: str) -> str:
-        """Create a new, empty project. Returns its final (sanitized) name."""
-        ...
-
-    @abstractmethod
-    def add_local_backing_track(
-        self, project_name: str, source_path: str, track_name: str | None = None,
-    ) -> dict:
-        """Add a local audio or video file as a backing track (a video's
-        audio stream is extracted for playback/mixing). `source_path` must
-        be reachable on the machine the backend actually runs on —
-        RemoteBackend refuses, since a path on the controlling client isn't
-        reachable from the remote studio's disk."""
-        ...
-
-    @abstractmethod
-    def add_youtube_backing_track(
-        self, project_name: str, url: str, on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        """Download a full YouTube video (via yt-dlp) and add it as a backing
-        track; its audio stream is extracted for playback/mixing as needed.
-
-        If given, on_progress(percent, message) reports live download
-        progress — percent is 0-100 when known, else None with just a
-        status message. RemoteBackend can't stream this live over its
-        simple request/response RPC, so it calls on_progress once with a
-        placeholder message instead."""
-        ...
-
-    @abstractmethod
-    def add_inspiration_backing_track(
-        self, project_name: str, artist: str, title: str,
-        on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        """Search the inspiration server by artist and/or title and add the
-        exact match as a backing track — the Add to Setlist dialog's
-        "Inspiration" tab, as opposed to a song set slot
-        (add_song_set_slot) which draws a random song from its list
-        fresh each session instead of one fixed song. Downloads the audio
-        immediately, so this leaves the track fully ready to record.
-        Raises BackendError if no exact artist/title match is found (see
-        inspiration.select_best_match).
-
-        If given, on_progress(percent, message) reports live download
-        progress — inspiration files are full-quality and can take a
-        while. RemoteBackend can't stream this live over its simple
-        request/response RPC, so it calls on_progress once with a
-        placeholder message instead, same as add_youtube_backing_track."""
-        ...
-
-    @abstractmethod
-    def add_song_set_slot(self, project_name: str, label: str, songs: list[dict]) -> dict:
-        """Add a standing setlist "song set" slot: each session draws one
-        song at random from `songs` — a fixed list of inspiration-server
-        track dicts (as from search_inspiration_titles/
-        find_inspiration_track/search_inspiration_by_filter) — instead of
-        one fixed song. See TrackEntry's docstring and _resolve_filter_
-        slot_for_session. `label` is the slot's display name in the
-        Setlist list."""
-        ...
-
-    @abstractmethod
-    def find_inspiration_track(self, artist: str, title: str) -> dict:
-        """The one inspiration-server track exactly matching artist/
-        title (see inspiration.select_best_match), without downloading or
-        adding anything — for typing a song into a song set by hand when
-        it wasn't picked off the Title autocomplete. Raises BackendError
-        if there's no exact match."""
-        ...
-
-    @abstractmethod
     def get_filter_slot_previews(self, project_name: str) -> list[dict | None]:
         """Read-only preview of what each song set slot in project_name's
         setlist would currently draw, one entry per setlist track in order
@@ -786,53 +715,6 @@ class Backend(ABC):
         BackendError if no record references `take_filename`, the trim
         amounts are negative, or they'd leave the backing track at ≤0
         seconds (measured against its real, untouched duration)."""
-        ...
-
-    # --- inspiration ---
-
-    @abstractmethod
-    def search_inspiration_artists(self, partial: str) -> list[str]:
-        """Autocomplete suggestions for an inspiration Artist field (the
-        song set builder's filter, the Add to Setlist dialog), from the inspiration server's autocomplete endpoint (see
-        docs/inspiration-server-autocomplete-api.md). Returns [] rather
-        than raising on any failure — this fires on every keystroke, so a
-        slow/unreachable server should just mean no suggestions, not an
-        error dialog interrupting typing."""
-        ...
-
-    @abstractmethod
-    def search_inspiration_titles(self, partial: str, artist: str = "") -> list[dict]:
-        """Same as search_inspiration_artists, for the Add to Setlist
-        dialog's Inspiration tab Title field — narrowed to `artist`'s
-        tracks if given. Each result is a full track dict (id/artist/
-        title/year/format/duration), not just a title string, so picking
-        one off the dropdown can add that exact track directly (see
-        add_inspiration_track_by_id) instead of falling back to
-        add_inspiration_backing_track's fuzzier by-name search."""
-        ...
-
-    @abstractmethod
-    def add_inspiration_track_by_id(
-        self, project_name: str, track_info: dict,
-        on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        """Add a specific, already-known inspiration track directly, with
-        no by-name search step — used when `track_info` came straight off
-        the Add to Setlist dialog's Title autocomplete (which returns full
-        track records — see search_inspiration_titles), so the exact
-        track the user picked in the dropdown is the exact track that
-        gets added, instead of add_inspiration_backing_track's fuzzier
-        search-then-guess. `track_info` is one of those track dicts
-        (id/artist/title/year/format/duration)."""
-        ...
-
-    @abstractmethod
-    def search_inspiration_by_filter(self, filter_criteria: dict, all_matches: bool = False) -> list[dict]:
-        """Inspiration-server tracks matching `filter_criteria` (artist/
-        genre/year_min/year_max/duration_min/duration_max) — backs the
-        song set builder's "Add from filter" tab. A random sample of at
-        most 100 unless `all_matches`, which asks for every match — see
-        inspiration._post_track_query."""
         ...
 
     # --- recording ---
@@ -2689,9 +2571,8 @@ class LocalBackend(Backend):
     def _fill_session_setlist(self, config: StudioConfig, instrument_name: str, log=None) -> dict:
         """Make Up next (SESSION_SETLIST) what the vault says a session on
         this instrument plays: its requested takes, then its overflow
-        setlist. Setlists are synced both ways first, so an edit made
-        here (the vault's Setlists page edits a node's copy) is what the
-        vault reads. With the vault out of reach, the last Up next is
+        setlist. The setlists are pulled from the vault first (they're
+        made and edited there, on its Setlists page). With the vault out of reach, the last Up next is
         played as it is, if it has any songs. Returns {"requested",
         "overflow", "tracks", "shuffle_minutes"}; raises BackendError if there's nothing to play."""
         log = log or (lambda msg: None)
@@ -2699,13 +2580,13 @@ class LocalBackend(Backend):
         if inst is None:
             raise BackendError(f"Instrument '{instrument_name}' not found.")
         label = inst.label or inst.full_name
-        from .vault import remote_vault, sync_setlists
+        from .vault import pull_setlists, remote_vault
         client = remote_vault(config)
         self.list_projects()  # makes Up next, the first time
         result = None
         if client is not None:
             with _vault_sync_lock:
-                sync_setlists(config, log=log)
+                pull_setlists(config, log=log)
             result = client.session_setlist(label)
         if result is None:
             current = self.get_setlist(SESSION_SETLIST)
@@ -2754,119 +2635,6 @@ class LocalBackend(Backend):
         project = self._open_project(project_name)
         project.setlist = Setlist.from_dict(setlist_data)
         project.save_setlist()
-
-    def create_project(self, name: str) -> str:
-        config = self.get_config()
-        projects_dir = Path(config.projects_dir)
-        from .utils import sanitize_filename
-        safe_name = sanitize_filename(name)
-        if not safe_name:
-            raise BackendError("Enter a project name.")
-        if (projects_dir / f"{safe_name}.json").exists():
-            raise BackendError(f"A project named '{safe_name}' already exists.")
-        project = Project.create_new(projects_dir, name, Path(config.session_vault_path))
-        return project.name
-
-    def add_local_backing_track(
-        self, project_name: str, source_path: str, track_name: str | None = None,
-    ) -> dict:
-        project = self._open_project(project_name)
-        src = Path(source_path)
-        if not src.exists():
-            raise BackendError(f"File not found: {source_path}")
-        from .audio.formats import get_duration
-        try:
-            duration = get_duration(src)
-        except Exception:
-            duration = 0.0
-        entry = project.add_backing_track(src, track_name=track_name, duration_seconds=duration)
-        return entry.to_dict()
-
-    def add_youtube_backing_track(
-        self, project_name: str, url: str, on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        project = self._open_project(project_name)
-        from .youtube import YouTubeDownloadError, download_youtube_video
-        try:
-            dest_path, title, duration = download_youtube_video(
-                url, project.backing_tracks_dir, on_progress=on_progress,
-            )
-        except YouTubeDownloadError as e:
-            raise BackendError(str(e)) from e
-        entry = project.add_backing_track(dest_path, track_name=title, duration_seconds=duration, source="youtube")
-        return entry.to_dict()
-
-    def add_inspiration_backing_track(
-        self, project_name: str, artist: str, title: str,
-        on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        from .inspiration import InspirationError, search_inspiration_tracks, select_best_match
-        project = self._open_project(project_name)
-        config = self.get_config()
-        if on_progress:
-            on_progress(None, f"Searching for {artist or title}...")
-        try:
-            matches = search_inspiration_tracks(config, artist=artist, title=title)
-            track_info = select_best_match(matches, artist, title)
-        except InspirationError as e:
-            raise BackendError(str(e)) from e
-        return self._add_inspiration_entry(project, config, track_info, on_progress)
-
-    def add_inspiration_track_by_id(
-        self, project_name: str, track_info: dict,
-        on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        project = self._open_project(project_name)
-        config = self.get_config()
-        return self._add_inspiration_entry(project, config, track_info, on_progress)
-
-    @staticmethod
-    def _add_inspiration_entry(
-        project: Project, config: StudioConfig, track_info: dict,
-        on_progress: Callable[[float | None, str], None] | None = None,
-    ) -> dict:
-        from .inspiration import InspirationError, download_inspiration_track, find_or_add_inspiration_track
-        entry = find_or_add_inspiration_track(project, track_info)
-        project.save_setlist()
-        backing_path = project.backing_tracks_dir / entry.backing_track
-        if not backing_path.exists():
-            try:
-                download_inspiration_track(entry, backing_path, config, on_progress=on_progress)
-            except InspirationError as e:
-                raise BackendError(str(e)) from e
-        return entry.to_dict()
-
-    def add_song_set_slot(self, project_name: str, label: str, songs: list[dict]) -> dict:
-        songs = [s for s in songs if s.get("id")]
-        if not songs:
-            raise BackendError("Add at least one song to the set.")
-        label = label.strip() or f"Song set ({len(songs)} songs)"
-        from .inspiration import average_duration
-        project = self._open_project(project_name)
-        entry = project.add_song_set_slot(label, songs, duration_seconds=average_duration(songs))
-        return entry.to_dict()
-
-    def find_inspiration_track(self, artist: str, title: str) -> dict:
-        from .inspiration import (
-            InspirationError, search_inspiration_tracks, search_title_suggestions, select_best_match,
-        )
-        config = self.get_config()
-        # Title autocomplete first: a cheap, precise title lookup returning
-        # full track dicts. The filter search below is the fallback — only
-        # exact on radioserver 41eda00+ (title filter + all matches); an
-        # older server ignores the title and returns a random 100 of the
-        # artist's tracks, which once buried "Miles Davis - So What"
-        # entirely.
-        suggestions = [t for t in search_title_suggestions(config, title, artist=artist, limit=50) if t.get("id")]
-        try:
-            return select_best_match(suggestions, artist, title)
-        except InspirationError:
-            pass
-        try:
-            tracks = search_inspiration_tracks(config, artist, title)
-            return select_best_match(tracks, artist, title)
-        except InspirationError as e:
-            raise BackendError(str(e)) from e
 
     def get_filter_slot_previews(self, project_name: str) -> list[dict | None]:
         config = self.get_config()
@@ -3951,25 +3719,6 @@ class LocalBackend(Backend):
             caught_up = set()
         return any(d["session"] not in caught_up for d in _vault_deletions(client))
 
-    def sync_setlists_soon(self) -> None:
-        """Send this node's setlists up to the vault (and bring down newer
-        ones) on a background thread: after the vault's Setlists page
-        changed one here, so the vault (its overflow setlists, Up next)
-        sees it now. Never while a session is open."""
-        if self.is_session_active():
-            return
-        config = self.get_config()
-        from .vault import remote_vault, sync_setlists
-        if remote_vault(config) is None:
-            return
-
-        def run() -> None:
-            with _vault_sync_lock:
-                if not self.is_session_active():
-                    sync_setlists(config, log=lambda msg: self._emit("vault_status", {"status": msg}))
-
-        threading.Thread(target=run, daemon=True, name="setlist-sync").start()
-
     def _sync_vault_soon(self) -> None:
         """Mirror the vault to the remote one (vault.sync_vault_files) on a
         background thread, after a change made outside a session (a saved
@@ -4183,23 +3932,6 @@ class LocalBackend(Backend):
             "new_duration_seconds": new_duration,
             "affected_takes": [{"instrument": label, "filename": f} for f, label in affected_takes.items()],
         }
-
-    # --- inspiration ---
-
-    def search_inspiration_artists(self, partial: str) -> list[str]:
-        from .inspiration import search_artist_suggestions
-        return search_artist_suggestions(self.get_config(), partial)
-
-    def search_inspiration_titles(self, partial: str, artist: str = "") -> list[dict]:
-        from .inspiration import search_title_suggestions
-        return search_title_suggestions(self.get_config(), partial, artist=artist)
-
-    def search_inspiration_by_filter(self, filter_criteria: dict, all_matches: bool = False) -> list[dict]:
-        from .inspiration import InspirationError, search_tracks_by_filter
-        try:
-            return search_tracks_by_filter(self.get_config(), filter_criteria, all_matches=all_matches)
-        except InspirationError as e:
-            raise BackendError(str(e)) from e
 
     # --- events ---
 
@@ -4637,7 +4369,6 @@ class LocalBackend(Backend):
             set_channel_gains(volumes, monitor_mix_buses(config.speaker_split))
         except Exception:
             pass
-
 
     def _resolve_midi_route(self, config: StudioConfig, sd, resolve_device) -> tuple[int | None, int]:
         """Best-effort analog (input_device, input_channels) to pair with
@@ -5863,7 +5594,6 @@ class LocalBackend(Backend):
         self._preview.resume()
         return None
 
-
     def unpause_recording(self) -> None:
         with self._record_lock:
             session = self._active_session
@@ -6034,7 +5764,6 @@ class LocalBackend(Backend):
         if self._cancel_session_open.is_set():
             self._cancel_session_open.clear()
             raise SessionOpenCancelled(SESSION_OPEN_CANCELLED)
-
 
     # --- camera preview ---
 

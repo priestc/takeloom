@@ -90,8 +90,12 @@ Browser UI:
                                  POST /song/prepare|download|publish, /song/edit|preview|fill|plan|camera-copies?song=
     GET  /clients                paired devices
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
-                                 camera_hub.py's node_rpc); POST /nodes/<id>/upload?name= a file for one
-    GET  /setlists               a node's setlists, edited through it (web.py's projects_page; /projects redirects)
+                                 camera_hub.py's node_rpc)
+    GET  /setlists               the setlists, edited here and only here (setlists.py; web.py's projects_page;
+                                 /projects redirects), with GET /setlists/data|setlist?name=|youtube-status?job=|
+                                 artists?q=|titles?q=&artist=, POST /setlists/save|create|rename|delete|
+                                 add-inspiration|add-song-set|add-youtube|search-filter, and POST
+                                 /setlists/upload?setlist=&name=&track_name= (the body the file)
     GET  /streaming              the live stream's settings and its insets' layout over each phone's picture
                                  (streaming.py; web.py's streaming_page, data GET /streaming/data,
                                  saved POST /streaming/settings; GET /streaming/preview.jpg a small
@@ -225,19 +229,15 @@ class _HTTPError(Exception):
 
 
 # What the web UI may run on a recording node (takeloom's node_rpc.py),
-# with how long each may take: its cameras, and its projects and setlists.
+# with how long each may take: its cameras. (Not its setlists: they're the
+# vault's, edited on the Setlists page — setlists.py.)
 BROWSER_NODE_OPS: dict[str, float] = {
     "hostname": 10, "is_recording": 10, "session_cameras": 15, "camera_batteries": 15, "camera_versions": 15,
     "get_program_camera": 10, "set_program_camera": 15, "get_camera_framing": 10, "set_camera_framing": 15,
-    "list_projects": 15, "list_instruments": 15, "get_setlist": 30, "save_setlist": 30, "create_project": 30,
-    "get_filter_slot_previews": 60, "add_local_backing_track": 600, "add_youtube_backing_track": 1800,
-    "add_inspiration_track_by_id": 600, "add_song_set_slot": 120, "find_inspiration_track": 60,
-    "search_inspiration_artists": 30, "search_inspiration_titles": 30, "search_inspiration_by_filter": 120,
 }
 # Asked for constantly (polling, typing): not logged.
 _QUIET_NODE_OPS = {"hostname", "is_recording", "session_cameras", "camera_batteries", "camera_versions", "get_program_camera",
-                   "get_camera_framing", "list_projects", "get_setlist", "get_filter_slot_previews",
-                   "search_inspiration_artists", "search_inspiration_titles"}
+                   "get_camera_framing"}
 
 
 class VaultHTTPServer(ThreadingHTTPServer):
@@ -267,6 +267,8 @@ class VaultHTTPServer(ThreadingHTTPServer):
         self.levels = Levels(vault, log)  # each session's loudness and normalization (levels.py)
         self.library = Library(vault, take_videos.dir.parent / "backing-playback", take_videos, log)
         self.library.levels = self.levels
+        from .setlists import Setlists
+        self.setlists = Setlists(vault, log)  # the setlists: edited here only (setlists.py)
         from .song_video import Songs
         self.songs = Songs(vault, self.library, log, editor)
         from .camera_hub import CameraHub
@@ -516,12 +518,12 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(self._streaming_data())
             if path.startswith("/completed/"):
                 return self._completed_post(path[len("/completed/"):])
+            if path.startswith("/setlists/"):
+                return self._setlists_post(path[len("/setlists/"):])
             if path.startswith("/song/"):
                 return self._song_post(path[len("/song/"):])
             if m := re.fullmatch(r"/nodes/(\w+)/rpc", path):
                 return self._node_rpc(m.group(1))
-            if m := re.fullmatch(r"/nodes/(\w+)/upload", path):
-                return self._node_upload(m.group(1))
             if m := re.fullmatch(r"/clients/(\w+)/revoke", path):
                 if auth.revoke(m.group(1)):
                     log(f"Paired client {m.group(1)} revoked via web UI from {self.ip}")
@@ -541,6 +543,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._html(web.projects_page(auth.pending_requests()))
         if path == "/projects":
             return self._redirect("/setlists")  # its old name
+        if path.startswith("/setlists/"):
+            return self._setlists_get(path[len("/setlists/"):])
         if path == "/streaming":
             return self._html(web.streaming_page(auth.pending_requests()))
         if path == "/streaming/data":
@@ -750,6 +754,9 @@ class _Handler(BaseHTTPRequestHandler):
             if method in ("GET", "HEAD"):
                 return self._send_file(vault.resolve(relative))
             if method == "PUT":
+                if relative.startswith("projects/"):
+                    raise _HTTPError(HTTPStatus.FORBIDDEN, "Setlists are the vault's, edited on its Setlists page: "
+                                                           "a node doesn't send them.")
                 return self._receive_file(relative, label)
         if path == "/youtube" and method == "PUT":
             from . import youtube
@@ -782,20 +789,6 @@ class _Handler(BaseHTTPRequestHandler):
             log(f"Web UI ({self.ip}) ran {op} on {node.label if node else node_id}")
         return self._json(result)
 
-    def _node_upload(self, node_id: str) -> None:
-        from .camera_hub import RpcError
-        length = int(self.headers.get("Content-Length") or 0)
-        name = Path((parse_qs(urlsplit(self.path).query).get("name") or ["upload"])[0]).name or "upload"
-        if not 0 < length <= 2 * 1024 ** 3:
-            raise _HTTPError(HTTPStatus.BAD_REQUEST, "A file of up to 2 GB is required")
-        self._body_read = True
-        try:
-            upload = self.server.camera_hub.send_file(node_id, name, self.rfile, length)
-        except RpcError as e:
-            self.close_connection = True
-            return self._json({"error": str(e)}, HTTPStatus.BAD_GATEWAY)
-        return self._json({"upload": upload})
-
     def _streaming_data(self) -> dict:
         from . import streaming, youtube
         from .insets import available
@@ -804,6 +797,81 @@ class _Handler(BaseHTTPRequestHandler):
                 "visibility": list(streaming.VISIBILITY), "max_insets": streaming.MAX_INSETS,
                 "youtube_connected": youtube.credentials() is not None, "insets_available": available(),
                 "instruments": self.server.camera_hub.configured_instruments(refresh=False)}
+
+    # --- the Setlists page (setlists.py) ---
+
+    def _query(self, key: str) -> str:
+        return (parse_qs(urlsplit(self.path).query).get(key) or [""])[0]
+
+    def _setlists_data(self) -> dict:
+        library = self.server.library
+        return {"setlists": self.server.setlists.names(), "overflow": library.overflow_setlists(),
+                "instruments": self.server.camera_hub.configured_instruments(refresh=False)}
+
+    def _setlists_get(self, what: str) -> None:
+        setlists = self.server.setlists
+        try:
+            if what == "data":
+                return self._json(self._setlists_data())
+            if what == "setlist":
+                return self._json({"setlist": setlists.get(self._query("name"))})
+            if what == "youtube-status":
+                return self._json(setlists.youtube_status(self._query("job")))
+            if what == "artists":
+                return self._json({"suggestions": setlists.search_artists(self._query("q"))})
+            if what == "titles":
+                return self._json({"suggestions": setlists.search_titles(self._query("q"), self._query("artist"))})
+        except EditError as e:
+            return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
+
+    def _setlists_post(self, what: str) -> None:
+        setlists = self.server.setlists
+        try:
+            if what == "upload":  # the body is the file itself
+                self._body_read = True
+                name = self._query("setlist")
+                entry = setlists.add_upload(name, self._query("name"), self.rfile,
+                                            int(self.headers.get("Content-Length") or 0), self._query("track_name"))
+                log(f"From {self.ip}: setlist {name!r} + uploaded {entry['backing_track']}")
+                return self._json({"entry": entry})
+            body = self._read_json()
+            name = str(body.get("setlist") or "")
+            if what == "save":
+                saved = setlists.save(name, body.get("data"))
+                log(f"From {self.ip}: setlist {name!r} saved ({len(saved['tracks'])} songs)")
+                return self._json({"setlist": saved})
+            if what == "create":
+                made = setlists.create(name)
+                log(f"From {self.ip}: setlist {made!r} made")
+                return self._json({"name": made, **self._setlists_data()})
+            if what == "rename":
+                new = setlists.rename(name, str(body.get("new_name") or ""))
+                log(f"From {self.ip}: setlist {name!r} renamed {new!r}")
+                return self._json({"name": new, **self._setlists_data()})
+            if what == "delete":
+                setlists.delete(name)
+                log(f"From {self.ip}: setlist {name!r} deleted")
+                return self._json(self._setlists_data())
+            if what == "add-inspiration":
+                entry = setlists.add_inspiration(name, body.get("track"))
+                log(f"From {self.ip}: setlist {name!r} + {entry['name']!r}")
+                return self._json({"entry": entry})
+            if what == "add-song-set":
+                into = body.get("into")
+                slot = setlists.add_song_set(name, str(body.get("label") or ""), body.get("songs") or [],
+                                             int(into) if into not in (None, "") else None)
+                log(f"From {self.ip}: setlist {name!r} song set {slot['name']!r} ({len(slot['song_set'])} songs)")
+                return self._json({"entry": slot})
+            if what == "add-youtube":
+                job = setlists.add_youtube(name, str(body.get("url") or ""))
+                log(f"From {self.ip}: setlist {name!r} downloading {body.get('url')}")
+                return self._json({"job": job})
+            if what == "search-filter":
+                return self._json({"tracks": setlists.search_filter(body.get("criteria") or {}, bool(body.get("all")))})
+        except (EditError, TypeError, ValueError) as e:
+            return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+        raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
 
     # --- the Completed Takes page's changes (completed.py) ---
 
@@ -833,6 +901,8 @@ class _Handler(BaseHTTPRequestHandler):
                     from .completed import inspiration_song_name
                     song = inspiration_song_name(track)
                 requested = library.request_take(song, instrument, wanted, track)
+                if wanted and track:
+                    self.server.setlists.file_requested_song(track, song)
                 log(f"From {self.ip}: {'asked for' if wanted else 'no longer asking for'} a new {instrument} take of {song!r}")
                 return self._json({"requested": requested})
             if what == "preferred-take":

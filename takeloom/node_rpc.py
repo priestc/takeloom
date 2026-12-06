@@ -15,20 +15,12 @@ from .backend import Backend, BackendError, StartRecordingRequest
 from .config import StudioConfig
 
 
-# Ops that change a setlist: it's sent up to the vault straight after.
-_SETLIST_OPS = {"save_setlist", "create_project", "add_local_backing_track", "add_youtube_backing_track",
-                "add_inspiration_backing_track", "add_song_set_slot", "add_inspiration_track_by_id"}
+# No setlist ops: setlists are the vault's, made and edited on its Setlists
+# page (its setlists.py); a node only pulls them.
 
 
 def dispatch(backend: Backend, op: str, args: dict) -> dict:
     """Run one RPC op against a local backend, returning its JSON-able result."""
-    result = _dispatch(backend, op, args)
-    if op in _SETLIST_OPS and hasattr(backend, "sync_setlists_soon"):
-        backend.sync_setlists_soon()
-    return result
-
-
-def _dispatch(backend: Backend, op: str, args: dict) -> dict:
     if op == "hostname":
         return {"hostname": backend.hostname()}
     if op == "get_config":
@@ -37,7 +29,7 @@ def _dispatch(backend: Backend, op: str, args: dict) -> dict:
         backend.save_config(StudioConfig.from_dict(args["config"]))
         return {}
     if op == "list_instruments":
-        # For the vault's Setlists page (each label's overflow setlist).
+        # The vault keeps each node's (camera_hub.py's configured_instruments).
         return {"instruments": [{"full_name": i.full_name, "label": i.label or i.full_name}
                                 for i in backend.get_config().instruments]}
     if op == "begin_vault_pairing":
@@ -72,27 +64,6 @@ def _dispatch(backend: Backend, op: str, args: dict) -> dict:
     if op == "refresh_devices":
         backend.refresh_devices()
         return {}
-    if op == "list_projects":
-        return {"projects": backend.list_projects()}
-    if op == "get_setlist":
-        return {"setlist": backend.get_setlist(args["project_name"])}
-    if op == "save_setlist":
-        backend.save_setlist(args["project_name"], args["setlist"])
-        return {}
-    if op == "create_project":
-        return {"name": backend.create_project(args["name"])}
-    if op == "add_local_backing_track":
-        return backend.add_local_backing_track(args["project_name"], args["source_path"], args.get("track_name"))
-    if op == "add_youtube_backing_track":
-        return backend.add_youtube_backing_track(args["project_name"], args["url"])
-    if op == "add_inspiration_backing_track":
-        return backend.add_inspiration_backing_track(args["project_name"], args["artist"], args["title"])
-    if op == "add_song_set_slot":
-        return backend.add_song_set_slot(args["project_name"], args["label"], args["songs"])
-    if op == "find_inspiration_track":
-        return {"track": backend.find_inspiration_track(args["artist"], args["title"])}
-    if op == "get_filter_slot_previews":
-        return {"previews": backend.get_filter_slot_previews(args["project_name"])}
     if op == "list_sessions":
         return {"sessions": backend.list_sessions()}
     if op == "get_session_detail":
@@ -130,16 +101,6 @@ def _dispatch(backend: Backend, op: str, args: dict) -> dict:
     if op == "stop_auto_detect_instrument":
         backend.stop_auto_detect_instrument()
         return {}
-    if op == "search_inspiration_artists":
-        return {"suggestions": backend.search_inspiration_artists(args["partial"])}
-    if op == "search_inspiration_titles":
-        return {"suggestions": backend.search_inspiration_titles(args["partial"], args.get("artist", ""))}
-    if op == "add_inspiration_track_by_id":
-        return backend.add_inspiration_track_by_id(args["project_name"], args["track_info"])
-    if op == "search_inspiration_by_filter":
-        return {"tracks": backend.search_inspiration_by_filter(
-            args["filter_criteria"], all_matches=bool(args.get("all_matches")),
-        )}
     if op == "start_recording":
         req = StartRecordingRequest(
             project_name=args["project_name"],
