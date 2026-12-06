@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("serve", help="run the vault server in the foreground")
     p.add_argument("--vault", required=True, help="the vault folder (holds sessions/, completed_takes/, ...)")
-    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--host", default="::", help="where to listen: \"::\" (default) is IPv6 and IPv4 both")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     _add_cache_args(p)
     p.set_defaults(func=_cmd_serve)

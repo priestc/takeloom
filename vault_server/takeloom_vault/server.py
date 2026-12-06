@@ -166,7 +166,52 @@ def is_local_network(ip: str) -> bool:
         return False
     if getattr(addr, "ipv4_mapped", None):
         addr = addr.ipv4_mapped
-    return addr.is_private or addr.is_loopback or addr in _TAILSCALE
+    if addr.is_private or addr.is_loopback or addr in _TAILSCALE:
+        return True
+    # A LAN machine's global IPv6 address: on one of this machine's own
+    # IPv6 subnets.
+    return addr.version == 6 and any(addr in net for net in _own_ipv6_networks())
+
+
+_own_networks_cache: tuple[float, list] = (0.0, [])
+
+
+def _own_ipv6_networks() -> list:
+    """This machine's IPv6 subnets (global ones are what matter), from
+    /proc/net/if_inet6 (Linux), re-read at most once a minute."""
+    import time
+    global _own_networks_cache
+    read_at, nets = _own_networks_cache
+    if time.monotonic() - read_at < 60:
+        return nets
+    nets = []
+    try:
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            fields = line.split()
+            if len(fields) < 3:
+                continue
+            hexaddr, prefix = fields[0], int(fields[2], 16)
+            if not 0 < prefix <= 128:
+                continue
+            text = ":".join(hexaddr[i:i + 4] for i in range(0, 32, 4))
+            net = ipaddress.ip_network(f"{text}/{prefix}", strict=False)
+            if net.prefixlen < 128 and net.is_global:
+                nets.append(net)
+    except (OSError, ValueError):
+        pass
+    _own_networks_cache = (time.monotonic(), nets)
+    return nets
+
+
+def plain_ip(ip: str) -> str:
+    """`ip` as the client knows itself: an IPv4 client of the dual-stack
+    socket arrives as ::ffff:a.b.c.d."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return str(mapped) if mapped else ip
 
 
 def log(msg: str) -> None:
@@ -196,7 +241,16 @@ _QUIET_NODE_OPS = {"hostname", "is_recording", "session_cameras", "camera_batter
 
 
 class VaultHTTPServer(ThreadingHTTPServer):
+    """On "::" (the default) it listens on IPv6 and IPv4 both."""
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except (OSError, AttributeError):
+                pass
+        super().server_bind()
 
     def __init__(self, address, vault: Vault, auth: Auth, take_videos: TakeVideoCache, renderer: Renderer,
                  editor: EditRenderer, publisher: Publisher | None = None) -> None:
@@ -217,6 +271,8 @@ class VaultHTTPServer(ThreadingHTTPServer):
         self.songs = Songs(vault, self.library, log, editor)
         from .camera_hub import CameraHub
         self.camera_hub = CameraHub(vault, auth, self.session_cameras, self.aligner, socket.gethostname, log)
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
 
     def finish_request(self, request, client_address) -> None:
@@ -231,7 +287,7 @@ class VaultHTTPServer(ThreadingHTTPServer):
             return
         if first and frame_first_byte(first[0]):
             if is_local_network(client_address[0]):
-                self.camera_hub.handle(request, client_address[0])
+                self.camera_hub.handle(request, plain_ip(client_address[0]))
             return
         super().finish_request(request, client_address)
 
@@ -254,7 +310,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     @property
     def ip(self) -> str:
-        return self.client_address[0]
+        return plain_ip(self.client_address[0])
 
     def _send(self, status: HTTPStatus, body: bytes, content_type: str, headers: dict | None = None) -> None:
         self.send_response(status)
@@ -1041,6 +1097,12 @@ def serve(vault: Vault, auth: Auth, take_videos: TakeVideoCache, host: str, port
     renderer = Renderer(vault, log)
     renderer.start()
     editor = EditRenderer(vault, log, renderer.available)
+    if host == "::":
+        try:
+            socket.socket(socket.AF_INET6, socket.SOCK_STREAM).close()
+        except OSError as e:
+            log(f"No IPv6 here ({e}): listening on IPv4 only.")
+            host = "0.0.0.0"
     httpd = VaultHTTPServer((host, port), vault, auth, take_videos, renderer, editor, Publisher(vault, log, editor))
     httpd.aligner.start()
     httpd.levels.start()
