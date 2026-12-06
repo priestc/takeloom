@@ -14,9 +14,10 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/setlist-edits           -> {"edits": [...]}: changes queued from the Completed Takes
                                            page for takeloom to make to its setlists (completed.py)
     POST   /api/setlist-edits/ack       {"ids": [...]} -> {"removed"}: made, and uploaded
-    GET    /api/session-setlist?instrument=<label> -> {"setlist", "tracks", "requested", "overflow"}: what
+    GET    /api/session-setlist?instrument=<label> -> {"setlist", "tracks", "requested", "overflow", "shuffle_minutes"}: what
                                          a session on that instrument plays (a node's "Up next"): its
-                                         requested takes, then its overflow setlist (completed.py)
+                                         requested takes, then its overflow setlist, shuffled for
+                                         shuffle_minutes if that's set on it (completed.py)
     GET    /api/requested-takes?instrument=<label> -> {"setlist", "tracks"}: the setlist entries of
                                          the songs a new take's been asked for on that instrument (the
                                          Completed Takes mixer's "Request new take"), for a node's
@@ -594,7 +595,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _HTTPError(HTTPStatus.BAD_REQUEST, "?instrument=<label> required")
             entries = self.server.library.session_entries(instrument)
             log(f"{label}: Up next on {instrument}: "
-                f"{entries['requested']} requested, then {entries['overflow'] or 'no overflow setlist'}")
+                f"{entries['requested']} requested, then {entries['overflow'] or 'no overflow setlist'}"
+                + (f" shuffled for {entries['shuffle_minutes']} min" if entries.get("shuffle_minutes") else ""))
             return self._json({"setlist": SESSION_SETLIST, **entries})
         if path == "/requested-takes" and method == "GET":
             instrument = (parse_qs(urlsplit(self.path).query).get("instrument") or [""])[0]

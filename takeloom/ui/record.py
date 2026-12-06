@@ -1026,7 +1026,9 @@ class RecordFrame(ttk.Frame):
                 requested, overflow = summary.get("requested") or 0, summary.get("overflow") or ""
                 self.up_next_var.set(
                     f"Up next: {requested} requested take{'' if requested == 1 else 's'}"
-                    + (f", then the overflow setlist '{overflow}'" if overflow else ", no overflow setlist") + ".")
+                    + (f", then the overflow setlist '{overflow}'" if overflow else ", no overflow setlist")
+                    + (f", shuffled for {summary['shuffle_minutes']} minutes" if summary.get("shuffle_minutes") else "")
+                    + ".")
             self._after_setlist_loaded = then
             self.project_var.set(SESSION_SETLIST)
             self._on_project_change()

@@ -212,6 +212,14 @@ class Setlist:
     """Ordered list of tracks for a project."""
     tracks: list[TrackEntry] = field(default_factory=list)
     backup_server: str = ""
+    # How a session plays it: 0, straight through in order; otherwise in a
+    # random order for this many minutes — each song at most once, and
+    # each song set as many times as it has songs left (a different one
+    # each time), until the time's up (backend.py's _shuffle_plan).
+    shuffle_minutes: int = 0
+    # Only in Up next (SESSION_SETLIST): where its shuffled part starts —
+    # its requested takes, before it, play in order first.
+    shuffle_from: int = 0
 
     def add_track(self, track: TrackEntry) -> None:
         self.tracks.append(track)
@@ -229,6 +237,10 @@ class Setlist:
         d: dict = {"tracks": [t.to_dict() for t in self.tracks]}
         if self.backup_server:
             d["backup_server"] = self.backup_server
+        if self.shuffle_minutes:
+            d["shuffle_minutes"] = self.shuffle_minutes
+            if self.shuffle_from:
+                d["shuffle_from"] = self.shuffle_from
         return d
 
     @classmethod
@@ -237,6 +249,8 @@ class Setlist:
         return cls(
             tracks=tracks,
             backup_server=data.get("backup_server", ""),
+            shuffle_minutes=max(0, int(data.get("shuffle_minutes") or 0)),
+            shuffle_from=max(0, int(data.get("shuffle_from") or 0)),
         )
 
 

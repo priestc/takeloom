@@ -677,18 +677,28 @@ class Library:
         """What a session on `instrument` (a label) plays, Up next:
         {"tracks": its requested takes' entries, then its overflow
         setlist's (but any already requested), "requested": how many are
-        requested, "overflow": the overflow setlist's name, or ""}."""
+        requested, "overflow": the overflow setlist's name, or "",
+        "shuffle_minutes": the overflow setlist's (0: it plays in order;
+        otherwise the node shuffles it, after the requested takes, for that
+        many minutes)}."""
         requested = self.requested_entries(instrument)
         overflow = self.overflow_setlists().get(instrument, "")
         tracks = list(requested)
+        shuffle_minutes = 0
         if overflow:
+            try:
+                data = json.loads((self.vault.root / "projects" / f"{overflow}.json").read_text())
+                shuffle_minutes = max(0, int(data.get("shuffle_minutes") or 0)) if isinstance(data, dict) else 0
+            except (OSError, ValueError, TypeError):
+                pass
             have = {t["name"] for t in requested}
             for r in self._records():
                 entry = r["entry"]
                 if r["project"] == overflow and (entry.get("is_inspiration_filter") or entry["name"] not in have):
                     tracks.append({**entry, "origin_setlist": overflow})
                     have.add(entry["name"])
-        return {"tracks": tracks, "requested": len(requested), "overflow": overflow}
+        return {"tracks": tracks, "requested": len(requested), "overflow": overflow,
+                "shuffle_minutes": shuffle_minutes if len(tracks) > len(requested) else 0}
 
     # --- queued setlist edits ---
 

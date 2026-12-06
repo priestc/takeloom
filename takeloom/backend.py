@@ -61,6 +61,12 @@ class BackendError(Exception):
 # one starting to play — long enough to reset hands, short enough that the
 # session keeps its momentum. The session capture rolls straight through it.
 AUTO_ADVANCE_GAP_SECONDS = 2.0
+# A shuffled setlist (Setlist.shuffle_minutes) has its songs drawn and
+# downloaded at session open for this many times its minutes — headroom
+# for songs skipped with Next. Past that, more are drawn when reached.
+SHUFFLE_PREFETCH_MARGIN = 1.5
+# What a song of unknown length counts as, filling a shuffle's minutes.
+SHUFFLE_UNKNOWN_SONG_SECONDS = 240.0
 # Every session plays SESSION_SETLIST ("Up next", project.py): made by
 # the vault, for the session's instrument, as the session opens — the
 # takes requested of it, then its overflow setlist
@@ -1804,6 +1810,16 @@ class _ActiveSession:
     # Whether the local preview loops were paused for ffmpeg to hold the
     # local camera(s) — resumed at session end only if so.
     preview_paused: bool = False
+    # A shuffled setlist (Setlist.shuffle_minutes; 0: in order): the
+    # setlist from shuffle_from on plays in shuffle_plan's order — (setlist
+    # index, the song it plays: the entry itself, or a song set's draw),
+    # drawn and downloaded at session open (_shuffle_plan) and popped as
+    # songs are reached (_next_shuffled_locked) — until shuffle_deadline
+    # (time.monotonic(); set as the first shuffled song loads).
+    shuffle_minutes: int = 0
+    shuffle_from: int = 0
+    shuffle_plan: list = field(default_factory=list)
+    shuffle_deadline: float | None = None
 
 
 @dataclass
@@ -2664,7 +2680,7 @@ class LocalBackend(Backend):
         here (the vault's Setlists page edits a node's copy) is what the
         vault reads. With the vault out of reach, the last Up next is
         played as it is, if it has any songs. Returns {"requested",
-        "overflow", "tracks"}; raises BackendError if there's nothing to play."""
+        "overflow", "tracks", "shuffle_minutes"}; raises BackendError if there's nothing to play."""
         log = log or (lambda msg: None)
         inst = config.get_instrument(instrument_name)
         if inst is None:
@@ -2692,11 +2708,14 @@ class LocalBackend(Backend):
                                   else ", and it has no overflow setlist")
                                + ". Set them on the vault's Setlists page.")
         setlist = self.get_setlist(SESSION_SETLIST)
-        self.save_setlist(SESSION_SETLIST, {**setlist, "tracks": tracks})
         requested = int(result.get("requested") or 0)
+        shuffle_minutes = int(result.get("shuffle_minutes") or 0) if len(tracks) > requested else 0
+        self.save_setlist(SESSION_SETLIST, {**setlist, "tracks": tracks, "shuffle_minutes": shuffle_minutes,
+                                            "shuffle_from": requested if shuffle_minutes else 0})
         log(f"Up next on {label}: {requested} requested take{'' if requested == 1 else 's'}"
-            + (f", then '{overflow}'" if overflow else "") + ".")
-        return {"requested": requested, "overflow": overflow, "tracks": len(tracks)}
+            + (f", then '{overflow}'" if overflow else "")
+            + (f", shuffled for {shuffle_minutes} minutes" if shuffle_minutes else "") + ".")
+        return {"requested": requested, "overflow": overflow, "tracks": len(tracks), "shuffle_minutes": shuffle_minutes}
 
     def pull_setlists(self) -> int:
         """vault.pull_setlists — never while a session is open (its
@@ -5403,7 +5422,11 @@ class LocalBackend(Backend):
             *([session.resolved_filter_picks[index]] if index in session.resolved_filter_picks else []),
             *session.queued_filter_picks.get(index, []),
         ]
-        return {e.inspiration_track_id for e in entries}
+        ids = {e.inspiration_track_id for e in entries}
+        if session.shuffle_minutes:
+            # Shuffled, no song comes up twice, whichever slot drew it.
+            ids |= LocalBackend._shuffle_taken(session)[0]
+        return ids
 
     def _next_filter_draw_locked(self, session: "_ActiveSession", config: StudioConfig) -> TrackEntry | None:
         """For a song set slot with depth > 1 (TrackEntry.depth) that's
@@ -5423,6 +5446,8 @@ class LocalBackend(Backend):
         slot = session.project.setlist.tracks[index]
         if not slot.is_inspiration_filter or index not in session.resolved_filter_picks:
             return None
+        if session.shuffle_minutes and index >= session.shuffle_from:
+            return None  # its depth is already in the shuffle's plan (_shuffle_plan)
         served = session.filter_slot_served.get(index, 1)
         if served >= slot.depth:
             return None
@@ -5442,9 +5467,82 @@ class LocalBackend(Backend):
         session.filter_slot_served[index] = served + 1
         return nxt
 
+    @staticmethod
+    def _shuffle_taken(session: "_ActiveSession") -> tuple[set, set]:
+        """What a shuffled `session` has already played, has loaded or has
+        still to play: (every inspiration_track_id, every setlist index of a
+        song — not a song set — in the shuffled part), so nothing is drawn
+        for it twice."""
+        tracks = session.project.setlist.tracks
+        picks = [*session.resolved_filter_picks.values(),
+                 *(e for drawn in session.replaced_filter_picks.values() for e in drawn),
+                 *(e for queued in session.queued_filter_picks.values() for e in queued),
+                 *(e for _, e in session.shuffle_plan)]
+        ids = {e.inspiration_track_id for e in picks}
+        indices = {i for i, _ in session.shuffle_plan}
+        for i in session.completed_track_indices:
+            if 0 <= i < len(tracks):
+                ids.add(tracks[i].inspiration_track_id)
+                indices.add(i)
+        if session.current_track is not None:
+            ids.add(session.current_track.inspiration_track_id)
+        if session.current_track_index is not None:
+            indices.add(session.current_track_index)
+        ids |= {t.inspiration_track_id for t in tracks[:session.shuffle_from]}
+        ids.discard(0)
+        return ids, {i for i in indices if i >= session.shuffle_from and not tracks[i].is_inspiration_filter}
+
+    def _shuffle_plan(
+        self, config: StudioConfig, tracks: list[TrackEntry], shuffle_from: int, instrument_name: str,
+        seconds: float, taken_ids: set, taken_indices: set,
+    ) -> list[tuple[int, TrackEntry]]:
+        """A random order for tracks[shuffle_from:] lasting `seconds`, or
+        until there's nothing left: [(setlist index, the song it plays)].
+        Each turn picks, at random, one of the songs not played yet or one
+        of the song sets with songs not drawn yet — a set comes up again
+        and again, a different song each time (TrackEntry.depth of them in
+        a row), and no song is played twice, a set's draw or not (by
+        inspiration_track_id). `taken_ids`/`taken_indices` (_shuffle_taken)
+        are what's played already; both are added to."""
+        plan: list[tuple[int, TrackEntry]] = []
+        total = 0.0
+        while total < seconds:
+            candidates = []
+            for i in range(shuffle_from, len(tracks)):
+                slot = tracks[i]
+                if slot.is_inspiration_filter:
+                    if any(m.get("id") not in taken_ids for m in slot.song_set):
+                        candidates.append(i)
+                elif i not in taken_indices and not (
+                        slot.inspiration_track_id and slot.inspiration_track_id in taken_ids):
+                    candidates.append(i)
+            if not candidates:
+                break
+            i = random.choice(candidates)
+            slot = tracks[i]
+            if not slot.is_inspiration_filter:
+                taken_indices.add(i)
+                if slot.inspiration_track_id:
+                    taken_ids.add(slot.inspiration_track_id)
+                plan.append((i, slot))
+                total += slot.duration_seconds or SHUFFLE_UNKNOWN_SONG_SECONDS
+                continue
+            left = {m.get("id") for m in slot.song_set} - taken_ids
+            for _ in range(min(max(1, slot.depth), len(left))):
+                try:
+                    entry = self._resolve_filter_slot(config, slot, instrument_name, exclude_ids=taken_ids)
+                except BackendError:
+                    break
+                if entry.inspiration_track_id in taken_ids:
+                    break  # (only when there was nothing else left)
+                taken_ids.add(entry.inspiration_track_id)
+                plan.append((i, entry))
+                total += entry.duration_seconds or SHUFFLE_UNKNOWN_SONG_SECONDS
+        return plan
+
     def _prefetch_setlist_locked(
         self, project: Project, inst: Instrument, config: StudioConfig,
-    ) -> tuple[dict[int, TrackEntry], dict[int, list[TrackEntry]]]:
+    ) -> tuple[dict[int, TrackEntry], dict[int, list[TrackEntry]], list[tuple[int, TrackEntry]]]:
         """Do all the network/heavy-disk work for a session's whole setlist
         up front, at session open — *before* the audio/camera capture is
         even started — so advancing between takes never has to do any of it
@@ -5465,23 +5563,43 @@ class LocalBackend(Backend):
         if and when that track is actually reached, exactly as before, just
         not mid-take.
 
+        A shuffled setlist (Setlist.shuffle_minutes) has its shuffled part
+        drawn here instead, as the order it plays in (_shuffle_plan), for
+        SHUFFLE_PREFETCH_MARGIN times its minutes, and all of that fetched.
+
         Returns ({setlist index -> resolved TrackEntry} for the song set
         slots it managed to resolve, to seed _ActiveSession.resolved_filter_
         picks so _resolve_filter_slot_for_session finds them already drawn;
-        {setlist index -> further queued draws} to seed queued_filter_picks).
+        {setlist index -> further queued draws} to seed queued_filter_picks;
+        the shuffle's plan, [] when the setlist plays in order).
         Called with self._record_lock held."""
         from .inspiration import InspirationError, download_inspiration_track
-        pending = list(enumerate(project.setlist.tracks))
+        setlist = project.setlist
+        shuffle_from = min(setlist.shuffle_from, len(setlist.tracks)) if setlist.shuffle_minutes else len(setlist.tracks)
+        pending = list(enumerate(setlist.tracks[:shuffle_from]))
         resolved_picks: dict[int, TrackEntry] = {}
         queued_picks: dict[int, list[TrackEntry]] = {}
-        if not pending:
-            return resolved_picks, queued_picks
+        plan: list[tuple[int, TrackEntry]] = []
+        if setlist.shuffle_minutes:
+            self._emit("recording_status", {
+                "status": f"Preparing session — shuffling the setlist for {setlist.shuffle_minutes} minutes…",
+            })
+            plan = self._shuffle_plan(
+                config, setlist.tracks, shuffle_from, inst.full_name,
+                setlist.shuffle_minutes * 60 * SHUFFLE_PREFETCH_MARGIN,
+                {t.inspiration_track_id for t in setlist.tracks[:shuffle_from] if t.inspiration_track_id}, set(),
+            )
+            if not plan and setlist.tracks[shuffle_from:]:
+                self._emit("recording_status", {"status": "Couldn't draw any song for the shuffle."})
+        fetches = [*pending, *plan]
+        if not fetches:
+            return resolved_picks, queued_picks, plan
         self._emit("recording_status", {
-            "status": f"Preparing session — resolving and downloading {len(pending)} track(s) up front…",
+            "status": f"Preparing session — resolving and downloading {len(fetches)} track(s) up front…",
         })
-        for n, (index, slot) in enumerate(pending, start=1):
+        for n, (index, slot) in enumerate(fetches, start=1):
             to_fetch = [slot]
-            if slot.is_inspiration_filter:
+            if slot.is_inspiration_filter and index < shuffle_from:
                 draws: list[TrackEntry] = []
                 want = min(max(1, slot.depth), len({m.get("id") for m in slot.song_set}) or 1)
                 try:
@@ -5492,7 +5610,7 @@ class LocalBackend(Backend):
                         ))
                 except BackendError as e:
                     self._emit("recording_status", {
-                        "status": f"Prep {n}/{len(pending)}: couldn't draw from song set '{slot.name}' — {e}",
+                        "status": f"Prep {n}/{len(fetches)}: couldn't draw from song set '{slot.name}' — {e}",
                     })
                     if not draws:
                         continue
@@ -5504,16 +5622,16 @@ class LocalBackend(Backend):
                 backing_path = project.backing_tracks_dir / track.backing_track
                 if track.inspiration_track_id and not backing_path.exists():
                     self._emit("recording_status", {
-                        "status": f"Preparing session — downloading {n}/{len(pending)}: '{track.name}'…",
+                        "status": f"Preparing session — downloading {n}/{len(fetches)}: '{track.name}'…",
                     })
                     try:
                         download_inspiration_track(track, backing_path, config)
                     except InspirationError as e:
                         self._emit("recording_status", {
-                            "status": f"Prep {n}/{len(pending)}: download failed for '{track.name}' — {e}",
+                            "status": f"Prep {n}/{len(fetches)}: download failed for '{track.name}' — {e}",
                         })
         self._emit("recording_status", {"status": "Everything's downloaded."})
-        return resolved_picks, queued_picks
+        return resolved_picks, queued_picks, plan
 
     def _start_playback_locked(self, session: "_ActiveSession") -> None:
         """Start the loaded track's backing from 0:00 — the moment a take
@@ -5565,8 +5683,9 @@ class LocalBackend(Backend):
             self._load_track_locked(session, next_draw, session.current_track_index, config)
             return next_draw
         start = (session.current_track_index + 1) if session.current_track_index is not None else 0
+        end = min(session.shuffle_from, len(tracks)) if session.shuffle_minutes else len(tracks)
         index = track = None
-        for i in range(start, len(tracks)):
+        for i in range(start, end):
             if i in session.completed_track_indices:
                 continue
             track = self._resolve_filter_slot_for_session(session, config, tracks[i], i)
@@ -5581,6 +5700,8 @@ class LocalBackend(Backend):
                 continue
             index = i
             break
+        if index is None and session.shuffle_minutes:
+            track, index = self._next_shuffled_locked(session, config)
         if index is None:
             self._commit_instrument_pitch_locked(session, config)
             session.current_track = None
@@ -5594,6 +5715,48 @@ class LocalBackend(Backend):
                 })
             return None
         return track
+
+    def _next_shuffled_locked(
+        self, session: "_ActiveSession", config: StudioConfig,
+    ) -> tuple[TrackEntry | None, int | None]:
+        """Load the shuffle's next song (_ActiveSession.shuffle_plan), unless
+        its time is up: (the song, its setlist index), or (None, None). The
+        first one starts the clock. A plan run out with time left (songs
+        skipped with Next) is drawn further here, mid-session — what isn't
+        downloaded yet is as it loads. Called with self._record_lock held."""
+        tracks = session.project.setlist.tracks
+        if session.shuffle_deadline is not None and time.monotonic() >= session.shuffle_deadline:
+            self._emit("recording_status", {"status": f"The shuffle's {session.shuffle_minutes} minutes are up."})
+            return None, None
+        while True:
+            if not session.shuffle_plan:
+                left = (session.shuffle_deadline - time.monotonic()) if session.shuffle_deadline is not None \
+                    else session.shuffle_minutes * 60
+                ids, indices = self._shuffle_taken(session)
+                session.shuffle_plan = self._shuffle_plan(
+                    config, tracks, session.shuffle_from, session.inst.full_name, left, ids, indices)
+                if not session.shuffle_plan:
+                    return None, None  # every song's had its turn
+                print(f"takeloom: drew {len(session.shuffle_plan)} more song(s) for the shuffle mid-session.")
+            index, entry = session.shuffle_plan.pop(0)
+            if not (0 <= index < len(tracks)):
+                continue
+            if tracks[index].is_inspiration_filter:
+                previous = session.resolved_filter_picks.get(index)
+                if previous is not None:
+                    session.replaced_filter_picks.setdefault(index, []).append(previous)
+                session.resolved_filter_picks[index] = entry
+                session.filter_slot_served[index] = 1
+            session.completed_track_indices.add(index)
+            try:
+                self._load_track_locked(session, entry, index, config)
+            except BackendError as e:
+                self._emit("recording_status", {"status": f"Skipped '{entry.name}': {e}"})
+                print(f"takeloom: skipped {entry.name!r}: {e}")
+                continue
+            if session.shuffle_deadline is None:
+                session.shuffle_deadline = time.monotonic() + session.shuffle_minutes * 60
+            return entry, index
 
     def _abort_empty_session_locked(self, session: "_ActiveSession") -> None:
         """Roll back a session start_recording() itself just opened when its
@@ -7228,16 +7391,20 @@ class LocalBackend(Backend):
         # touched — so nothing mid-session hits the inspiration server or
         # writes a big file while audio/video is live. See _prefetch_
         # setlist_locked; best-effort, never blocks the session start.
-        prefetched_picks, queued_picks = self._prefetch_setlist_locked(project, inst, config)
+        prefetched_picks, queued_picks, shuffle_plan = self._prefetch_setlist_locked(project, inst, config)
+        shuffle_from = min(project.setlist.shuffle_from, len(project.setlist.tracks)) \
+            if project.setlist.shuffle_minutes else len(project.setlist.tracks)
         # Then every song's audio, decoded and processed now, before the
         # audio engine starts — no song change mid-session processes any.
+        # In the order they'll play (what doesn't fit in memory is last).
         prepared_audio = self._prepare_session_audio_locked(project, inst, config, [
-            entry
-            for index, slot in enumerate(project.setlist.tracks)
-            for entry in (
-                ([prefetched_picks[index], *queued_picks.get(index, [])] if index in prefetched_picks else [])
-                if slot.is_inspiration_filter else [slot]
-            )
+            *(entry
+              for index, slot in enumerate(project.setlist.tracks[:shuffle_from])
+              for entry in (
+                  ([prefetched_picks[index], *queued_picks.get(index, [])] if index in prefetched_picks else [])
+                  if slot.is_inspiration_filter else [slot]
+              )),
+            *(entry for _, entry in shuffle_plan),
         ])
 
         try:
@@ -7449,6 +7616,9 @@ class LocalBackend(Backend):
             extra_cameras=extra_cameras, mix_start_ns=mix_start_ns, preview_paused=preview_paused,
             resolved_filter_picks=prefetched_picks,
             queued_filter_picks=queued_picks,
+            shuffle_minutes=project.setlist.shuffle_minutes,
+            shuffle_from=shuffle_from,
+            shuffle_plan=shuffle_plan,
             prepared_audio=prepared_audio,
             midi_log=midi_log,
             latency_frames=latency_frames, latency_source=latency_source,

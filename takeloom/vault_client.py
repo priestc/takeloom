@@ -193,7 +193,8 @@ class VaultClient:
         """What a session on this instrument label plays (Up next): {"tracks":
         the requested takes' entries then the overflow setlist's,
         "requested": how many are requested, "overflow": its overflow
-        setlist's name}. None if the vault couldn't be reached, or predates
+        setlist's name, "shuffle_minutes": 0 to play it in order, otherwise
+        how long to shuffle the overflow part for}. None if the vault couldn't be reached, or predates
         it (takeloom-vault < 0.36)."""
         from urllib.parse import quote
         try:
@@ -204,7 +205,8 @@ class VaultClient:
         if not isinstance(tracks, list):
             return None
         return {"tracks": [t for t in tracks if isinstance(t, dict) and t.get("name")],
-                "requested": j.get("requested") or 0, "overflow": j.get("overflow") or ""}
+                "requested": j.get("requested") or 0, "overflow": j.get("overflow") or "",
+                "shuffle_minutes": int(j.get("shuffle_minutes") or 0)}
 
     def requested_takes(self, instrument_label: str) -> list[dict] | None:
         """The setlist entries of the songs a new take's been asked for on

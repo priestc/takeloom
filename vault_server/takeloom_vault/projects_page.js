@@ -239,6 +239,7 @@
     if (titled.length) renderTitled();
     if (!setlist) return;
     var tracks = setlist.tracks || [];
+    renderPlayMode();
     $("pj-count").textContent = tracks.length + " track" + (tracks.length === 1 ? "" : "s") +
       (COPIES.indexOf(project) >= 0 ? " · made by the vault for each session as it opens (requested takes, then the " +
        "overflow setlist): changes here don't last" : "");
@@ -281,6 +282,27 @@
       }
     });
   }
+  // How a session plays it: in order, or shuffled for shuffle_minutes.
+  function renderPlayMode() {
+    var copy = COPIES.indexOf(project) >= 0, mins = +setlist.shuffle_minutes || 0;
+    $("pj-mode").value = mins ? "shuffle" : "order";
+    $("pj-mode").disabled = $("pj-minutes").disabled = copy;
+    if (document.activeElement !== $("pj-minutes")) $("pj-minutes").value = String(mins || 60);
+    $("pj-minutes-box").style.display = mins ? "" : "none";
+  }
+  function setPlayMode() {
+    if (!setlist) return;
+    if ($("pj-mode").value === "shuffle") {
+      var m = Math.round(+$("pj-minutes").value || 0);
+      if (m < 1) { status("Shuffle for at least a minute.", true); m = 60; }
+      setlist.shuffle_minutes = m;
+    } else {
+      delete setlist.shuffle_minutes;
+      delete setlist.shuffle_from;
+    }
+    render(); save();
+  }
+
   var openSongs = {};
   function toggleSongs(i) { openSongs[i] = !openSongs[i]; render(); }
   function move(i, d) {
@@ -475,6 +497,8 @@
   $("rq-song").addEventListener("blur", function () { setTimeout(function () { $("rq-song-list").innerHTML = ""; }, 150); });
   $("pj-project").addEventListener("change", function () { project = $("pj-project").value; openSongs = {}; loadSetlist(); });
   $("pj-new").addEventListener("click", newProject);
+  $("pj-mode").addEventListener("change", setPlayMode);
+  $("pj-minutes").addEventListener("change", setPlayMode);
   $("pj-reload").addEventListener("click", function () { loadRequests(); loadOverflow(); loadNodes().then(loadProjects); });
   $("add-file-go").addEventListener("click", addFile);
   $("add-yt-go").addEventListener("click", addYoutube);
