@@ -639,7 +639,12 @@ class CameraHub:
                 t.start()
             for t in threads:
                 t.join(6.0)
-        return sorted({label for labels in self._known_instruments().values() for label in labels})
+        # A MIDI keyboard (as an older node still says it): its voices.
+        from .completed import MIDI_LABEL, MIDI_VOICES
+        labels = {label for labels in self._known_instruments().values() for label in labels}
+        if MIDI_LABEL in labels:
+            labels = (labels - {MIDI_LABEL}) | set(MIDI_VOICES)
+        return sorted(labels)
 
     def node_rpc(self, node_id: str, op: str, args: dict, timeout: float = 30.0) -> dict:
         """Run `op` on a recording node and return its result: RpcError

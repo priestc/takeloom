@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 from .audio.filters import CompressorSettings
-from .audio.synth import SYNTH_VOICES as MIDI_SYNTH_VOICES
+from .audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES as MIDI_SYNTH_VOICES
 from .utils import atomic_write_text
 
 DEFAULT_CONFIG_PATH = Path.home() / "studio_config.json"
@@ -144,6 +144,22 @@ class Instrument:
         MIDI device (see midi_device's own docstring) rather than
         captured from an analog input_label channel."""
         return bool(self.midi_device.strip())
+
+    @property
+    def take_labels(self) -> list[str]:
+        """Every label its takes can be filed under: a MIDI instrument's
+        are filed under the synth voice they were played on, never its own
+        label (processing/splicer.py), so it's each voice; anything else,
+        just its label. What the vault gets takes requested of."""
+        return list(MIDI_SYNTH_VOICES) if self.is_midi else [self.label or self.full_name]
+
+    @property
+    def take_label(self) -> str:
+        """The label a take played now is filed under: a MIDI instrument's
+        current synth voice, else its label (see take_labels)."""
+        if self.is_midi:
+            return self.synth_voice if self.synth_voice in MIDI_SYNTH_VOICES else DEFAULT_SYNTH_VOICE
+        return self.label or self.full_name
 
 
 def _migrate_backup_server(data: dict) -> None:

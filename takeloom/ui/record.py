@@ -1180,6 +1180,10 @@ class RecordFrame(ttk.Frame):
             return
         if error:
             messagebox.showerror("Couldn't change sound", error)
+        elif self._phase == "idle" and self._detected_instrument:
+            # Up next is the voice's (its requested takes, its overflow
+            # setlist), not the keyboard's: show the new voice's.
+            self._prepare_up_next(self._detected_instrument)
 
     _SOUND_CHECK_COLORS = {"ok": "#1e9e5a", "check": "#c98a00", "bad": "#c62828", "": "#666666"}
 

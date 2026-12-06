@@ -2579,7 +2579,9 @@ class LocalBackend(Backend):
         inst = config.get_instrument(instrument_name)
         if inst is None:
             raise BackendError(f"Instrument '{instrument_name}' not found.")
-        label = inst.label or inst.full_name
+        # A MIDI keyboard's takes are its current voice's (piano, organ...):
+        # so are the takes requested of it, and its overflow setlist.
+        label = inst.take_label
         from .vault import pull_setlists, remote_vault
         client = remote_vault(config)
         self.list_projects()  # makes Up next, the first time

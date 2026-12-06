@@ -9,7 +9,7 @@
     "electric-bass-fretless": "#0D47A1", "drums": "#E65100", "midi-keyboard": "#C62828",
     "piano": "#C62828", "organ": "#AD1457"
   };
-  var BACKING = "backing track", MAX_GAIN = 2.0;
+  var BACKING = "backing track", MAX_GAIN = 2.0, MIDI_LABEL = "midi-keyboard";
   var SOURCES = {inspiration: "Inspiration", youtube: "YouTube", upload: "Direct upload"};
   var $ = function (id) { return document.getElementById(id); };
   var data = {songs: [], projects: {}, pending: 0, compressor: {settings: {}, presets: {}, limits: {}}};
@@ -350,6 +350,9 @@
   // instrument; it shows up in a session started on "Requested takes" on
   // that instrument, and is answered (dropped) once a new take reaches the vault.
   function requestButton(song, label) {
+    // A MIDI keyboard's takes are filed under its voice (piano, organ), so
+    // a take is requested of the voice, never of the keyboard.
+    if (label === MIDI_LABEL) return null;
     var on = (song.requested || []).indexOf(label) >= 0;
     return el("button", {"class": "small" + (on ? " req-on" : ""), style: "font-size:.75em;padding:.1em .4em",
       text: on ? "✓ Take requested" : "Request new take",
@@ -508,7 +511,7 @@
     (song.requested || []).forEach(function (l) {
       if (!have[l]) { have[l] = 1; strips.appendChild(el("div", {"class": "strip empty"}, [badge(l), requestButton(song, l)])); }
     });
-    var others = allLabels().filter(function (l) { return !have[l]; });
+    var others = allLabels().filter(function (l) { return !have[l] && l !== MIDI_LABEL; });
     if (others.length) {
       var pick = el("select", {}, [el("option", {value: "", text: "Request a take on…"})].concat(
         others.map(function (l) { return el("option", {value: l, text: l}); })));

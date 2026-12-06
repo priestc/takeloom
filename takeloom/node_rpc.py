@@ -29,9 +29,10 @@ def dispatch(backend: Backend, op: str, args: dict) -> dict:
         backend.save_config(StudioConfig.from_dict(args["config"]))
         return {}
     if op == "list_instruments":
-        # The vault keeps each node's (camera_hub.py's configured_instruments).
-        return {"instruments": [{"full_name": i.full_name, "label": i.label or i.full_name}
-                                for i in backend.get_config().instruments]}
+        # The vault keeps each node's (camera_hub.py's configured_instruments):
+        # what takes can be requested of. A MIDI keyboard's are its voices'.
+        return {"instruments": [{"full_name": i.full_name, "label": label}
+                                for i in backend.get_config().instruments for label in i.take_labels]}
     if op == "begin_vault_pairing":
         return backend.begin_vault_pairing(args["address"])
     if op == "poll_vault_pairing":

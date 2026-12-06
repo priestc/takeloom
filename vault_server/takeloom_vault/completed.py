@@ -56,6 +56,12 @@ REQUESTED_SETLIST = "Requested takes"  # what a session on them used to play: a 
 SESSION_SETLIST = "Up next"
 REQUESTED_SONGS = "Requested songs"
 OVERFLOW_FILE = "overflow_setlists.json"
+# A MIDI keyboard's label. Its takes are filed under the synth voice they
+# were played on (takeloom's processing/splicer.py), so it's never asked for
+# a take or given an overflow setlist: its voices are (MIDI_VOICES, takeloom's
+# audio/synth.py SYNTH_VOICES).
+MIDI_LABEL = "midi-keyboard"
+MIDI_VOICES = ("piano", "organ")
 # Copies, remade every session: never where a song's takes are looked up.
 COPY_SETLISTS = (SESSION_SETLIST, REQUESTED_SETLIST)
 TAKE_AUDIO_EXTS = (".mp3", ".flac")
@@ -592,6 +598,8 @@ class Library:
             song = song or inspiration_song_name(track)
         if not song or not instrument:
             raise EditError("Which song, and which instrument?")
+        if requested and instrument == MIDI_LABEL:
+            raise EditError(f"A MIDI keyboard's takes are its voice's: ask for one on {' or '.join(MIDI_VOICES)}.")
         with self._lock:
             requests = [r for r in self._requests() if not (r["song"] == song and r["instrument"] == instrument)]
             if requested:
@@ -663,6 +671,8 @@ class Library:
         are done; "" for none. Returns them all."""
         if not instrument:
             raise EditError("Which instrument?")
+        if setlist and instrument == MIDI_LABEL:
+            raise EditError(f"A MIDI keyboard plays its voice's overflow setlist: set it on {' or '.join(MIDI_VOICES)}.")
         if setlist and setlist not in self.setlist_names():
             raise EditError(f"There's no setlist named {setlist!r} on the vault.")
         with self._lock:
