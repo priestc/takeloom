@@ -68,6 +68,7 @@ A camera, as a node is told about it: {"device_id", "client_name",
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import socket
 import struct
@@ -928,8 +929,12 @@ class CameraHub:
                 sock.sendall(encode_json({"kind": "upload_done", "ok": True}))
             return
         if hello.get("http_upload"):
-            host = sock.getsockname()[0]
-            port = sock.getsockname()[1]
+            # The address the phone reached this vault at: on the dual-stack
+            # socket an IPv4 one reads ::ffff:a.b.c.d, and an IPv6 one
+            # needs its brackets in a URL.
+            host, port = sock.getsockname()[:2]
+            mapped = getattr(ipaddress.ip_address(host.split("%")[0]), "ipv4_mapped", None)
+            host = str(mapped) if mapped else (f"[{host}]" if ":" in host else host)
             from urllib.parse import quote
             url = f"http://{host}:{port}/api/sessions/{quote(session_id, safe='')}/camera/{quote(file, safe='')}"
             sock.sendall(encode_json({"kind": "upload_redirect", "url": url, "token": str(hello.get("token") or ""),
