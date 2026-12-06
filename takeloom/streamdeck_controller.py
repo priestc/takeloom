@@ -216,6 +216,20 @@ RECORDING_AUTO_GAIN_KEY_INDEX = 1
 _RECORDING_AUTO_GAIN: tuple = (RECORDING_AUTO_GAIN_KEY_INDEX, None, None, "g", None, None, None)
 AUTO_GAIN_KEY_COLOR = (0, 150, 150)
 AUTO_GAIN_RUNNING_COLOR = (230, 120, 0)
+# Stop Session: on every recording layout, always — idle, identifying,
+# while a session opens (pressed then, the session is called off before
+# anything's recorded) and all through one — on the deck's last key
+# (stop_session_button), which no other layout of a 15-key deck or a
+# Stream Deck + uses. RecordingDeckDriver runs it on a thread of its own,
+# never queued behind a press still working (Play opening a session).
+STOP_SESSION_KEY = "x"
+STOP_SESSION_COLOR = (230, 60, 60)
+
+
+def stop_session_button(key_count: int) -> tuple:
+    return (key_count - 1, "stop", "Stop Session", STOP_SESSION_KEY, None, STOP_SESSION_COLOR, STOP_SESSION_COLOR)
+
+
 RECORDING_IDLE_BUTTONS: list[tuple] = [_RECORDING_START_LOCAL, _RECORDING_START_STREAMING]
 RECORDING_IDENTIFYING_BUTTONS: list[tuple] = [_RECORDING_REIDENTIFY]
 RECORDING_IDENTIFIED_BUTTONS: list[tuple] = [_RECORDING_PLAY, _RECORDING_REIDENTIFY]
@@ -951,6 +965,9 @@ class StreamDeckController:
         if not self.connected:
             return
         key_count = getattr(self._deck, "KEY_COUNT", 0)
+        if key_count:
+            stop = stop_session_button(key_count)
+            self._buttons = [btn for btn in self._buttons if btn[0] != stop[0]] + [stop]
         self._buttons = [btn for btn in self._buttons if btn[0] < key_count]
         with self._lock:
             used_indices = {btn[0] for btn in self._buttons}

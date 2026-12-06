@@ -57,14 +57,22 @@ class BackendError(Exception):
     """Raised by any Backend method on failure. Message is safe to show to the user."""
 
 
+class SessionOpenCancelled(BackendError):
+    """start_recording gave up opening a session: Stop was pressed meanwhile."""
+
+
+SESSION_OPEN_CANCELLED = "Session stopped before it started."
+
+
 # The breather between a song ending naturally and the auto-advanced next
 # one starting to play — long enough to reset hands, short enough that the
 # session keeps its momentum. The session capture rolls straight through it.
 AUTO_ADVANCE_GAP_SECONDS = 2.0
 # A shuffled setlist (Setlist.shuffle_minutes) has its songs drawn and
 # downloaded at session open for this many times its minutes — headroom
-# for songs skipped with Next. Past that, more are drawn when reached.
-SHUFFLE_PREFETCH_MARGIN = 1.5
+# for songs skipped with Next (nothing's downloaded mid-session; past that,
+# only songs already on disk are drawn).
+SHUFFLE_PREFETCH_MARGIN = 2.0
 # What a song of unknown length counts as, filling a shuffle's minutes.
 SHUFFLE_UNKNOWN_SONG_SECONDS = 240.0
 # Every session plays SESSION_SETLIST ("Up next", project.py): made by
@@ -2068,6 +2076,11 @@ class LocalBackend(Backend):
         self._config_path = config_path
         self._event_callbacks: list[EventCallback] = []
         self._record_lock = threading.Lock()
+        # A session being opened (start_recording's _begin_session_locked:
+        # minutes, with downloads), and Stop pressed meanwhile: it gives up
+        # at its next step (_check_open_cancelled) instead of opening.
+        self._session_opening = False
+        self._cancel_session_open = threading.Event()
         self._active_latency_test: _ActiveLatencyTest | None = None
         self._active_video_check: _ActiveVideoCheck | None = None
         self._active_instrument_test: _ActiveInstrumentTest | None = None
@@ -5055,11 +5068,24 @@ class LocalBackend(Backend):
 
             opened_here = False
             if session is None:
-                self._begin_session_locked(req.project_name, req.instrument_name)
+                self._cancel_session_open.clear()
+                self._session_opening = True
+                try:
+                    self._begin_session_locked(req.project_name, req.instrument_name)
+                except BackendError as e:
+                    self._session_opening = False
+                    self._start_monitoring_locked()  # torn down for the session that didn't open
+                    if isinstance(e, SessionOpenCancelled):
+                        self._emit("recording_status", {"phase": "idle", "status": str(e), "track_name": None})
+                    raise
                 session = self._active_session
                 opened_here = True
 
             try:
+                if opened_here:
+                    self._session_opening = False
+                    # Stop pressed in the moment the session finished opening.
+                    self._check_open_cancelled()
                 project = session.project
                 if opened_here and req.project_name == SESSION_SETLIST:
                     # Up next was only filled just now: from the top, past
@@ -5102,13 +5128,12 @@ class LocalBackend(Backend):
         own)."""
         project = session.project
         backing_path = project.backing_tracks_dir / track.backing_track
-        if track.inspiration_track_id and not backing_path.exists():
-            from .inspiration import InspirationError, download_inspiration_track
-            self._emit("recording_status", {"status": f"Downloading '{track.name}'..."})
-            try:
-                download_inspiration_track(track, backing_path, config)
-            except InspirationError as e:
-                raise BackendError(str(e)) from e
+        if not track.backing_track or not backing_path.exists():
+            # Never downloaded mid-session: the session is recording, and
+            # nobody wants footage of a download. Everything a session
+            # plays is fetched as it opens (_prefetch_setlist_locked);
+            # what that couldn't get is skipped.
+            raise BackendError("its backing track wasn't downloaded as the session opened")
 
         engine = session.engine
         engine.mixer.set_playing(False)
@@ -5206,6 +5231,10 @@ class LocalBackend(Backend):
             futures = [(key, pool.submit(spec.prepare, config.sample_rate)) for key, spec in specs.items()]
             n = 0
             while futures:
+                if self._cancel_session_open.is_set():
+                    for _, rest in futures:
+                        rest.cancel()
+                    break  # _begin_session_locked's next check gives up
                 key, future = futures.pop(0)  # popped, so a result is only held while it's kept
                 n += 1
                 try:
@@ -5412,6 +5441,24 @@ class LocalBackend(Backend):
         session.filter_slot_served.setdefault(index, 1)
         return resolved
 
+    def _draw_downloaded(
+        self, session: "_ActiveSession", config: StudioConfig, slot: TrackEntry, exclude_ids: set,
+    ) -> TrackEntry | None:
+        """A draw from song set `slot` mid-session: only a song whose backing
+        is already on disk (nothing's downloaded mid-session — see
+        _load_track_locked), none of `exclude_ids`; None if there's none."""
+        exclude = set(exclude_ids)
+        while True:
+            try:
+                entry = self._resolve_filter_slot(config, slot, session.inst.full_name, exclude_ids=exclude)
+            except BackendError:
+                return None
+            if entry.inspiration_track_id in exclude:
+                return None  # (only when there was nothing else left)
+            if entry.backing_track and (session.project.backing_tracks_dir / entry.backing_track).exists():
+                return entry
+            exclude.add(entry.inspiration_track_id)
+
     @staticmethod
     def _drawn_filter_ids(session: "_ActiveSession", index: int) -> set:
         """Every inspiration_track_id song set slot `index` has drawn this
@@ -5458,9 +5505,8 @@ class LocalBackend(Backend):
             drawn = self._drawn_filter_ids(session, index)
             if all(m.get("id") in drawn for m in slot.song_set):
                 return None  # every song in the set has had its turn
-            try:
-                nxt = self._resolve_filter_slot(config, slot, session.inst.full_name, exclude_ids=drawn)
-            except BackendError:
+            nxt = self._draw_downloaded(session, config, slot, drawn)
+            if nxt is None:
                 return None
         session.replaced_filter_picks.setdefault(index, []).append(session.resolved_filter_picks[index])
         session.resolved_filter_picks[index] = nxt
@@ -5598,6 +5644,7 @@ class LocalBackend(Backend):
             "status": f"Preparing session — resolving and downloading {len(fetches)} track(s) up front…",
         })
         for n, (index, slot) in enumerate(fetches, start=1):
+            self._check_open_cancelled()
             to_fetch = [slot]
             if slot.is_inspiration_filter and index < shuffle_from:
                 draws: list[TrackEntry] = []
@@ -5722,8 +5769,8 @@ class LocalBackend(Backend):
         """Load the shuffle's next song (_ActiveSession.shuffle_plan), unless
         its time is up: (the song, its setlist index), or (None, None). The
         first one starts the clock. A plan run out with time left (songs
-        skipped with Next) is drawn further here, mid-session — what isn't
-        downloaded yet is as it loads. Called with self._record_lock held."""
+        skipped with Next) is drawn further here, from the songs already
+        downloaded only. Called with self._record_lock held."""
         tracks = session.project.setlist.tracks
         if session.shuffle_deadline is not None and time.monotonic() >= session.shuffle_deadline:
             self._emit("recording_status", {"status": f"The shuffle's {session.shuffle_minutes} minutes are up."})
@@ -5733,10 +5780,15 @@ class LocalBackend(Backend):
                 left = (session.shuffle_deadline - time.monotonic()) if session.shuffle_deadline is not None \
                     else session.shuffle_minutes * 60
                 ids, indices = self._shuffle_taken(session)
-                session.shuffle_plan = self._shuffle_plan(
-                    config, tracks, session.shuffle_from, session.inst.full_name, left, ids, indices)
+                # Only songs already downloaded: nothing is, mid-session.
+                backings = session.project.backing_tracks_dir
+                session.shuffle_plan = [
+                    (i, e) for i, e in self._shuffle_plan(
+                        config, tracks, session.shuffle_from, session.inst.full_name, left, ids, indices)
+                    if e.backing_track and (backings / e.backing_track).exists()
+                ]
                 if not session.shuffle_plan:
-                    return None, None  # every song's had its turn
+                    return None, None  # every downloaded song's had its turn
                 print(f"takeloom: drew {len(session.shuffle_plan)} more song(s) for the shuffle mid-session.")
             index, entry = session.shuffle_plan.pop(0)
             if not (0 <= index < len(tracks)):
@@ -5896,7 +5948,9 @@ class LocalBackend(Backend):
             # queued for a depth > 1 slot, so "redraw" doesn't just hand
             # back a song this session already has (see _resolve_filter_slot).
             exclude_ids = self._drawn_filter_ids(session, index) | {session.current_track.inspiration_track_id}
-            resolved = self._resolve_filter_slot(config, slot, session.inst.full_name, exclude_ids=exclude_ids)
+            resolved = self._draw_downloaded(session, config, slot, exclude_ids)
+            if resolved is None:
+                raise BackendError(f"No other song from '{slot.name}' was downloaded as the session opened.")
             previous = session.resolved_filter_picks.get(index)
             if previous is not None:
                 session.replaced_filter_picks.setdefault(index, []).append(previous)
@@ -5965,8 +6019,21 @@ class LocalBackend(Backend):
 
     def stop_recording(self) -> None:
         """Stop recording = end the session. No-op when nothing is active,
-        so a stray stop press never errors."""
+        so a stray stop press never errors. While one is still opening
+        (downloads, preparing its audio), it's called off: start_recording
+        gives up at its next step, with nothing recorded — this waits for
+        that, then has nothing to end."""
+        if self._session_opening:
+            self._cancel_session_open.set()
+            self._emit("recording_status", {"status": "Stopping: calling off the session that's opening…"})
         self._end_session(missing_ok=True)
+
+    def _check_open_cancelled(self) -> None:
+        """Raise SessionOpenCancelled if Stop was pressed while the session
+        was opening (stop_recording)."""
+        if self._cancel_session_open.is_set():
+            self._cancel_session_open.clear()
+            raise SessionOpenCancelled(SESSION_OPEN_CANCELLED)
 
 
     # --- camera preview ---
@@ -7341,6 +7408,7 @@ class LocalBackend(Backend):
         # monitoring as it was.
         self._fill_session_setlist(self.get_config(), instrument_name,
                                    lambda msg: self._emit("recording_status", {"status": msg}))
+        self._check_open_cancelled()
         self._close_active_monitor()  # always opens its own engine, never reuses the ambient one
 
         config = self.get_config()
@@ -7375,10 +7443,13 @@ class LocalBackend(Backend):
         # locally after an earlier session — see vault.py. A no-op in
         # "local"/"both" modes, where nothing's ever missing, and never
         # blocks the session from starting if a download fails.
+        self._check_open_cancelled()
         from .vault import ensure_setlist_files_local
         ensure_setlist_files_local(
             config, project, log=lambda msg: self._emit("recording_status", {"status": msg}),
+            should_stop=self._cancel_session_open.is_set,
         )
+        self._check_open_cancelled()
         inst = config.get_instrument(instrument_name)
         if inst is None:
             raise BackendError(f"Instrument '{instrument_name}' not found.")
@@ -7392,6 +7463,7 @@ class LocalBackend(Backend):
         # writes a big file while audio/video is live. See _prefetch_
         # setlist_locked; best-effort, never blocks the session start.
         prefetched_picks, queued_picks, shuffle_plan = self._prefetch_setlist_locked(project, inst, config)
+        self._check_open_cancelled()
         shuffle_from = min(project.setlist.shuffle_from, len(project.setlist.tracks)) \
             if project.setlist.shuffle_minutes else len(project.setlist.tracks)
         # Then every song's audio, decoded and processed now, before the
@@ -7406,6 +7478,8 @@ class LocalBackend(Backend):
               )),
             *(entry for _, entry in shuffle_plan),
         ])
+        # The last chance to call it off before anything's recorded.
+        self._check_open_cancelled()
 
         try:
             import sounddevice as sd  # noqa: F401 — just confirms it's importable before real work starts

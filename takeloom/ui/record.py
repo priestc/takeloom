@@ -19,7 +19,8 @@ from tkinter import messagebox, simpledialog, ttk
 
 from ..audio.pitch import TunerSmoother
 from ..audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
-from ..backend import BackendError, StartRecordingRequest
+from ..backend import SESSION_OPEN_CANCELLED, BackendError, StartRecordingRequest
+from ..streamdeck_controller import STOP_SESSION_KEY
 from ..config import StudioConfig
 from ..inspiration import average_duration
 from ..project import SESSION_SETLIST, Setlist, TrackEntry
@@ -178,6 +179,11 @@ class RecordFrame(ttk.Frame):
         # Marshal onto the Tk thread before the driver runs — resolve_start_
         # request() reads Tk StringVars and on_video_check_result() may open
         # a Toplevel, neither of which is safe off the Tk thread.
+        if key == STOP_SESSION_KEY:
+            # Not through the Tk thread: a press still working there (Play,
+            # opening a session) mustn't hold Stop up.
+            self._streamdeck_driver.stop_session(on_done=lambda: self.after(0, self._after_stop_session))
+            return
         self.after(0, lambda: self._streamdeck_driver.handle_key(key))
 
     def _on_streamdeck_video_check_result(self, path: Path, has_video: bool) -> None:
@@ -1068,6 +1074,20 @@ class RecordFrame(ttk.Frame):
     # (a scan is listening; only Re-identify shown) | "ready" (auto-detect
     # committed to an instrument; Play + Re-identify shown).
 
+    def _reset_identify(self) -> None:
+        """Back to before Start Local/Start Streaming: no instrument, no tuner."""
+        self._detected_instrument = ""
+        self._detected_is_midi = False
+        self.detected_instrument_var.set("")
+        self._reset_device_identifications()
+        self.synth_voice_row.grid_remove()
+        self.auto_detect_status_var.set("")
+        self._identify_state = "idle"
+        self.redetect_button.state(["disabled"])
+        self._tuner_note = None
+        self.tuner_meter.grid_remove()
+        self.sound_check_row.grid_remove()
+
     def _begin_identify(self, streaming: bool) -> None:
         """Start Local/Start Streaming was just pressed — remember which
         (read back by _confirm_start once Play is pressed) and kick off a
@@ -1609,7 +1629,11 @@ class RecordFrame(ttk.Frame):
         equivalent of its own and goes straight through the shared driver,
         exactly like a physical Stream Deck press does (see
         _on_streamdeck_key)."""
-        if key in ("r", "s"):
+        if key == STOP_SESSION_KEY:
+            # Always there, and never waits on anything: ends the session,
+            # calls off one still opening, or backs out of identifying.
+            self._streamdeck_driver.stop_session(on_done=lambda: self.after(0, self._after_stop_session))
+        elif key in ("r", "s"):
             self._on_toggle_recording(streaming=(key == "s"))
         elif key == "i":
             if self._phase == "idle" and self._identify_state in ("identifying", "ready"):
@@ -1672,10 +1696,28 @@ class RecordFrame(ttk.Frame):
 
         self._run_backend(do_start, lambda _result, error: self._on_start_result(error))
 
+    def _after_stop_session(self) -> None:
+        """Stop Session done: with nothing open now, back to Start Local/
+        Start Streaming (from identifying, or a session called off as it
+        opened — neither gets a phase change of its own)."""
+        if not self.winfo_exists() or self._phase != "idle":
+            return
+        if self._identify_state != "idle":
+            self._run_backend(lambda: self.app_state.backend.stop_auto_detect_instrument())
+        self._reset_identify()
+        self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+        self.streamdeck_emulator.set_key_enabled(0, True)
+        self.streamdeck_emulator.set_key_enabled(1, True)
+        self._set_controls_enabled(True)
+        self._update_start_button_state()
+
     def _on_start_result(self, error: str | None) -> None:
         # On success, the "recording_status" event the backend emits before
         # start_recording() returns already updated button/state via
         # _handle_backend_event — nothing left to do here.
+        if error == SESSION_OPEN_CANCELLED:
+            self.status_var.set(error)  # Stop Session's doing: no error box
+            return
         if error:
             messagebox.showerror("Cannot start", error)
             self._set_controls_enabled(True)
@@ -1787,17 +1829,7 @@ class RecordFrame(ttk.Frame):
                     # else for the next one. Detection itself only
                     # (re)starts once Start Local/Start Streaming is
                     # pressed again — see _begin_identify.
-                    self._detected_instrument = ""
-                    self._detected_is_midi = False
-                    self.detected_instrument_var.set("")
-                    self._reset_device_identifications()
-                    self.synth_voice_row.grid_remove()
-                    self.auto_detect_status_var.set("")
-                    self._identify_state = "idle"
-                    self.redetect_button.state(["disabled"])
-                    self._tuner_note = None
-                    self.tuner_meter.grid_remove()
-                    self.sound_check_row.grid_remove()
+                    self._reset_identify()
                 else:
                     # A session just actually opened — whether via Play
                     # finishing the identify cycle (the normal path;

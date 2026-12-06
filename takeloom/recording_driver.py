@@ -45,8 +45,8 @@ from pathlib import Path
 from typing import Callable
 
 from .audio.pitch import TunerSmoother
-from .backend import Backend, BackendError, StartRecordingRequest
-from .streamdeck_controller import StreamDeckController
+from .backend import Backend, BackendError, SessionOpenCancelled, StartRecordingRequest
+from .streamdeck_controller import STOP_SESSION_KEY, StreamDeckController
 
 _TICKER_INTERVAL_SECONDS = 1.0
 
@@ -302,6 +302,9 @@ class RecordingDeckDriver:
         """The physical Stream Deck's key callback (see connect()). Runs on
         the deck's HID event thread and must return at once, so the actual
         work is handed to _run_key_worker instead of blocking here."""
+        if key == STOP_SESSION_KEY:
+            self.handle_key(key)  # its own thread: never behind a press still working
+            return
         self._key_queue.put(key)
 
     def _run_key_worker(self) -> None:
@@ -333,7 +336,29 @@ class RecordingDeckDriver:
         self._tuner_smoother.reset()
         self.sound_check = None
 
+    def stop_session(self, on_done: Callable[[], None] | None = None) -> None:
+        """Stop Session (STOP_SESSION_KEY), on a thread of its own: ends the
+        session, or calls off one still opening (Backend.stop_recording),
+        or, before any, backs out of identifying — then the deck starts over
+        from Start Local/Start Streaming. `on_done` runs after (on that thread)."""
+        def run() -> None:
+            try:
+                self.streamdeck.notify("Stopping session…")
+                self._backend.stop_recording()
+                if self.phase == "idle":
+                    self._reset_after_session()
+                    self._update_page()
+            except Exception as e:  # noqa: BLE001 — say so on the deck, as handle_key does
+                self._log(f"StreamDeck: couldn't stop the session: {e}")
+                self.streamdeck.notify(f"Couldn't stop: {e}", revert_after=5.0)
+            if on_done is not None:
+                on_done()
+        threading.Thread(target=run, daemon=True, name="stop-session").start()
+
     def handle_key(self, key: str) -> None:
+        if key == STOP_SESSION_KEY:
+            self.stop_session()
+            return
         try:
             if key == "r":
                 if self.phase == "idle":
@@ -420,6 +445,8 @@ class RecordingDeckDriver:
                     self._backend.adjust_instrument_volume(delta)
                 else:
                     self._backend.adjust_backing_volume(delta)
+        except SessionOpenCancelled as e:
+            self._log(f"StreamDeck: {e}")  # Stop Session's doing: it says so itself
         except BackendError as e:
             # Surface it on the deck too, not just this log line — a press
             # that silently does nothing (the backend refused it, a server

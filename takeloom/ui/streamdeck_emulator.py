@@ -29,6 +29,7 @@ from ..streamdeck_controller import (
     monitor_toggle_visual,
     recording_toggle_visual,
     render_button_image,
+    stop_session_button,
 )
 from .platform_style import scaled_px
 
@@ -40,6 +41,9 @@ _KEY_SIZE = scaled_px(80)
 # with the key (shrunk to fit only if a label's too long for it).
 _LABEL_PX = round(_KEY_SIZE * 0.2)
 _COLS = 5
+# Stop Session on the last key of a 15-key deck, as the real one has it on
+# its own last key (stop_session_button), in every layout.
+_STOP_BUTTON = stop_session_button(15)
 _ALL_BUTTONS: list[tuple] = list(RECORDING_BUTTONS) + list(RECORDING_VOLUME_BUTTONS)
 # Every key index that shows up in *any* layout (active session or any of
 # the three idle-family ones) needs a widget gridded somewhere; _redraw()
@@ -55,7 +59,7 @@ _IDLE_FAMILY_LAYOUTS: dict[str, list[tuple]] = {
 }
 _ALL_KEY_INDICES: set[int] = {btn[0] for btn in _ALL_BUTTONS} | {
     btn[0] for buttons in _IDLE_FAMILY_LAYOUTS.values() for btn in buttons
-}
+} | {_STOP_BUTTON[0]}
 
 
 class StreamDeckEmulator(ttk.Frame):
@@ -120,8 +124,8 @@ class StreamDeckEmulator(ttk.Frame):
 
     def _current_buttons(self) -> list[tuple]:
         if self._phase != "idle":
-            return _ALL_BUTTONS
-        return _IDLE_FAMILY_LAYOUTS.get(self._identify_state, RECORDING_IDLE_BUTTONS)
+            return [*_ALL_BUTTONS, _STOP_BUTTON]
+        return [*_IDLE_FAMILY_LAYOUTS.get(self._identify_state, RECORDING_IDLE_BUTTONS), _STOP_BUTTON]
 
     def _set_face(self, idx: int, icon: str | None, label: str | None, color: tuple) -> None:
         photo = ImageTk.PhotoImage(render_button_image(icon, label, color, size=_KEY_SIZE, label_px=_LABEL_PX))

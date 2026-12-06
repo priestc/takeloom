@@ -798,7 +798,10 @@ def _files_used_by_track(project: Project, track: TrackEntry, config: StudioConf
     return needed
 
 
-def ensure_setlist_files_local(config: StudioConfig, project: Project, log: LogFn | None = None) -> None:
+def ensure_setlist_files_local(
+    config: StudioConfig, project: Project, log: LogFn | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> None:
     """Before a session starts, make sure every file its setlist could
     need — every track's backing track, and every instrument's take
     already recorded on it (including, for inspiration-sourced tracks,
@@ -809,7 +812,8 @@ def ensure_setlist_files_local(config: StudioConfig, project: Project, log: LogF
     synced; in "local"/"both" modes everything's already local, so this
     is a fast no-op scan. Best-effort: a download failure is logged, not
     raised — the session still starts, just possibly missing that one
-    backing track or layered take."""
+    backing track or layered take. `should_stop()` true: stops between
+    files (the session's open was called off)."""
     log = log or (lambda msg: None)
     client = remote_vault(config)
     if client is None:
@@ -818,6 +822,8 @@ def ensure_setlist_files_local(config: StudioConfig, project: Project, log: LogF
     for track in project.setlist.tracks:
         needed |= _files_used_by_track(project, track, config)
     for local_path, relative in sorted(needed, key=lambda pair: pair[1]):
+        if should_stop is not None and should_stop():
+            return
         if local_path.exists():
             continue
         log(f"Downloading '{relative}' from the vault at {client.url}...")
