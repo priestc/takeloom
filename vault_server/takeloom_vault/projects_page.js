@@ -53,149 +53,155 @@
   var COPIES = ["Up next", "Requested takes"];
   var nodeInstruments = [];  // [{full_name, label}]: the node's
   function loadNodeInstruments() {
-    rpc("list_instruments").then(function (j) { nodeInstruments = j.instruments || []; renderOverflow(); renderRequestInstruments(); },
+    rpc("list_instruments").then(function (j) { nodeInstruments = j.instruments || []; renderRequests(); },
                                  function () {});  // an older node
   }
 
-  // --- each instrument's overflow setlist (the vault's) ---
+  // --- by instrument: its requested takes, then its overflow setlist ---
+  // One card per instrument, in the order a session on it plays them: the
+  // takes requested of it (the vault's, in the order asked), then the
+  // overflow setlist (the vault's too).
 
   var overflow = {overflow: {}, setlists: [], instruments: []};
+  var requests = {requests: {}, songs: [], instruments: []};
   function loadOverflow() {
     return fetch("/completed/overflow-setlists").then(function (r) { return r.json(); })
-      .then(function (j) { overflow = j; renderOverflow(); renderRequestInstruments(); }, function () {});
+      .then(function (j) { overflow = j; renderRequests(); }, function () {});
   }
-  // Only instruments configured on a node (as each node last said: the
-  // vault keeps the laptop's while it's asleep), not every label a take has had.
-  function allInstrumentLabels() {
+  function loadRequests() {
+    return fetch("/completed/requests").then(function (r) { return r.json(); }).then(function (j) {
+      requests = j; renderRequests();
+    }).catch(function (e) { $("rq-cards").textContent = "Couldn't load them: " + e.message; });
+  }
+  function rqStatus(text, bad) { var s = $("rq-status"); s.textContent = text || ""; s.style.color = bad ? "#d33" : ""; }
+  // Instruments configured on a node (as each node last said: the vault
+  // keeps the laptop's while it's asleep), not every label a take has had.
+  function nodeLabels() {
     var seen = {}, out = [];
     (overflow.instruments || []).concat(nodeInstruments.map(function (i) { return i.label; }))
       .forEach(function (l) { if (l && !seen[l]) { seen[l] = 1; out.push(l); } });
-    return out.sort();
+    return out;
   }
-  function renderOverflow() {
-    var body = $("ov-list");
-    body.innerHTML = "";
-    var labels = allInstrumentLabels();
-    if (!labels.length) {
-      body.appendChild(el("tr", {}, [el("td", {colspan: "3", "class": "muted",
-        text: "No node has said which instruments it has yet: they're asked as each node connects."})]));
-      return;
-    }
-    labels.forEach(function (label) {
-      var mine = overflow.overflow[label] || "";
-      var sel = el("select", {}, [el("option", {value: "", text: "none: just its requested takes"})]
-        .concat(overflow.setlists.map(function (p) { return el("option", {value: p, text: p}); })));
-      if (mine && overflow.setlists.indexOf(mine) < 0) sel.appendChild(el("option", {value: mine, text: mine + " (gone)"}));
-      sel.value = mine;
-      var st = el("span", {"class": "muted small"});
-      sel.addEventListener("change", function () {
-        st.textContent = "Saving…";
-        fetch("/completed/overflow-setlist", {method: "POST", headers: {"Content-Type": "application/json"},
-                                               body: JSON.stringify({instrument: label, setlist: sel.value})})
-          .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
-          .then(function (j) { overflow.overflow = j.overflow; st.textContent = "Saved"; },
-                function (e) { st.textContent = "Couldn't: " + e.message; loadOverflow(); });
-      });
-      var n = (requests.requests[label] || []).length;
-      body.appendChild(el("tr", {}, [el("td", {}, [el("b", {text: label})]),
-        el("td", {"class": "muted small", text: n ? n + " requested, then" : "nothing requested, so"}),
-        el("td", {}, [sel, " ", st])]));
-    });
+  // Those, and any other with takes still requested of it (so they can be dropped).
+  function cardLabels() {
+    var on = {}, out = nodeLabels();
+    out.forEach(function (l) { on[l] = 1; });
+    Object.keys(requests.requests).forEach(function (l) { if (!on[l] && requests.requests[l].length) out.push(l); });
+    return {labels: out.sort(), onNode: on};
   }
-
-  // --- requested takes (the vault's, not a node's) ---
-
-  var requests = {requests: {}, songs: [], instruments: []};
-  function rqStatus(text, bad) { var s = $("rq-status"); s.textContent = text || ""; s.style.color = bad ? "#d33" : ""; }
-  function loadRequests() {
-    return fetch("/completed/requests").then(function (r) { return r.json(); }).then(function (j) {
-      requests = j; renderRequests(); renderOverflow();
-    }).catch(function (e) { $("rq-list").textContent = "Couldn't load them: " + e.message; });
+  function postJSON(url, body) {
+    return fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); });
   }
-  function songTitle(name) {
-    var s = requests.songs.find(function (x) { return x.name === name; });
-    return s && s.working_title ? s.working_title : "";
-  }
-  function renderRequests() {
-    var box = $("rq-list");
-    box.innerHTML = "";
-    var labels = Object.keys(requests.requests).filter(function (l) { return requests.requests[l].length; }).sort();
-    if (!labels.length) box.appendChild(el("p", {"class": "muted small", text: "No takes are requested."}));
-    labels.forEach(function (label) {
-      box.appendChild(el("div", {style: "margin:.3em 0"}, [el("b", {text: label + " "}),
-        el("span", {"class": "muted small", text: "(" + requests.requests[label].length + ") "})].concat(
-        requests.requests[label].map(function (song) {
-          return el("span", {style: "display:inline-block;margin:.1em .4em .1em 0;padding:.1em .4em;border:1px solid #8884;border-radius:4px"}, [
-            songLabel(song), " ", el("button", {"class": "small", text: "×", title: "Stop asking for a new " + label + " take of this",
-              style: "padding:0 .3em", onclick: function () { requestTake(song, label, false); }})]);
-        }))));
-    });
-    renderRequestInstruments();
-  }
-  function renderRequestInstruments() {
-    var sel = $("rq-inst"), keep = sel.value;
-    sel.innerHTML = "";
-    allInstrumentLabels().forEach(function (l) { sel.appendChild(el("option", {value: l, text: l})); });
-    if (allInstrumentLabels().indexOf(keep) >= 0) sel.value = keep;
-  }
-
-  function requestTake(song, label, wanted) {
+  function requestTake(song, label, wanted, track) {
     rqStatus("Saving…");
-    return fetch("/completed/request-take", {method: "POST", headers: {"Content-Type": "application/json"},
-                                             body: JSON.stringify({track_name: song, instrument: label, requested: wanted})})
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
+    return postJSON("/completed/request-take", {track_name: song, instrument: label, requested: wanted, track: track || null})
       .then(function () { rqStatus(""); return loadRequests(); }, function (e) { rqStatus("Couldn't: " + e.message, true); });
   }
-  // The song: one with takes already (the vault's), or any on the
-  // inspiration server (searched through the node), which is made a
-  // setlist entry as a session on the requests opens.
-  var rqPicked = null;  // {name, track (an inspiration track, or null)}
-  function onRequestSong() {
-    rqPicked = null;
-    var v = $("rq-song").value.trim(), lc = v.toLowerCase(), list = $("rq-song-list");
-    debounce("rq", function () {
-      if (!v) { list.innerHTML = ""; return; }
-      var local = requests.songs.filter(function (s) {
-        return s.name.toLowerCase().indexOf(lc) >= 0 || (s.working_title || "").toLowerCase().indexOf(lc) >= 0;
-      }).map(function (s) { return {text: s.name, song: s}; });
-      var show = function (insp) {
-        var seen = {};
-        local.forEach(function (it) { seen[it.text] = 1; });
-        var items = local.concat(insp.filter(function (it) { return !seen[it.text]; }));
-        if ($("rq-song").value.trim() !== v) return;  // typed on since
-        list.innerHTML = "";
-        titledFirst(items, function (it) { return it.text; }).slice(0, 15).forEach(function (it) {
-          list.appendChild(el("div", {"class": "sugg", onmousedown: function (ev) {
-            ev.preventDefault(); list.innerHTML = "";
-            rqPicked = {name: it.text, track: it.track || null};
-            $("rq-song").value = it.text;
-          }}, [songLabel(it.text, el("span", {"class": "muted small",
-            text: it.track ? "  · inspiration server" : "  · has takes"}))]));
-        });
-        if (!items.length) list.appendChild(el("div", {"class": "muted small", text: "No song matches."}));
-      };
-      show([]);
-      rpc("search_inspiration_titles", {partial: v}).then(function (j) {
-        show((j.suggestions || []).filter(function (t) { return t.id; }).map(function (t) { return {text: songName(t), track: t}; }));
-      }, function () {});
+
+  function renderRequests() {
+    var box = $("rq-cards");
+    // Keep what's being typed into a card's "add a song" box across a redraw.
+    var focused = document.activeElement && document.activeElement.getAttribute("data-rq");
+    var typed = focused ? document.activeElement.value : "";
+    box.innerHTML = "";
+    var c = cardLabels();
+    if (!c.labels.length) {
+      box.appendChild(el("p", {"class": "muted small",
+        text: "No node has said which instruments it has yet: they're asked as each node connects."}));
+      return;
+    }
+    c.labels.forEach(function (label) {
+      var card = instrumentCard(label, !!c.onNode[label]);
+      box.appendChild(card);
+      if (focused === label) {
+        var input = card.querySelector("input[data-rq]");
+        input.value = typed; input.focus();
+      }
     });
   }
-  function addRequest() {
-    var v = $("rq-song").value.trim(), label = $("rq-inst").value, pick = rqPicked;
-    if (!pick || pick.name !== v) {
-      var s = requests.songs.find(function (x) {
-        return x.name === v || (x.working_title && x.working_title.toLowerCase() === v.toLowerCase()); });
-      pick = s ? {name: s.name, track: null} : null;
+
+  function instrumentCard(label, onNode) {
+    var songs = requests.requests[label] || [];
+    var list = el("ol", {"class": "rq-list"}, songs.map(function (song, i) {
+      return el("li", {}, [el("span", {"class": "rq-n", text: String(i + 1)}),
+        el("span", {"class": "rq-song"}, [songLabel(song)]),
+        el("button", {"class": "rq-x", text: "×", title: "Stop asking for a new " + label + " take of this",
+                      onclick: function () { requestTake(song, label, false); }})]);
+    }));
+    var empty = songs.length ? null : el("p", {"class": "muted small rq-empty", text: "No takes requested."});
+    return el("div", {"class": "rq-card" + (onNode ? "" : " off")}, [
+      el("div", {"class": "rq-head"}, [el("b", {text: label}),
+        songs.length ? el("span", {"class": "pill", text: songs.length + " requested"}) : null,
+        onNode ? null : el("span", {"class": "muted small", text: "on no node now"})]),
+      empty || list,
+      onNode ? addBox(label, songs) : null,
+      onNode ? overflowPicker(label, songs.length) : null]);
+  }
+
+  // A song to ask for: one with takes already (the vault's), or any on the
+  // inspiration server (searched through the node), which is made a
+  // setlist entry as a session on the requests opens. Picking one asks for it.
+  function addBox(label, have) {
+    var input = el("input", {"data-rq": label, autocomplete: "off",
+                             placeholder: "+ Request a song: one with takes, or from the inspiration server"});
+    var list = el("div", {"class": "list"});
+    var items = [];
+    function pick(it) {
+      list.innerHTML = ""; input.value = "";
+      if (have.indexOf(it.text) >= 0) { rqStatus("That's already requested on " + label + ".", true); return; }
+      requestTake(it.text, label, true, it.track);
     }
-    if (!pick) { rqStatus("Pick a song from the list.", true); return; }
-    if (!label) { rqStatus("Which instrument?", true); return; }
-    if ((requests.requests[label] || []).indexOf(pick.name) >= 0) { rqStatus("That's already requested.", true); return; }
-    rqStatus("Saving…");
-    fetch("/completed/request-take", {method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({track_name: pick.name, instrument: label, requested: true, track: pick.track})})
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.statusText); return j; }); })
-      .then(function () { rqStatus(""); rqPicked = null; $("rq-song").value = ""; return loadRequests(); },
-            function (e) { rqStatus("Couldn't: " + e.message, true); });
+    function show(found, v) {
+      if (input.value.trim() !== v) return;  // typed on since
+      items = titledFirst(found, function (it) { return it.text; }).slice(0, 15);
+      list.innerHTML = "";
+      items.forEach(function (it) {
+        var asked = have.indexOf(it.text) >= 0;
+        list.appendChild(el("div", {"class": "sugg" + (asked ? " muted" : ""), onmousedown: function (ev) { ev.preventDefault(); pick(it); }},
+          [songLabel(it.text, el("span", {"class": "muted small",
+            text: asked ? "  · already requested" : it.track ? "  · inspiration server" : "  · has takes"}))]));
+      });
+      if (!items.length) list.appendChild(el("div", {"class": "muted small", style: "padding:.25em .5em", text: "No song matches."}));
+    }
+    input.addEventListener("input", function () {
+      var v = input.value.trim(), lc = v.toLowerCase();
+      debounce("rq-" + label, function () {
+        if (!v) { list.innerHTML = ""; items = []; return; }
+        var local = requests.songs.filter(function (s) {
+          return s.name.toLowerCase().indexOf(lc) >= 0 || (s.working_title || "").toLowerCase().indexOf(lc) >= 0;
+        }).map(function (s) { return {text: s.name, track: null}; });
+        show(local, v);
+        rpc("search_inspiration_titles", {partial: v}).then(function (j) {
+          var seen = {};
+          local.forEach(function (it) { seen[it.text] = 1; });
+          show(local.concat((j.suggestions || []).filter(function (t) { return t.id && !seen[songName(t)]; })
+            .map(function (t) { return {text: songName(t), track: t}; })), v);
+        }, function () {});
+      });
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && items.length) { ev.preventDefault(); pick(items[0]); }
+      if (ev.key === "Escape") { list.innerHTML = ""; input.blur(); }
+    });
+    input.addEventListener("blur", function () { setTimeout(function () { list.innerHTML = ""; }, 150); });
+    return el("div", {"class": "ac rq-add"}, [input, list]);
+  }
+
+  function overflowPicker(label, requested) {
+    var mine = overflow.overflow[label] || "";
+    var sel = el("select", {}, [el("option", {value: "", text: "nothing: just its requested takes"})]
+      .concat(overflow.setlists.map(function (p) { return el("option", {value: p, text: p}); })));
+    if (mine && overflow.setlists.indexOf(mine) < 0) sel.appendChild(el("option", {value: mine, text: mine + " (gone)"}));
+    sel.value = mine;
+    var st = el("span", {"class": "muted small"});
+    sel.addEventListener("change", function () {
+      st.textContent = "Saving…";
+      postJSON("/completed/overflow-setlist", {instrument: label, setlist: sel.value})
+        .then(function (j) { overflow.overflow = j.overflow; st.textContent = "Saved"; },
+              function (e) { st.textContent = "Couldn't: " + e.message; loadOverflow(); });
+    });
+    return el("div", {"class": "rq-then"}, [el("span", {"class": "muted", text: requested ? "Then plays" : "Plays"}), sel, st]);
   }
 
   function loadProjects() {
@@ -491,10 +497,6 @@
   }
 
   $("pj-node").addEventListener("change", function () { node = $("pj-node").value; project = ""; loadProjects(); });
-  $("rq-go").addEventListener("click", addRequest);
-  $("rq-song").addEventListener("keydown", function (ev) { if (ev.key === "Enter") addRequest(); });
-  $("rq-song").addEventListener("input", onRequestSong);
-  $("rq-song").addEventListener("blur", function () { setTimeout(function () { $("rq-song-list").innerHTML = ""; }, 150); });
   $("pj-project").addEventListener("change", function () { project = $("pj-project").value; openSongs = {}; loadSetlist(); });
   $("pj-new").addEventListener("click", newProject);
   $("pj-mode").addEventListener("change", setPlayMode);

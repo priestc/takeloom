@@ -81,6 +81,21 @@ tr.take td { border-bottom: none; padding: .15em .6em .15em 2.2em; font-size: .8
 .ac { position: relative; display: inline-block; }
 .ac .list { position: absolute; left: 0; right: 0; top: 100%; z-index: 5; background: var(--bg, #fff); border: 1px solid var(--line); border-top: none; max-height: 18em; overflow: auto; }
 .sugg { padding: .25em .5em; cursor: pointer; font-size: .9em; } .sugg:hover { background: #8882; }
+.rq-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(24em, 1fr)); gap: .8em; margin: .6em 0 1.4em; }
+.rq-card { border: 1px solid var(--line); border-radius: 8px; padding: .7em .9em; display: flex; flex-direction: column; gap: .55em; }
+.rq-card.off { border-style: dashed; }
+.rq-head { display: flex; align-items: baseline; gap: .6em; } .rq-head b { font-size: 1.05em; } .rq-head .pill { color: #c98a00; border-color: #c98a0066; }
+.rq-list { list-style: none; margin: 0; padding: 0; }
+.rq-list li { display: flex; align-items: center; gap: .5em; padding: .3em 0; border-bottom: 1px solid var(--line); }
+.rq-list li:last-child { border-bottom: none; }
+.rq-n { color: var(--muted); font-size: .8em; min-width: 1.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.rq-song { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .92em; }
+.rq-x { padding: 0 .45em; line-height: 1.4; color: var(--muted); background: none; border-color: transparent; }
+.rq-x:hover { color: #d33; border-color: var(--line); }
+.rq-empty { margin: 0; }
+.ac.rq-add { display: block; } .rq-add input { width: 100%; box-sizing: border-box; padding: .3em .5em; }
+.rq-then { display: flex; align-items: center; gap: .5em; font-size: .88em; border-top: 1px dashed var(--line); padding-top: .55em; margin-top: auto; }
+.rq-then select { flex: 1; min-width: 0; }
 .stats { display: flex; gap: 1em; flex-wrap: wrap; margin-bottom: 1.4em; }
 .stat { border: 1px solid var(--line); border-radius: 8px; padding: .7em 1.1em; min-width: 9em; }
 .stat .n { font-size: 1.8em; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -1345,15 +1360,10 @@ def projects_page(pending: list[PairingRequest]) -> str:
         "(its setlist called Up next) and can't change it; Next skips a song. An overflow setlist set to "
         "shuffle plays, after the requested takes, in a random order for its minutes: each song once, and "
         "each song set again and again, a different song from it every time.</p>"
-        "<h3>Requested takes <span id='rq-status' class='small'></span></h3>"
-        "<p class='muted small'>Each is answered (and dropped) once a new take of it reaches the vault.</p>"
-        "<div id='rq-list'><p class='muted small'>Loading…</p></div>"
-        "<p>Request a take of <span class='ac'><input id='rq-song' autocomplete='off' style='width:24em' "
-        "placeholder='a song with takes, or any from the inspiration server'><div class='list' id='rq-song-list'></div></span> "
-        "on <select id='rq-inst'></select> <button class='ok' id='rq-go'>Request</button></p>"
-        "<h3>Overflow setlists</h3>"
-        "<table class='small' style='width:auto'><thead><tr><th>Instrument</th><th></th><th>Overflow setlist</th></tr></thead>"
-        "<tbody id='ov-list'></tbody></table>"
+        "<h3>By instrument <span id='rq-status' class='small'></span></h3>"
+        "<p class='muted small'>Top to bottom, what a session on each plays. A requested take is answered "
+        "(and dropped) once a new take of it reaches the vault.</p>"
+        "<div id='rq-cards' class='rq-cards'><p class='muted small'>Loading…</p></div>"
         "<h2>Setlists</h2>"
         "<p class='muted small'>Each recording node keeps its own copy of every setlist, edited on it through "
         "the vault, and sent up to the vault as a session opens. <span id='pj-status'></span></p>"
