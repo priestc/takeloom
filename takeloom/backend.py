@@ -799,6 +799,13 @@ class Backend(ABC):
         second; (0.0, 0.0) either way means "nothing to show"."""
         return (0.0, 0.0)
 
+    def get_now_playing(self) -> dict | None:
+        """The open session's current song, for the Record tab's status
+        bar: {"track_name", "position", "duration" (seconds), "playing"
+        (its backing is playing, i.e. recording; else it's cued)}, or None
+        with no session open or no song loaded."""
+        return None
+
     @abstractmethod
     def adjust_backing_volume(self, delta: int) -> None: ...
 
@@ -3996,6 +4003,16 @@ class LocalBackend(Backend):
         if engine is None:
             return (0.0, 0.0)
         return (engine.mixer.position_seconds, engine.mixer.duration_seconds)
+
+    def get_now_playing(self) -> dict | None:
+        # No lock: a few reads, polled several times a second (as get_levels).
+        session = self._active_session
+        track = session.current_track if session is not None else None
+        if session is None or track is None:
+            return None
+        mixer = session.engine.mixer
+        return {"track_name": track.name, "position": mixer.position_seconds,
+                "duration": mixer.duration_seconds or track.duration_seconds, "playing": session.playing}
 
     def adjust_backing_volume(self, delta: int) -> None:
         with self._record_lock:

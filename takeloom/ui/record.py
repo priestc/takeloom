@@ -283,10 +283,92 @@ class RecordFrame(ttk.Frame):
 
         self._build_left(left)
         self._build_right(right)
+        self._build_now_playing_bar()
         self._build_loading_overlay()
 
         self._start_preview()
         self._on_project_change()
+
+    # --- the now-playing status bar (only while a session's open) ---
+
+    _BAR_BG = "#1f232b"
+    _BAR_TRACK = "#3a404c"
+    _BAR_FILL = {True: "#e5484d", False: "#8b93a3"}  # recording / cued
+
+    def _build_now_playing_bar(self) -> None:
+        """Along the bottom of the tab, across both columns: the song
+        playing (or cued), a progress bar, and how far into it the session
+        is — elapsed / length and what's left. Shown only while a session's
+        open (_set_now_playing_visible); polled from the backend's
+        get_now_playing() meanwhile (_poll_now_playing)."""
+        bg = self._BAR_BG
+        bar = tk.Frame(self, background=bg, padx=14, pady=10)
+        top = tk.Frame(bar, background=bg)
+        top.pack(fill="x")
+        self._np_state = tk.Label(top, text="", font=("TkDefaultFont", 11, "bold"), background=bg, foreground="#ffffff")
+        self._np_state.pack(side="left")
+        self._np_name = tk.Label(top, text="", font=("TkDefaultFont", 15, "bold"), background=bg, foreground="#ffffff",
+                                 anchor="w")
+        self._np_name.pack(side="left", padx=(10, 0), fill="x", expand=True)
+        self._np_left = tk.Label(top, text="", font=("TkFixedFont", 13), background=bg, foreground="#aab1bf")
+        self._np_left.pack(side="right")
+        self._np_time = tk.Label(top, text="", font=("TkFixedFont", 15, "bold"), background=bg, foreground="#ffffff")
+        self._np_time.pack(side="right", padx=(0, 14))
+        self._np_canvas = tk.Canvas(bar, height=8, background=self._BAR_TRACK, highlightthickness=0, borderwidth=0)
+        self._np_canvas.pack(fill="x", pady=(8, 0))
+        self._np_fill = self._np_canvas.create_rectangle(0, 0, 0, 8, width=0, fill=self._BAR_FILL[False])
+        self._np_bar = bar
+        self._np_polling = False
+
+    def _set_now_playing_visible(self, visible: bool) -> None:
+        if not hasattr(self, "_np_bar"):
+            return
+        if visible:
+            self._np_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+            if not self._np_polling:
+                self._np_polling = True
+                self._poll_now_playing()
+        else:
+            self._np_bar.grid_remove()
+
+    @staticmethod
+    def _clock(seconds: float) -> str:
+        s = max(0, int(seconds))
+        return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+    def _poll_now_playing(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self._phase == "idle":
+            self._np_polling = False
+            return
+        try:
+            now = self.app_state.backend.get_now_playing()
+        except Exception:  # noqa: BLE001 — a status bar never breaks the tab
+            now = None
+        self._show_now_playing(now)
+        self.after(250, self._poll_now_playing)
+
+    def _show_now_playing(self, now: dict | None) -> None:
+        if now is None:
+            self._np_state.configure(text="● SESSION")
+            self._np_name.configure(text="Getting the next song ready…")
+            self._np_time.configure(text="")
+            self._np_left.configure(text="")
+            self._np_canvas.coords(self._np_fill, 0, 0, 0, 8)
+            return
+        playing = bool(now.get("playing"))
+        position, duration = float(now.get("position") or 0), float(now.get("duration") or 0)
+        position = min(position, duration) if duration else position
+        self._np_state.configure(text="● REC" if playing else "❚❚ CUED",
+                                 foreground=self._BAR_FILL[True] if playing else "#aab1bf")
+        self._np_name.configure(text=now.get("track_name") or "")
+        self._np_time.configure(text=f"{self._clock(position)} / {self._clock(duration)}" if duration
+                                else self._clock(position))
+        self._np_left.configure(text=f"−{self._clock(duration - position)}" if duration else "")
+        width = self._np_canvas.winfo_width()
+        self._np_canvas.coords(self._np_fill, 0, 0, width * (position / duration) if duration else 0, 8)
+        self._np_canvas.itemconfigure(self._np_fill, fill=self._BAR_FILL[playing])
 
     # --- loading overlay (shown while a project's setlist + inspiration-
     # filter previews are being fetched — see _on_project_change/_on_setlist_
@@ -1644,6 +1726,7 @@ class RecordFrame(ttk.Frame):
                 self._phase = data["phase"]
                 self._session_open_at_attach = False  # the session's own phase from here on
                 self._update_recording_active()
+                self._set_now_playing_visible(self._phase != "idle")
                 if self._phase == "idle":
                     self._refresh_setlist_from_server()
                     # Reset for the *next* recording — a session just
