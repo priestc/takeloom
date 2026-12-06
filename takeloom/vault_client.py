@@ -15,6 +15,7 @@ VaultError is only raised by the pairing calls, whose callers show it.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import socket
@@ -40,12 +41,69 @@ _TRANSFER_TIMEOUT = 120
 # server, before the first byte comes back.
 _CLIP_TIMEOUT = 1800
 _CHUNK = 1024 * 1024
+# How long each of the vault's addresses gets to accept a connection — apart
+# from the timeouts above, which are for waiting on its answer. A name like
+# tank2.lan also resolves to IPv6 addresses the vault doesn't listen on;
+# just after the laptop's Wi-Fi comes up, one of those can swallow the
+# connection silently, and with one timeout for both, each download sat
+# out _TRANSFER_TIMEOUT on it before trying IPv4 (a session open stuck
+# two minutes on one take).
+_CONNECT_TIMEOUT = 5
 
 LogFn = Callable[[str], None]
 
 
 class VaultError(Exception):
     pass
+
+
+def _quick_connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, *args, **kwargs):
+    """socket.create_connection for the vault: its IPv4 addresses first,
+    each given _CONNECT_TIMEOUT to connect; then the socket keeps the
+    request's own (longer) timeout for everything after."""
+    host, port = address
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    infos.sort(key=lambda info: info[0] != socket.AF_INET)
+    wait = timeout if isinstance(timeout, (int, float)) else None
+    last: OSError | None = None
+    for family, kind, proto, _, sockaddr in infos:
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(min(wait, _CONNECT_TIMEOUT) if wait is not None else _CONNECT_TIMEOUT)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            sock.settimeout(wait)
+            return sock
+        except OSError as e:
+            last = e
+            sock.close()
+    raise last or OSError(f"{host} has no address")
+
+
+class _QuickHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _quick_connect
+
+
+class _QuickHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _quick_connect
+
+
+class _QuickHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_QuickHTTPConnection, req)
+
+
+class _QuickHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_QuickHTTPSConnection, req, context=self._context)
+
+
+_opener = urllib.request.build_opener(_QuickHTTPHandler, _QuickHTTPSHandler)
 
 
 def normalize_vault_url(address: str) -> str:
@@ -118,7 +176,7 @@ class VaultClient:
         req = urllib.request.Request(self.url + path, data=body, method=method, headers=headers or {})
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
-        return urllib.request.urlopen(req, timeout=timeout)
+        return _opener.open(req, timeout=timeout)
 
     def _json(self, method: str, path: str, payload: dict | None = None) -> dict:
         """Raises VaultError (with the URL in it) on any failure."""
@@ -412,7 +470,7 @@ class VaultClient:
                 req = urllib.request.Request(self.url + path, data=body, method="PUT", headers=headers)
                 if self.token:
                     req.add_header("Authorization", f"Bearer {self.token}")
-                with urllib.request.urlopen(req, timeout=_TRANSFER_TIMEOUT) as resp:
+                with _opener.open(req, timeout=_TRANSFER_TIMEOUT) as resp:
                     resp.read()
         except (urllib.error.URLError, OSError) as e:
             raise VaultError(_describe(e, self.url + path)) from e
