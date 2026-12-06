@@ -13,6 +13,7 @@ from tkinterdnd2 import TkinterDnD
 from ..backend import BackendError
 from ..device_check import check_configured_devices
 from .app_state import AppState
+from .audio_gate import gate_until_audio
 from .platform_style import normalize as normalize_platform_style
 from .record import RecordFrame
 from .recording_devices import RecordingDevicesFrame
@@ -174,11 +175,17 @@ def run() -> None:
     # open straight to Record, the tab actually used session to session.
     initial_title = "Studio Setup" if not config.studio_name else "Record"
 
-    def build_ui() -> None:
-        _build_tabs(root, app_state, select_title=initial_title)
+    def build_ui(select_title: str = initial_title) -> None:
+        _build_tabs(root, app_state, select_title=select_title)
         app_state.start_local_monitoring()
+
+    def gate_then_build_ui() -> None:
+        # No UI until the configured audio device is seen (audio_gate.py):
+        # one built without it never fully recovered when it came on.
+        gate_until_audio(root, app_state.local_backend, on_ready=build_ui,
+                         on_skip=lambda: build_ui("Recording Devices"))
 
     # A session left open (the app closed or crashed mid-session) gets
     # finished before the normal UI appears.
-    _process_latest_session_if_pending(root, app_state, build_ui)
+    _process_latest_session_if_pending(root, app_state, gate_then_build_ui)
     root.mainloop()

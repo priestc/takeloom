@@ -18,6 +18,17 @@ def _device_present(devices: list[dict], name: str) -> bool:
     return any(name.lower() in (d.get("name") or "").lower() for d in devices)
 
 
+def missing_audio_devices(config, audio_devices: list[dict]) -> list[str]:
+    """The configured audio devices (the output device, and every input
+    label's device) that aren't in `audio_devices` (sd.query_devices()),
+    each named once, in config order."""
+    wanted: list[str] = []
+    for name in [config.output_device, *(il.device for il in config.input_labels)]:
+        if name and name not in wanted:
+            wanted.append(name)
+    return [name for name in wanted if not _device_present(audio_devices, name)]
+
+
 def check_configured_devices(backend: Backend, include_streamdeck: bool = True) -> list[str]:
     """Return a warning message for every device configured in Recording
     Devices settings that isn't actually connected right now. `backend` is

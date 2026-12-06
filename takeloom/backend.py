@@ -2514,6 +2514,30 @@ class LocalBackend(Backend):
         except Exception:
             return []
 
+    def missing_audio_devices(self, rescan: bool = False) -> list[str]:
+        """The configured audio devices (output, and every input label's)
+        that aren't connected — what the UI's start-up gate waits on
+        (ui/audio_gate.py). `rescan` re-initializes PortAudio first, which
+        is how a device turned on after launch is seen at all (see
+        refresh_devices); skipped if anything has the hardware open, since
+        that's never safe."""
+        from .device_check import missing_audio_devices
+        if rescan:
+            with self._record_lock:
+                busy = any(a is not None for a in (
+                    self._active_latency_test, self._active_video_check, self._active_session,
+                    self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
+                    self._active_monitor,
+                ))
+                if not busy:
+                    try:
+                        import sounddevice as sd
+                        sd._terminate()
+                        sd._initialize()
+                    except Exception:
+                        pass
+        return missing_audio_devices(self.get_config(), self.list_audio_devices())
+
     def refresh_devices(self) -> None:
         """Re-scan hardware for the case the UI was launched (or a remote
         connection made) before the camera/audio interface was plugged in.
