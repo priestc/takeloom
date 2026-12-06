@@ -151,10 +151,20 @@ def run() -> None:
     root.geometry(f"{config.window_width}x{config.window_height}")
 
     def on_close() -> None:
-        config = app_state.local_backend.get_config()
+        backend = app_state.local_backend
+        config = backend.get_config()
         config.window_width = root.winfo_width()
         config.window_height = root.winfo_height()
-        app_state.local_backend.save_config(config)
+        backend.save_config(config)
+        # A session still open (or opening) is ended the way Stop ends it —
+        # its capture finalized and, above all, the phones told to stop:
+        # left to the next launch to find, they kept recording it, and
+        # refused the next session. Its takes are cut out next launch.
+        if backend.is_session_active() or getattr(backend, "_session_opening", False):
+            try:
+                backend.end_session_for_exit()
+            except Exception as e:  # noqa: BLE001 — closing anyway
+                print(f"takeloom: couldn't end the session on close: {type(e).__name__}: {e}")
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)

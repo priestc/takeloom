@@ -7722,7 +7722,16 @@ class LocalBackend(Backend):
     def end_session(self) -> None:
         self._end_session(missing_ok=False)
 
-    def _end_session(self, missing_ok: bool) -> None:
+    def end_session_for_exit(self) -> None:
+        """The app is closing with a session open (or opening): end it as
+        Stop does — the phones above all — but leave its processing to the
+        next launch (which does a session left behind), rather than to a
+        process lingering on with no window that a relaunch would race."""
+        if self._session_opening:
+            self._cancel_session_open.set()
+        self._end_session(missing_ok=True, process=False)
+
+    def _end_session(self, missing_ok: bool, process: bool = True) -> None:
         """Close the session: log the final events, finalize the continuous
         audio/video capture, save the log — all quick — then hand the heavy
         lifting (finding completed takes in the log and clipping them + their
@@ -7795,6 +7804,8 @@ class LocalBackend(Backend):
                 )
 
             self._save_session_log(session)
+            if not process:
+                return
             self._emit("recording_status", {
                 "phase": "idle",
                 "status": "Session ended — processing takes...",
