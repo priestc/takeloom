@@ -759,9 +759,33 @@ class CameraHub:
                     self._live[(session_id, device_id)] = recorder
                 if old is not None:
                     old.stop()
+        self._stop_stale_recording(device_id, session_id)
         self.send(device_id, {"kind": "request_keyframe"})
         self.send(device_id, {"kind": "start_recording", "session_id": session_id})
         self._log(f"Recording {device_id} for session {session_id}")
+
+    def _stop_stale_recording(self, device_id: str, session_id: str, wait_s: float = 8.0) -> None:
+        """A phone still recording an earlier session — one whose node never
+        said stop (it was closed or crashed mid-session, or lost the
+        network) — refuses a new one. Stop that one first (its recording
+        uploads into its own session as usual), waiting up to `wait_s` for
+        the phone to say it has."""
+        with self._lock:
+            cam = self._cameras.get(device_id)
+        old = str((cam.status or {}).get("recording_session") or "") if cam is not None else ""
+        if not old or old == session_id:
+            return
+        self._log(f"Takeloom Camera '{cam.client_name}' was still recording session {old}: "
+                  f"stopping that before {session_id}")
+        self.stop_recording(device_id, old)
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            with self._lock:
+                cam = self._cameras.get(device_id)
+            if cam is None or (cam.status or {}).get("recording_session") in (None, "", session_id):
+                return
+            time.sleep(0.2)
+        self._log(f"Takeloom Camera '{cam.client_name}' hasn't said it stopped recording {old}")
 
     def stop_recording(self, device_id: str, session_id: str) -> None:
         self.send(device_id, {"kind": "stop_recording", "session_id": session_id})
