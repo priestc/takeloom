@@ -48,6 +48,7 @@ class AudioEngine:
         speaker_channels: tuple[int, ...] | None = None,
         headphone_channels: tuple[int, ...] | None = None,
         sync_clicks: bool = False,
+        side_channels: list[int] | None = None,
     ) -> None:
         self.sample_rate = sample_rate
         self.buffer_size = buffer_size
@@ -101,6 +102,12 @@ class AudioEngine:
         # a take.
         self.monitor_channels = monitor_channels
         self.extra_synths = extra_synths or []
+        # 0-based input channels recorded raw beside the session recording,
+        # each to its own file on the same timeline: the other mics on a
+        # mic'd instrument's interface (audio/stereo_pair.py), one of which
+        # may be a second mic on it. Never monitored.
+        self.side_channels = list(side_channels or [])
+        self.side_recorders: dict[int, Recorder] = {}
 
         self.recorder: Recorder | None = None
         self.session_recorder: Recorder | None = None
@@ -302,12 +309,20 @@ class AudioEngine:
             return (0, 0)
         return (round(lat_in * self.sample_rate), round(lat_out * self.sample_rate))
 
-    def start_session_recording(self, output_path: Path) -> None:
-        """Start the continuous session-level recorder."""
+    def start_session_recording(self, output_path: Path, side_paths: dict[int, Path] | None = None) -> None:
+        """Start the continuous session-level recorder, and with
+        `side_paths` (0-based channel -> file, from self.side_channels) one
+        beside it for each of those inputs."""
         self._session_frames = 0
         self._glitches = []
         if self.clicks is not None:
             self.clicks.reset()
+        sides = {}
+        for ch, path in (side_paths or {}).items():
+            rec = Recorder(path, self.sample_rate, 1)
+            rec.start()
+            sides[ch] = rec
+        self.side_recorders = sides
         self.session_recorder = Recorder(output_path, self.sample_rate, 1)
         self.session_recorder.start()
 
@@ -316,6 +331,9 @@ class AudioEngine:
         if self.session_recorder:
             self.session_recorder.stop()
             self.session_recorder = None
+        sides, self.side_recorders = self.side_recorders, {}
+        for rec in sides.values():
+            rec.stop()
 
     def start_mix_recording(self, output_path: Path, clean_path: Path | None = None) -> None:
         """Start recording the full monitor mix (backing track + input), for
@@ -425,6 +443,8 @@ class AudioEngine:
         if self.session_recorder:
             self.session_recorder.write(mono)
             self._session_frames += len(mono)
+            for ch, rec in self.side_recorders.items():
+                rec.write(indata[:, ch:ch+1] if ch < indata.shape[1] else np.zeros_like(mono))
         if self.recorder:
             self.recorder.write(mono)
 

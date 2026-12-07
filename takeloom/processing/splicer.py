@@ -383,6 +383,11 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     session_flac = session_dir / "session.flac"
     session_video_raw = session_dir / "session_video_raw.mp4"
     session_mix_flac = session_dir / "session_mix.flac"
+    # A second mic on the instrument: session.flac goes stereo first, so
+    # every take cut from it is (audio/stereo_pair.py).
+    from ..audio.stereo_pair import merge_side_inputs
+    if merge_side_inputs(session_dir, data, log=print):
+        atomic_write_text(log_path, json.dumps(data, indent=2))
     if data.get("phone_camera"):
         # A Takeloom Camera session: swap in the phone's own uploaded
         # recording if it arrived, and measure this session's actual video
@@ -735,6 +740,8 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     summary = f"Session processed: {saved} completed {take_word} saved"
     if videos:
         summary += f" ({videos} with video)"
+    if isinstance(data.get("stereo"), dict):
+        summary += f"; stereo, with {data['stereo'].get('right') or 'a second mic'} as the right channel"
     if data.get("extra_cameras"):
         from ..phone_camera.sources import camera_state
         words = {"phone": "lined up", "live": "live feed until the phone's recording arrives",

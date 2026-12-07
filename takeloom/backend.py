@@ -4487,6 +4487,7 @@ class LocalBackend(Backend):
 
         input_info = None
         synth = None
+        sides = []
         if inst.is_midi:
             from .audio.synth import Synth
             synth = Synth(config.sample_rate, voice=inst.synth_voice)
@@ -4508,6 +4509,10 @@ class LocalBackend(Backend):
                 )
             input_channels = max(input_info.channel, 1)
             monitor_channel = input_info.channel - 1
+            from .audio.stereo_pair import side_inputs
+            sides = side_inputs(config, inst, max_in)
+            if sides:
+                input_channels = max([input_channels] + [il.channel for il in sides])
 
         from .audio.engine import AudioEngine
         engine = AudioEngine(
@@ -4517,8 +4522,13 @@ class LocalBackend(Backend):
             monitor_channel=monitor_channel,
             compressor_settings=config.compressor_for_label(inst.label),
             monitor_instrument=monitor_instrument, instrument_volume=instrument_volume,
-            synth=synth,
+            synth=synth, side_channels=[il.channel - 1 for il in sides],
         )
+        # For the session log (audio/stereo_pair.py): which file is which input.
+        from .audio.stereo_pair import side_file_name
+        engine.side_inputs_log = [
+            {"file": side_file_name(il.channel), "input_label": il.label, "channel": il.channel} for il in sides
+        ]
 
         midi_input = None
         if inst.is_midi:
@@ -7306,7 +7316,9 @@ class LocalBackend(Backend):
         # the two for browsing the vault directly.
         session_dir = ensure_dir(vault_session_dir(config, project.name, f"{session_name}_{inst.label}"))
         session_flac = session_dir / "session.flac"
-        engine.start_session_recording(session_flac)
+        engine.start_session_recording(session_flac, {
+            s["channel"] - 1: session_dir / s["file"] for s in getattr(engine, "side_inputs_log", [])
+        })
 
         video_recorder = None
         session_video_raw = session_mix_flac = None
@@ -7809,6 +7821,10 @@ class LocalBackend(Backend):
             # (audio/sync_click.py; phone_camera/sync.py matches them).
             "sync_clicks": {"version": SYNC_CLICK_VERSION, "frames": session.engine.sync_click_frames},
             "has_video": session.session_video_raw is not None or bool(session.extra_cameras),
+            # Other mics recorded beside the instrument's input, any of which
+            # may be a second mic on it (audio/stereo_pair.py, at processing).
+            **({"side_inputs": getattr(session.engine, "side_inputs_log", [])}
+               if getattr(session.engine, "side_inputs_log", None) else {}),
             **({"phone_camera": session.video_recorder.session_log_info(session.phone_mix_start_ns)}
                if session.phone_mix_start_ns is not None else {}),
             **({"extra_cameras": [c.log_entry(session.mix_start_ns) for c in session.extra_cameras]}
