@@ -101,7 +101,7 @@ class RigWatcher:
 
     @staticmethod
     def _required_audio_devices(config) -> list[str]:
-        names = [config.output_device] + [il.device for il in config.input_labels]
+        names = [config.output_device, config.recording_device]
         return list(dict.fromkeys(n for n in names if n))
 
     def _poll_audio(self, config) -> None:

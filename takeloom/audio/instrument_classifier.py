@@ -151,8 +151,35 @@ def _energy_in_band(samples: np.ndarray, sample_rate: int, low_hz: float, high_h
     return float(spectrum[mask].sum()) / total_energy
 
 
+# Unpitched instruments, told apart from pitched ones before any band is
+# compared: drums' band (60-5000 Hz) holds every guitar's, so by band
+# energy alone they'd win every time. Since inputs aren't tied to
+# instruments any more, a drum kit and an acoustic guitar compete on the
+# same input.
+PERCUSSIVE_LABELS = ("drums",)
+
+# Spectral flatness (60-5000 Hz, per ~1 s window) at or above which a sound
+# is noise-like, i.e. drums. Measured on real takes from the vault: acoustic
+# guitar at most ~0.02 (95th percentile), drum kits at least ~0.04 (5th);
+# bass ~0.
+PERCUSSIVE_FLATNESS = 0.03
+
+
+def spectral_flatness(samples: np.ndarray, sample_rate: int, low_hz: float = 60.0, high_hz: float = 5000.0) -> float:
+    """Geometric over arithmetic mean of the power spectrum in the band:
+    ~0 for notes (energy in a few harmonics), toward 1 for noise."""
+    windowed = samples * np.hanning(len(samples))
+    power = np.abs(np.fft.rfft(windowed)) ** 2
+    freqs = np.fft.rfftfreq(len(samples), d=1.0 / sample_rate)
+    band = power[(freqs >= low_hz) & (freqs <= high_hz)] + 1e-20
+    if len(band) == 0:
+        return 0.0
+    return float(np.exp(np.mean(np.log(band))) / np.mean(band))
+
+
 def classify_samples(
     samples: np.ndarray, sample_rate: int, candidates: list[tuple[str, tuple[float, float]]],
+    percussive: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[str | None, float]:
     """One-shot best-match classification of a batch of (already
     concatenated, already silence-checked) audio: scores every (name,
@@ -162,7 +189,14 @@ def classify_samples(
     realtime per-window pass (_classify, above) and classify_audio_file's
     whole-take analysis (below); pulled out on its own so anything else
     that needs "which of these labeled frequency bands best explains this
-    audio" doesn't have to reimplement the comparison loop."""
+    audio" doesn't have to reimplement the comparison loop.
+
+    `percussive` names the unpitched candidates (PERCUSSIVE_LABELS): when
+    there are both kinds, the sound's flatness first decides which kind
+    it is, and only those candidates' bands are compared."""
+    if percussive and any(name not in percussive for name, _r in candidates):
+        noisy = spectral_flatness(samples, sample_rate) >= PERCUSSIVE_FLATNESS
+        candidates = [(name, r) for name, r in candidates if (name in percussive) == noisy] or candidates
     best_name, best_score = None, -1.0
     for name, (low_hz, high_hz) in candidates:
         score = _energy_in_band(samples, sample_rate, low_hz, high_hz)
@@ -199,6 +233,7 @@ def classify_audio_file(path: Path, instruments: list) -> tuple[str | None, floa
     if not instruments:
         return None, 0.0
     candidates = [(inst.label, effective_frequency_range(inst)) for inst in instruments]
+    percussive = {inst.label for inst in instruments if inst.label in PERCUSSIVE_LABELS}
 
     import soundfile as sf
     try:
@@ -213,7 +248,7 @@ def classify_audio_file(path: Path, instruments: list) -> tuple[str | None, floa
                 mono = block[:, 0]
                 if float(np.max(np.abs(mono))) < SILENCE_THRESHOLD:
                     continue
-                name, _score = classify_samples(mono, f.samplerate, candidates)
+                name, _score = classify_samples(mono, f.samplerate, candidates, percussive)
                 if name is not None:
                     votes[name] = votes.get(name, 0) + 1
                     total_windows += 1
@@ -359,6 +394,7 @@ class InstrumentClassifier:
     ) -> None:
         self._sample_rate = sample_rate
         self._ranges = [(inst.full_name, effective_frequency_range(inst)) for inst in instruments]
+        self._percussive = {inst.full_name for inst in instruments if inst.label in PERCUSSIVE_LABELS}
         self._on_detected = on_detected
         self._window_samples = int(sample_rate * _ANALYSIS_WINDOW_SECONDS)
         self._onset_confirm_samples = int(sample_rate * _ONSET_CONFIRM_SECONDS)
@@ -450,7 +486,7 @@ class InstrumentClassifier:
         samples = np.concatenate(blocks).astype(np.float64)
         if len(samples) < 2:
             return
-        best_name, best_score = classify_samples(samples, self._sample_rate, self._ranges)
+        best_name, best_score = classify_samples(samples, self._sample_rate, self._ranges, self._percussive)
         if best_name is not None and best_name != self._last_emitted:
             self._last_emitted = best_name
             self._on_detected(best_name, best_score)

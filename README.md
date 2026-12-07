@@ -47,7 +47,7 @@ Configure your studio in three steps. Each command reads and updates `~/studio_c
 
 ```bash
 takeloom setup-studio              # studio name, location, musician, remote vault server
-takeloom setup-recording-devices   # sample rate, buffer size, output device, input labels, camera
+takeloom setup-recording-devices   # sample rate, buffer size, output device, camera (inputs aren't named: every one is listened to)
 takeloom setup-instruments         # assign instruments to input channels
 ```
 

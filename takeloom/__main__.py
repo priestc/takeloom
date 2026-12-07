@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 from .config import (
     DEFAULT_CONFIG_PATH,
     StudioConfig,
-    InputLabel,
     Instrument,
     INSTRUMENT_LABELS,
     VALID_SAMPLE_RATES,
@@ -87,7 +86,8 @@ def setup_studio() -> None:
 
 @main.command()
 def setup_recording_devices() -> None:
-    """Configure audio devices, sample rate, buffer size, and input labels."""
+    """Configure audio devices, sample rate and buffer size. Inputs aren't
+    named: every one is listened to."""
     click.echo("=== Recording Devices Setup ===\n")
 
     existing = StudioConfig.load()
@@ -141,73 +141,20 @@ def setup_recording_devices() -> None:
     # Latency isn't typed in any more: measure it once the inputs are set
     # up ('takeloom measure-latency', or Recording Devices → Latency).
 
-    # --- Audio Interface & Input Setup ---
-    input_labels: list[InputLabel] = list(existing.input_labels)
+    # --- The interface recorded from ---
+    # Its inputs aren't named or assigned: every one is listened to, and
+    # auto-detect tells what's played from the sound.
+    input_device_name = existing.input_device
     if devices:
-        click.echo("\n--- Audio Interface Setup ---")
         input_devs = [(i, d) for i, d in enumerate(devices) if d["max_input_channels"] > 0]
         if input_devs:
-            click.echo("Available input devices:")
-            existing_dev_names = {il.device for il in input_labels}
+            click.echo("\nInput devices (Enter: the output device's own inputs):")
             for i, d in input_devs:
-                marker = " *" if d["name"] in existing_dev_names else ""
-                click.echo(f"  [{i}] {d['name']}  ({d['max_input_channels']} ch){marker}")
-            if existing_dev_names:
-                click.echo("  (* = already configured)")
-            click.echo()
-
-            existing_indices = []
-            for i, d in input_devs:
-                if d["name"] in existing_dev_names:
-                    existing_indices.append(str(i))
-            default_sel = ",".join(existing_indices) if existing_indices else ""
-
-            sel = click.prompt(
-                "Select interface(s) (comma-separated indices, or empty to skip)",
-                default=default_sel, show_default=bool(default_sel),
-            ).strip()
-
-            selected_devs = []
-            if sel:
-                for s in sel.split(","):
-                    s = s.strip()
-                    if s.isdigit():
-                        idx = int(s)
-                        if 0 <= idx < len(devices) and devices[idx]["max_input_channels"] > 0:
-                            selected_devs.append((idx, devices[idx]))
-
-            new_labels: list[InputLabel] = []
-            for dev_idx, dev in selected_devs:
-                dev_name = dev["name"]
-                max_ch = dev["max_input_channels"]
-                click.echo(f"\n  Interface: {dev_name} ({max_ch} channels)")
-
-                existing_for_dev = {il.channel: il.label for il in input_labels if il.device == dev_name}
-
-                if existing_for_dev:
-                    default_chs = ",".join(str(ch) for ch in sorted(existing_for_dev.keys()))
-                else:
-                    default_chs = "1"
-                ch_sel = click.prompt(
-                    f"  Channels to use (1-{max_ch}, comma-separated)",
-                    default=default_chs,
-                ).strip()
-
-                channels = []
-                for c in ch_sel.split(","):
-                    c = c.strip()
-                    if c.isdigit():
-                        ch = int(c)
-                        if 1 <= ch <= max_ch:
-                            channels.append(ch)
-
-                for ch in channels:
-                    default_label = existing_for_dev.get(ch, f"{dev_name} Ch{ch}")
-                    label = click.prompt(f"  Label for channel {ch}", default=default_label)
-                    new_labels.append(InputLabel(label=label, device=dev_name, channel=ch))
-
-            if new_labels:
-                input_labels = new_labels
+                click.echo(f"  [{i}] {d['name']}  ({d['max_input_channels']} ch)")
+            sel = click.prompt("Record from (index)", default="", show_default=False).strip()
+            if sel.isdigit() and 0 <= int(sel) < len(devices) and devices[int(sel)]["max_input_channels"] > 0:
+                chosen = devices[int(sel)]["name"]
+                input_device_name = "" if chosen == output_device_name else chosen
 
     # --- Camera Setup ---
     click.echo("\n--- Camera Setup ---")
@@ -230,7 +177,7 @@ def setup_recording_devices() -> None:
     existing.buffer_size = int(buffer_size)
     existing.output_device = output_device_name
     existing.output_channels = output_channels
-    existing.input_labels = input_labels
+    existing.input_device = input_device_name
 
     errors = existing.validate()
     if errors:
@@ -240,12 +187,8 @@ def setup_recording_devices() -> None:
 
     existing.save()
     click.echo(f"\nConfig saved to {DEFAULT_CONFIG_PATH}")
-    if input_labels:
-        click.echo("Inputs:")
-        for il in input_labels:
-            click.echo(f"  - {il.label} ({il.device} ch{il.channel})")
-    else:
-        click.echo("Cameras: every connected camera records (see video-ui's Settings › Cameras)")
+    click.echo(f"Recording from: {existing.recording_device or '(none)'}, every input")
+    click.echo("Cameras: every connected camera records (see video-ui's Settings › Cameras)")
 
 
 @main.command(name="ui")
@@ -739,41 +682,26 @@ def _prompt_instrument_label() -> str:
 
 @main.command()
 def setup_instruments() -> None:
-    """Configure instruments and their input assignments."""
+    """Configure instruments. Not which input each is on: auto-detect hears
+    that."""
     click.echo("=== Instrument Setup ===\n")
 
     existing = StudioConfig.load()
 
-    if existing.input_labels:
-        click.echo("Available inputs:")
-        for i, il in enumerate(existing.input_labels):
-            click.echo(f"  [{i + 1}] {il.label}  ({il.device} ch{il.channel})")
-        click.echo()
-    else:
-        click.echo("No inputs configured. Run 'takeloom setup-recording-devices' first.", err=True)
-        raise SystemExit(1)
-
     if existing.instruments:
         click.echo("Existing instruments:")
         for inst in existing.instruments:
-            click.echo(f"  - {inst.full_name} ({inst.input_label})")
+            click.echo(f"  - {inst.full_name} ({inst.label})")
         click.echo()
 
     instruments: list[Instrument] = []
     while True:
         if not click.confirm("Add an instrument?", default=bool(not instruments)):
             break
-        choice = click.prompt("  Input number", type=int, default=1)
-        if 1 <= choice <= len(existing.input_labels):
-            input_label_name = existing.input_labels[choice - 1].label
-        else:
-            click.echo(f"  Invalid choice, using first input.")
-            input_label_name = existing.input_labels[0].label
         full_name = click.prompt("  Full name (manufacturer & model)")
         label = _prompt_instrument_label()
         musician = click.prompt("  Musician name", default="", show_default=False)
         instruments.append(Instrument(
-            input_label=input_label_name,
             full_name=full_name, label=label, musician=musician,
         ))
         click.echo(f"  Added '{full_name}'.\n")
@@ -788,7 +716,7 @@ def setup_instruments() -> None:
     if existing.instruments:
         click.echo("Instruments:")
         for inst in existing.instruments:
-            click.echo(f"  - {inst.full_name} ({inst.input_label})")
+            click.echo(f"  - {inst.full_name} ({inst.label})")
 
 
 def _paired_vault_client(config: StudioConfig):
@@ -1188,25 +1116,10 @@ def start_session(instrument: str) -> None:
     config = StudioConfig.load()
     inst = config.get_instrument(instrument)
     if inst is None:
-        if not config.input_labels:
-            click.echo("Error: No inputs configured. Run 'takeloom setup-recording-devices' first.", err=True)
-            raise SystemExit(1)
         click.echo(f"Instrument '{instrument}' not found in config. Let's set it up.\n")
-        click.echo("Available inputs:")
-        for i, il in enumerate(config.input_labels):
-            click.echo(f"  [{i + 1}] {il.label}  ({il.device} ch{il.channel})")
-        choice = click.prompt("  Input number", type=int, default=1)
-        if 1 <= choice <= len(config.input_labels):
-            input_label_name = config.input_labels[choice - 1].label
-        else:
-            click.echo(f"  Invalid choice, using first input.")
-            input_label_name = config.input_labels[0].label
         label = _prompt_instrument_label()
         musician = click.prompt("  Musician name", default=config.studio_musician, show_default=bool(config.studio_musician))
-        inst = Instrument(
-            input_label=input_label_name,
-            full_name=instrument, label=label, musician=musician,
-        )
+        inst = Instrument(full_name=instrument, label=label, musician=musician)
         config.instruments.append(inst)
         config.save()
         click.echo(f"  Saved '{instrument}' to config.\n")
@@ -1294,15 +1207,15 @@ def start_session(instrument: str) -> None:
 @click.argument("input_label", required=False)
 def measure_latency(input_label: str | None) -> None:
     """Measure this machine's round-trip audio latency through INPUT_LABEL
-    (an input label from Recording Devices; default: every one) and save
+    (an input of the interface, "Input 2"; default: Input 1) and save
     it for the current audio setup. Every take recorded here is then cut
     that much later, so it lines up with the backing (take_alignment.py).
     Best with a cable from an output of the interface into the input."""
     from .backend import BackendError, LocalBackend
     config = StudioConfig.load()
-    labels = [input_label] if input_label else [il.label for il in config.input_labels]
-    if not labels:
-        click.echo("Error: No inputs configured. Run 'takeloom setup-recording-devices' first.", err=True)
+    labels = [input_label or "Input 1"]
+    if not config.recording_device:
+        click.echo("Error: No audio interface set. Run 'takeloom setup-recording-devices' first.", err=True)
         raise SystemExit(1)
     backend = LocalBackend()
     failed = 0

@@ -163,7 +163,7 @@ class DetectTestWindow(ttk.Frame):
         self.backend = backend
         self._listening = False
         self._indicators: dict[str, _InstrumentIndicator] = {}  # keyed by instrument full_name
-        self._device_indicators: dict[str, _DeviceIndicator] = {}  # keyed by InputLabel.label
+        self._device_indicators: dict[str, _DeviceIndicator] = {}  # keyed by input name ("Input 2")
         # Which instrument is currently the confirmed answer for a given
         # input_label, if any — tracked here (not on the indicators
         # themselves) so a "channel" phase event going inactive knows
@@ -231,7 +231,9 @@ class DetectTestWindow(ttk.Frame):
             )
         for inst in config.instruments:
             indicator = _InstrumentIndicator(
-                content, inst.full_name, inst.label, inst.input_label, inst.musician,
+                content, inst.full_name, inst.label,
+                # Any input: it's recognized by its sound wherever it's plugged in.
+                "MIDI" if inst.is_midi else "any", inst.musician,
                 inst.freq_min_hz, inst.freq_max_hz,
             )
             indicator.pack(fill="x", padx=12, pady=(0, 4))
@@ -272,14 +274,19 @@ class DetectTestWindow(ttk.Frame):
         ttk.Label(content, text="Recording Devices", font=("TkDefaultFont", 12, "bold")).pack(
             anchor="w", padx=12, pady=(0, 4)
         )
-        if not config.input_labels:
-            ttk.Label(content, text="No recording devices configured.", foreground="#666666").pack(
+        # Every real input of the interface (latency_status lists them).
+        try:
+            inputs = [r for r in self.backend.latency_status() if r.get("channel")]
+        except Exception:  # noqa: BLE001 — shown as none
+            inputs = []
+        if not inputs:
+            ttk.Label(content, text="The audio interface isn't connected.", foreground="#666666").pack(
                 anchor="w", padx=12, pady=(0, 12)
             )
-        for il in config.input_labels:
-            device_indicator = _DeviceIndicator(content, il.label, il.device, il.channel)
+        for r in inputs:
+            device_indicator = _DeviceIndicator(content, r["label"], r["device"], r["channel"])
             device_indicator.pack(anchor="w", pady=1)
-            self._device_indicators[il.label] = device_indicator
+            self._device_indicators[r["label"]] = device_indicator
 
         _bind_mousewheel(canvas)
 
@@ -327,7 +334,8 @@ class DetectTestWindow(ttk.Frame):
             indicator = self._indicators.get(name)
             if indicator is not None:
                 indicator.light_up()
-                self._lit_instrument_for_input[indicator.input_label] = name
+                # Lit until the input it was heard on goes quiet.
+                self._lit_instrument_for_input[data.get("input_label") or indicator.input_label] = name
         elif phase == "channel":
             input_label = data.get("input_label", "")
             active = bool(data.get("active"))

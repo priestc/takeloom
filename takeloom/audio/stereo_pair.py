@@ -2,14 +2,15 @@
 
 A session records its instrument's own input (session.flac) and, for an
 instrument heard through microphones (STEREO_MIC_LABELS: drums, acoustic
-guitar), every other labeled input on the same interface beside it, each to
-its own file (session_input<channel>.flac, AudioEngine's side recorders,
+guitar), every other real input of the interface beside it, each to its own
+file (session_input<channel>.flac, AudioEngine's side recorders,
 listed in session_log.json's "side_inputs"). Nothing has to be set up: after
 the session (processing/splicer.py, before any take is cut) the side input
 that heard the same performance — loud when the instrument is loud, quiet in
-its gaps — becomes session.flac's right channel, the instrument's own input
-its left, so every take of the session is stereo. Side inputs that heard
-something else (or nothing) are dropped.
+its gaps — is merged with session.flac into stereo (the lower-numbered input
+on the left), so every take of the session is stereo. Side inputs that heard
+something else, or nothing (no mic plugged in), are dropped: one mic, mono;
+two mics, stereo.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
+
+from ..config import input_channel
 
 # Instruments recorded through a microphone, where a second mic on the same
 # source is a stereo pair. Not a DI'd instrument: a room mic that hears its
@@ -30,21 +33,19 @@ MIN_CORRELATION = 0.6   # side's level envelope vs the instrument's
 MIN_LIFT_DB = 10.0      # the side must be this far over its own floor while the instrument plays
 
 
-def side_inputs(config, inst, max_in: int) -> list:
-    """The labeled inputs recorded beside `inst`'s own (InputLabels): the
-    others on its interface, if it's a mic'd instrument."""
+def side_inputs(config, inst, device_name: str, max_in: int) -> list:
+    """The inputs recorded beside `inst`'s own (config.InputLabel): the
+    interface's other real ones (not its loopback), if it's a mic'd
+    instrument."""
+    from ..config import InputLabel, input_name
+    from .devices import physical_input_count
     if inst.is_midi or inst.label not in STEREO_MIC_LABELS:
         return []
     own = config.resolve_input(inst.input_label)
     if own is None:
         return []
-    found, channels = [], {own.channel}
-    for il in config.input_labels:
-        if (il.device.lower() == own.device.lower() and il.channel not in channels
-                and 1 <= il.channel <= max_in):
-            channels.add(il.channel)
-            found.append(il)
-    return found
+    return [InputLabel(input_name(ch), own.device, ch)
+            for ch in range(1, physical_input_count(device_name, max_in) + 1) if ch != own.channel]
 
 
 def side_file_name(channel: int) -> str:
@@ -139,12 +140,16 @@ def merge_side_inputs(session_dir: Path, data: dict, log: Callable[[str], None] 
         if best is not None:
             s, p, result = best
             tmp = session_dir / "session.stereo.tmp.flac"
-            _write_stereo(session_flac, p, tmp)
+            own = data.get("input_label", "")
+            own_channel = input_channel(own) or 0
+            side_channel = int(s.get("channel") or 0)
+            # The lower-numbered input on the left, whichever was heard first.
+            swap = 0 < side_channel < own_channel
+            _write_stereo(p, session_flac, tmp) if swap else _write_stereo(session_flac, p, tmp)
             tmp.replace(session_flac)
-            data["stereo"] = {"left": data.get("input_label", ""), "right": s.get("input_label", ""),
-                              "right_channel": s.get("channel"), "correlation": round(result["correlation"], 3)}
-            log(f"Two mics on one instrument: kept {s.get('input_label') or 'the second input'} "
-                "as the right channel. This session's takes are stereo.")
+            left, right = (s.get("input_label", ""), own) if swap else (own, s.get("input_label", ""))
+            data["stereo"] = {"left": left, "right": right, "correlation": round(result["correlation"], 3)}
+            log(f"Two mics on one instrument: {left} left, {right} right. This session's takes are stereo.")
     except Exception as e:  # noqa: BLE001 — the mono recording is still whole
         # The side files stay, for a reprocess.
         log(f"Couldn't check the second mic ({type(e).__name__}: {e}); takes stay mono.")

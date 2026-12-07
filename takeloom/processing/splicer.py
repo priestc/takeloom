@@ -741,7 +741,7 @@ def process_session(session_dir: Path, config: StudioConfig, defer_video: bool =
     if videos:
         summary += f" ({videos} with video)"
     if isinstance(data.get("stereo"), dict):
-        summary += f"; stereo, with {data['stereo'].get('right') or 'a second mic'} as the right channel"
+        summary += f"; stereo ({data['stereo'].get('left')} left, {data['stereo'].get('right')} right)"
     if data.get("extra_cameras"):
         from ..phone_camera.sources import camera_state
         words = {"phone": "lined up", "live": "live feed until the phone's recording arrives",

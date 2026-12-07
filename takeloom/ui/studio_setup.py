@@ -1,4 +1,4 @@
-"""Studio Setup screen: studio identity, input labels, and instrument
+"""Studio Setup screen: studio identity, the inputs note, and instrument
 assignment.
 
 Mirrors the fields configured by the `takeloom setup-studio` CLI command,
@@ -29,7 +29,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from ..audio.pitch import TUNING_PRESETS_BY_LABEL, format_tuning, parse_tuning
 from ..backend import BackendError
-from ..config import INSTRUMENT_LABELS, Instrument, InputLabel, StudioConfig
+from ..config import INSTRUMENT_LABELS, Instrument, StudioConfig
 from .app_state import AppState
 from .audio_unavailable import build_audio_unavailable_notice
 from .instrument_colors import make_label_badge
@@ -63,66 +63,14 @@ _VAULT_MODE_LABELS = [("local", "Local only"), ("remote", "Remote only"), ("both
 # meaningless leftover. The prefix is what _InstrumentRow.
 # _parse_input_selection maps back to midi_device on save.
 _MIDI_INPUT_PREFIX = "MIDI: "
+# The Input dropdown's one analog entry: the interface, any of its inputs
+# (auto-detect hears which, from the sound: nothing to set up).
+_AUDIO_INPUT_CHOICE = "Audio interface (any input)"
 
 
 def _midi_input_choice(device_name: str) -> str:
     """The Input dropdown entry standing for USB MIDI device `device_name`."""
     return f"{_MIDI_INPUT_PREFIX}{device_name}"
-
-
-class _InputRow(ttk.Frame):
-    """One editable input-label row: label text, device choice, channel number."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        input_devices: list[dict],
-        on_remove,
-        label: str = "",
-        device: str = "",
-        channel: int = 1,
-    ) -> None:
-        super().__init__(master)
-        self.input_devices = input_devices
-        self._on_remove = on_remove
-
-        self.label_var = tk.StringVar(value=label)
-        self.device_var = tk.StringVar(value=device)
-        self.channel_var = tk.IntVar(value=channel or 1)
-
-        ttk.Entry(self, textvariable=self.label_var, width=18).grid(row=0, column=0, padx=(0, 6))
-
-        self.device_box = ttk.Combobox(self, textvariable=self.device_var, width=28)
-        self.device_box.grid(row=0, column=1, padx=(0, 6))
-        self.device_box.bind("<<ComboboxSelected>>", lambda _e: self._update_channel_range())
-
-        self.channel_spin = ttk.Spinbox(self, from_=1, to=64, textvariable=self.channel_var, width=4)
-        self.channel_spin.grid(row=0, column=2, padx=(0, 6))
-
-        ttk.Button(self, text="Remove", command=lambda: self._on_remove(self)).grid(row=0, column=3)
-
-        self.set_input_devices(input_devices)
-
-    def set_input_devices(self, input_devices: list[dict]) -> None:
-        """Refresh the device dropdown's choices, e.g. after a device reload."""
-        self.input_devices = input_devices
-        device_names = [d["name"] for d in input_devices]
-        self.device_box.configure(values=device_names, state="readonly" if device_names else "normal")
-        self._update_channel_range()
-
-    def _update_channel_range(self) -> None:
-        dev = next((d for d in self.input_devices if d["name"] == self.device_var.get()), None)
-        max_ch = dev["max_input_channels"] if dev else 64
-        self.channel_spin.configure(to=max(1, max_ch))
-        if max_ch and self.channel_var.get() > max_ch:
-            self.channel_var.set(max_ch)
-
-    def to_input_label(self) -> InputLabel | None:
-        label = self.label_var.get().strip()
-        device = self.device_var.get().strip()
-        if not label or not device:
-            return None
-        return InputLabel(label=label, device=device, channel=self.channel_var.get())
 
 
 class _InstrumentRow:
@@ -194,7 +142,7 @@ class _InstrumentRow:
         # named like a MIDI entry still resolves as the analog one.
         self._input_label_names = list(input_label_names)
 
-        selection = _midi_input_choice(midi_device) if midi_device else input_label
+        selection = _midi_input_choice(midi_device) if midi_device else _AUDIO_INPUT_CHOICE
         choices = self._input_choices(input_label_names, midi_device_names, selection)
         self.input_label_var = tk.StringVar(value=selection or (choices[0] if choices else ""))
         self.full_name_var = tk.StringVar(value=full_name)
@@ -275,11 +223,9 @@ class _InstrumentRow:
         which is ever non-empty. A real input label wins over the
         "MIDI: " prefix if one is somehow named that way, so an analog
         input can never be mistaken for a MIDI device."""
-        if selection in self._input_label_names:
-            return selection, ""
         if selection.startswith(_MIDI_INPUT_PREFIX):
             return "", selection[len(_MIDI_INPUT_PREFIX):].strip()
-        return selection, ""
+        return "", ""  # the audio interface
 
     def _refresh_tuning_presets(self, *_args) -> None:
         presets = TUNING_PRESETS_BY_LABEL.get(self.label_var.get().strip(), [])
@@ -305,11 +251,10 @@ class _InstrumentRow:
         # over both kinds of source (see _parse_input_selection), and
         # config.Instrument.is_midi (what every backend.py code path
         # branches on) is just "midi_device is non-empty".
-        input_label, midi_device = self._parse_input_selection(self.input_label_var.get().strip())
-        if not full_name or not (input_label or midi_device):
+        _input_label, midi_device = self._parse_input_selection(self.input_label_var.get().strip())
+        if not full_name:
             return None
         return Instrument(
-            input_label=input_label,
             full_name=full_name,
             label=self.label_var.get().strip(),
             musician=self.musician_var.get().strip(),
@@ -331,7 +276,7 @@ class _InstrumentRow:
 
 
 class StudioSetupFrame(ttk.Frame):
-    """Form for studio identity, input labels, and instrument assignment."""
+    """Form for studio identity and instruments."""
 
     def __init__(self, master: tk.Misc, app_state: AppState) -> None:
         super().__init__(master)
@@ -341,7 +286,6 @@ class StudioSetupFrame(ttk.Frame):
         self.midi_devices: list[str] = []
         self.table: ttk.Frame | None = None
         self._vars: dict[str, tk.StringVar] = {}
-        self._input_rows: list[_InputRow] = []
         self._instrument_rows: list[_InstrumentRow] = []
 
         self.bind("<Destroy>", self._on_destroy)
@@ -469,7 +413,6 @@ class StudioSetupFrame(ttk.Frame):
             return  # tab was switched away (and rebuilt/destroyed) before this load finished
         for child in self.content.winfo_children():
             child.destroy()
-        self._input_rows = []
         self._instrument_rows = []
         if error or config is None:
             ttk.Label(
@@ -502,7 +445,7 @@ class StudioSetupFrame(ttk.Frame):
         self.content.columnconfigure(1, weight=1)
 
         row = self._build_vault_section(row)
-        row = self._build_input_labels(row)
+        row = self._build_audio_inputs(row)
         row = self._build_instruments(row)
 
         # status_var/save_button themselves live in the fixed footer (see
@@ -645,53 +588,32 @@ class StudioSetupFrame(ttk.Frame):
         if chosen:
             self._vars["session_vault_path"].set(chosen)
 
-    def _build_input_labels(self, row: int) -> int:
+    def _build_audio_inputs(self, row: int) -> int:
+        """No inputs to name or assign any more: every input of the
+        interface is listened to, and auto-detect recognizes each
+        instrument by its sound, whichever input it's plugged into."""
         ttk.Separator(self.content, orient="horizontal").grid(row=row, column=0, columnspan=2, sticky="ew", pady=10)
         row += 1
-
         header = ttk.Frame(self.content)
         header.grid(row=row, column=0, columnspan=2, sticky="ew")
-        ttk.Label(header, text="Input Labels", font=("TkDefaultFont", 11, "bold")).pack(side="left")
+        ttk.Label(header, text="Inputs", font=("TkDefaultFont", 11, "bold")).pack(side="left")
         ttk.Button(header, text="Reload Devices", command=self._on_reload_devices).pack(side="right")
         row += 1
-
         if not self.input_devices:
             build_audio_unavailable_notice(
                 self.content, self._on_reload_devices,
             ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
             row += 1
-
-        self.rows_container = ttk.Frame(self.content)
-        self.rows_container.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        row += 1
-
-        for il in self.config_obj.input_labels:
-            self._add_input_row(label=il.label, device=il.device, channel=il.channel)
-        if not self.config_obj.input_labels:
-            self._add_input_row()
-
-        ttk.Button(self.content, text="+ Add Input", command=self._add_input_row).grid(
-            row=row, column=0, sticky="w", pady=(4, 10)
-        )
+        device = self.config_obj.recording_device
+        text = (f"Recording from every input of {device} (the output device, chosen in Recording Devices). "
+                if device else "No audio interface chosen yet: pick the output device in Recording Devices. ")
+        text += ("Nothing to name or assign: plug an instrument or mic into any input, and takeloom "
+                 "recognizes what's played from its sound. Two mics on drums or an acoustic guitar are "
+                 "recorded in stereo; one mic, in mono.")
+        ttk.Label(self.content, text=text, foreground="#666666", wraplength=760, justify="left").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(4, 10))
         row += 1
         return row
-
-    def _add_input_row(self, label: str = "", device: str = "", channel: int = 1) -> None:
-        row_widget = _InputRow(
-            self.rows_container, self.input_devices, self._remove_input_row,
-            label=label, device=device, channel=channel,
-        )
-        row_widget.pack(fill="x", pady=2)
-        self._input_rows.append(row_widget)
-        # Full re-scan rather than binding row_widget alone — simpler and
-        # consistent with _add_instrument_row, where the equivalent isn't
-        # a widget of its own to bind (see _InstrumentRow) — and cheap
-        # enough given how small this tab's whole tree is.
-        self._bind_mousewheel(self._canvas)
-
-    def _remove_input_row(self, row_widget: _InputRow) -> None:
-        row_widget.destroy()
-        self._input_rows.remove(row_widget)
 
     def _on_reload_devices(self) -> None:
         backend = self.app_state.backend
@@ -715,8 +637,6 @@ class StudioSetupFrame(ttk.Frame):
             return
         self.input_devices = [d for d in devices if d["max_input_channels"] > 0]
         self.midi_devices = midi_devices
-        for row_widget in self._input_rows:
-            row_widget.set_input_devices(self.input_devices)
         for inst_row in self._instrument_rows:
             inst_row.set_input_choices(self._current_input_label_names(), self.midi_devices)
         self.status_var.set(
@@ -753,8 +673,8 @@ class StudioSetupFrame(ttk.Frame):
                  "song's need for a take, so recording one with either won't have the setlist offer "
                  "it again for the other. Tuning is the Record tab's tuner target notes, low to high "
                  "(e.g. \"E2 A2 D3 G3 B3 E4\" for standard guitar) — leave blank to use a sensible "
-                 "default for the instrument's label. Input lists the studio's input labels plus any "
-                 "USB MIDI device (shown as \"MIDI: ...\"); picking a MIDI one makes the instrument "
+                 "default for the instrument's label. Input is the audio interface (any of its inputs) or "
+                 "a USB MIDI device (shown as \"MIDI: ...\"); picking a MIDI one makes the instrument "
                  "MIDI-driven (give it the \"midi-keyboard\" label) — its sound is synthesized from "
                  "that keyboard's notes right inside the recording engine instead of captured off an "
                  "analog channel. Which synth sound it plays (piano/organ) is picked live on the "
@@ -792,7 +712,7 @@ class StudioSetupFrame(ttk.Frame):
         return row
 
     def _current_input_label_names(self) -> list[str]:
-        return [name for row in self._input_rows if (name := row.label_var.get().strip())]
+        return [_AUDIO_INPUT_CHOICE]
 
     def _add_instrument_row(
         self, input_label_names: list[str], input_label: str = "",
@@ -842,7 +762,6 @@ class StudioSetupFrame(ttk.Frame):
             if label == self.vault_mode_var.get():
                 self.config_obj.session_vault_mode = value
                 break
-        self.config_obj.input_labels = [il for row in self._input_rows if (il := row.to_input_label())]
         self.config_obj.instruments = [inst for row in self._instrument_rows if (inst := row.to_instrument())]
 
         errors = self.config_obj.validate()

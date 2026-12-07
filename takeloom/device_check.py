@@ -19,11 +19,11 @@ def _device_present(devices: list[dict], name: str) -> bool:
 
 
 def missing_audio_devices(config, audio_devices: list[dict]) -> list[str]:
-    """The configured audio devices (the output device, and every input
-    label's device) that aren't in `audio_devices` (sd.query_devices()),
+    """The configured audio devices (the output device, and the interface
+    recorded from) that aren't in `audio_devices` (sd.query_devices()),
     each named once, in config order."""
     wanted: list[str] = []
-    for name in [config.output_device, *(il.device for il in config.input_labels)]:
+    for name in [config.output_device, config.recording_device]:
         if name and name not in wanted:
             wanted.append(name)
     return [name for name in wanted if not _device_present(audio_devices, name)]
@@ -39,7 +39,7 @@ def check_configured_devices(backend: Backend, include_streamdeck: bool = True) 
     config = backend.get_config()
     warnings: list[str] = []
 
-    if config.output_device or config.input_labels:
+    if config.output_device or config.recording_device:
         try:
             audio_devices = backend.list_audio_devices()
         except Exception:
@@ -49,13 +49,9 @@ def check_configured_devices(backend: Backend, include_streamdeck: bool = True) 
         else:
             if config.output_device and not _device_present(audio_devices, config.output_device):
                 warnings.append(f"Audio: configured output device '{config.output_device}' not connected.")
-            checked: set[str] = set()
-            for il in config.input_labels:
-                if il.device in checked:
-                    continue
-                checked.add(il.device)
-                if not _device_present(audio_devices, il.device):
-                    warnings.append(f"Audio: configured input device '{il.device}' (for '{il.label}') not connected.")
+            device = config.recording_device
+            if device and device != config.output_device and not _device_present(audio_devices, device):
+                warnings.append(f"Audio: the interface recorded from, '{device}', is not connected.")
 
     if include_streamdeck and config.streamdeck_id:
         from .streamdeck_controller import list_streamdecks

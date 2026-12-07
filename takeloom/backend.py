@@ -32,7 +32,7 @@ from .audio.filters import CompressorSettings
 from .audio.pitch import effective_tuning, nearest_target
 from .audio.scarlett2_direct_monitor import FOCUSRITE_DEVICE_NAME, monitor_mix_buses, set_channel_gains
 from .audio.stream_guard import close_stream, keep_alive
-from .config import DEFAULT_CONFIG_PATH, INSTRUMENT_LABELS, MAX_INSTRUMENT_VOLUME_PERCENT, Instrument, StudioConfig
+from .config import DEFAULT_CONFIG_PATH, INSTRUMENT_LABELS, MAX_INSTRUMENT_VOLUME_PERCENT, Instrument, StudioConfig, input_channel
 from .phone_camera.protocol import DEVICE_PREFIX, is_phone_device, phone_device_id
 from .project import REQUESTED_SONGS_SETLIST, SESSION_SETLIST, Project, Setlist, TakeInfo, TrackEntry
 from .processing.splicer import CLEAN_MIX_FLAC
@@ -1877,6 +1877,15 @@ _vault_sync_lock = threading.Lock()
 # One session upload at a time: the background retry (retry_session_uploads)
 # and a just-processed session's own upload never send the same files at once.
 _session_upload_lock = threading.Lock()
+def _direct_monitor_channels(config: "StudioConfig") -> list[int]:
+    """The 4i4's analogue inputs, if it's the recording interface: what its
+    hardware direct monitor (scarlett2_direct_monitor.py) can open."""
+    from .audio.devices import physical_input_count
+    if FOCUSRITE_DEVICE_NAME.lower() not in (config.recording_device or "").lower():
+        return []
+    return list(range(1, physical_input_count(FOCUSRITE_DEVICE_NAME, 4) + 1))
+
+
 def _output_layout(config: "StudioConfig", out_info) -> dict:
     """AudioEngine's output arguments: the speaker/headphone split
     (config.speaker_split) on a device with 4 outputs or more, else the
@@ -2522,7 +2531,7 @@ class LocalBackend(Backend):
             return []
 
     def missing_audio_devices(self, rescan: bool = False) -> list[str]:
-        """The configured audio devices (output, and every input label's)
+        """The configured audio devices (output, and the interface recorded from)
         that aren't connected — what the UI's start-up gate waits on
         (ui/audio_gate.py). `rescan` re-initializes PortAudio first, which
         is how a device turned on after launch is seen at all (see
@@ -3274,30 +3283,10 @@ class LocalBackend(Backend):
             # ever got to look at.
             raise BackendError(f"'{take.filename}' isn't available locally right now.")
 
-        # Narrow the comparison to instruments on the take's own actual
-        # input — take.input_label is the physical input this take was
-        # *actually* recorded from, captured at record time (see backend.
-        # py's _SessionEvent/_save_session_log and processing/splicer.py's
-        # CompletedTake) — an immutable fact about the take itself, so
-        # this is the most precise possible scope and survives instrument_
-        # name's label being renamed or removed from config entirely
-        # since the take was recorded. Comparing against unrelated
-        # hardware inputs (e.g. a guitar's DI against a piano on a
-        # different device entirely) can't be what actually got recorded
-        # here regardless of what the audio sounds like, and would
-        # reintroduce the classifier's bias toward whichever candidate has
-        # the widest default frequency range (see audio/instrument_
-        # classifier.py's module docstring and _DEFAULT_RANGES_BY_LABEL).
-        candidates = [i for i in config.instruments if i.input_label == take.input_label]
-        if not candidates:
-            # Nothing currently configured shares the take's actual input
-            # — exactly the take that most needs analysis, not less:
-            # refusing outright leaves no way to find out where it
-            # actually belongs. Fall back to comparing against every
-            # currently configured instrument instead — the bias caveat
-            # above still applies with less precision, but a possibly-
-            # imprecise guess beats no guess at all here.
-            candidates = list(config.instruments)
+        # Any analog instrument could have been on any input (inputs aren't
+        # tied to instruments), so compare against every one; a take with
+        # no audio input (MIDI) against the MIDI ones.
+        candidates = [i for i in config.instruments if not i.is_midi] or list(config.instruments)
         if not candidates:
             raise BackendError("No instruments are currently configured to compare this take's audio against.")
 
@@ -4380,10 +4369,8 @@ class LocalBackend(Backend):
         monitor_all) keeps passing through. `input_info` None (a MIDI
         instrument, which has no channel of its own) mutes them all."""
         config = self.get_config()
-        volumes = {
-            il.channel: 0.0 for il in config.input_labels if il.device == FOCUSRITE_DEVICE_NAME
-        }
-        if input_info is not None and input_info.device == FOCUSRITE_DEVICE_NAME:
+        volumes = {ch: 0.0 for ch in _direct_monitor_channels(config)}
+        if input_info is not None and FOCUSRITE_DEVICE_NAME.lower() in input_info.device.lower():
             volumes[input_info.channel] = (instrument_volume_percent / 100.0) if enabled else 0.0
         if not volumes:
             return
@@ -4397,15 +4384,10 @@ class LocalBackend(Backend):
         configured channel on the interface open at once (each at the
         loudest Instrument Volume of any instrument assigned to it), or all
         of them muted. Same best-effort, never-surfaced failure handling."""
-        volumes: dict[int, float] = {}
-        for il in config.input_labels:
-            if il.device != FOCUSRITE_DEVICE_NAME:
-                continue
-            levels = [
-                inst.instrument_volume for inst in config.instruments
-                if not inst.is_midi and inst.input_label == il.label
-            ]
-            volumes[il.channel] = (max(levels, default=100) / 100.0) if enabled else 0.0
+        # Any instrument could be on any input: each at the loudest
+        # Instrument Volume of them all.
+        level = max((inst.instrument_volume for inst in config.instruments if not inst.is_midi), default=100)
+        volumes = {ch: (level / 100.0) if enabled else 0.0 for ch in _direct_monitor_channels(config)}
         if not volumes:
             return
         try:
@@ -4419,15 +4401,10 @@ class LocalBackend(Backend):
         audio is discarded entirely (AudioEngine ignores `indata`
         whenever its synth is set — see audio/engine.py's _callback), but
         PortAudio's combined record+playback Stream still needs *some*
-        valid input device/channel count. Reuses whichever InputLabel is
-        configured first — the studio's real interface, already proven
-        to open elsewhere in this exact config — falling back to the
-        system's own default input device if none is configured at all."""
-        if config.input_labels:
-            in_dev = resolve_device(sd, config.input_labels[0].device, "input")
-            if in_dev is not None:
-                return in_dev, 1
-        return None, 1
+        valid input device/channel count. The recording interface's,
+        falling back to the system's own default input device."""
+        in_dev = resolve_device(sd, config.recording_device, "input")
+        return in_dev, 1
 
     def _build_engine_for_instrument(
         self, config: StudioConfig, inst: Instrument, *,
@@ -4496,7 +4473,7 @@ class LocalBackend(Backend):
         else:
             input_info = config.resolve_input(inst.input_label)
             if input_info is None:
-                raise BackendError(f"Input label '{inst.input_label}' not found in config.")
+                raise BackendError("No audio interface is set to record from: choose one in Recording Devices.")
             in_dev = resolve_device(sd, input_info.device, "input")
             if in_dev is None:
                 raise BackendError(f"Input device '{input_info.device}' not found.")
@@ -4510,7 +4487,7 @@ class LocalBackend(Backend):
             input_channels = max(input_info.channel, 1)
             monitor_channel = input_info.channel - 1
             from .audio.stereo_pair import side_inputs
-            sides = side_inputs(config, inst, max_in)
+            sides = side_inputs(config, inst, in_info["name"], max_in)
             if sides:
                 input_channels = max([input_channels] + [il.channel for il in sides])
 
@@ -4582,9 +4559,7 @@ class LocalBackend(Backend):
 
     def _build_all_inputs_engine(self, config: StudioConfig) -> tuple[object, list, dict]:
         """Build (but don't start) the all-inputs monitor engine: every
-        configured input channel on one device (the first input label's
-        that resolves — channels on any other device are left out, since
-        one duplex stream can only read one input device) summed together,
+        real input of the recording interface summed together,
         plus a Synth for every MIDI keyboard that's connected right now,
         each fed by its own already-open MidiInput. Returns (engine,
         midi_inputs, synths_by_device); the caller owns closing
@@ -4604,20 +4579,10 @@ class LocalBackend(Backend):
             raise BackendError(f"Output device '{config.output_device}' not found.")
         out_info = sd.query_devices(out_dev, "output")
 
-        in_dev = None
-        max_in = 0
-        channels: list[int] = []
-        for il in config.input_labels:
-            dev = resolve_device(sd, il.device, "input")
-            if dev is None:
-                continue
-            if in_dev is None:
-                in_dev = dev
-                max_in = sd.query_devices(dev, "input")["max_input_channels"]
-            if dev != in_dev or not 1 <= il.channel <= max_in:
-                continue
-            if il.channel - 1 not in channels:
-                channels.append(il.channel - 1)
+        from .audio.devices import recording_inputs
+        inputs = recording_inputs(sd, config)
+        in_dev = resolve_device(sd, config.recording_device, "input") if inputs else None
+        channels: list[int] = [il.channel - 1 for il in inputs]
 
         synths = []
         synths_by_device: dict = {}
@@ -4670,7 +4635,7 @@ class LocalBackend(Backend):
             if monitor is None:
                 return ""
             if monitor.all_inputs:
-                names = [il.label for il in self.get_config().input_labels]
+                names = [f"{len(monitor.engine.monitor_channels or [])} audio inputs"]
                 names += [m.device_name for m in monitor.midi_inputs]
                 return f"all inputs ({', '.join(names)})" if names else "all inputs"
             return f"'{monitor.inst.full_name}'"
@@ -5859,7 +5824,7 @@ class LocalBackend(Backend):
                 )
             input_info = config.resolve_input(inst.input_label)
             if input_info is None:
-                raise BackendError(f"Input label '{inst.input_label}' not found in config.")
+                raise BackendError("No audio interface is set to record from: choose one in Recording Devices.")
 
             from .video.capture import ffmpeg_available
             if not ffmpeg_available():
@@ -6020,7 +5985,7 @@ class LocalBackend(Backend):
             )
         input_info = config.resolve_input(inst.input_label)
         if input_info is None:
-            raise BackendError(f"Input label '{inst.input_label}' not found in config.")
+            raise BackendError("No audio interface is set to record from: choose one in Recording Devices.")
 
         try:
             import sounddevice as sd
@@ -6281,21 +6246,19 @@ class LocalBackend(Backend):
 
         midi_instruments = [inst for inst in config.instruments if inst.is_midi]
 
+        # Every real input of the interface, each listening for every analog
+        # instrument: nothing says which input anything is plugged into.
+        from .audio.devices import recording_inputs
+        analog = [inst for inst in config.instruments if not inst.is_midi]
         by_device: dict[int, list[tuple[Instrument, int, str]]] = {}
         skipped: list[str] = []
-        for inst in config.instruments:
-            if inst.is_midi:
-                continue  # scanned separately below — see midi_instruments
-            input_info = config.resolve_input(inst.input_label)
-            in_dev = resolve_device(sd, input_info.device, "input") if input_info else None
-            if input_info is None or in_dev is None:
-                skipped.append(inst.full_name)
-                continue
-            in_info = sd.query_devices(in_dev, "input")
-            if input_info.channel > in_info["max_input_channels"]:
-                skipped.append(inst.full_name)
-                continue
-            by_device.setdefault(in_dev, []).append((inst, input_info.channel - 1, inst.input_label))
+        inputs = recording_inputs(sd, config) if analog else []
+        if analog and not inputs:
+            skipped += [inst.full_name for inst in analog]
+        for il in inputs:
+            in_dev = resolve_device(sd, il.device, "input")
+            for inst in analog:
+                by_device.setdefault(in_dev, []).append((inst, il.channel - 1, il.label))
 
         if not by_device and not midi_instruments:
             raise BackendError("None of the configured instruments' inputs are available right now.")
@@ -6312,7 +6275,12 @@ class LocalBackend(Backend):
                 by_channel.setdefault(ch, []).append(inst)
                 channel_input_label[ch] = input_label
             classifiers = {
-                ch: InstrumentClassifier(config.sample_rate, insts, on_channel_detected)
+                # Each detection says which input it was heard on.
+                ch: InstrumentClassifier(
+                    config.sample_rate, insts,
+                    lambda name, confidence, il=channel_input_label[ch]: on_channel_detected(
+                        name, confidence, input_label=il),
+                )
                 for ch, insts in by_channel.items()
             }
             stats_trackers = {}
@@ -6467,9 +6435,10 @@ class LocalBackend(Backend):
             self._close_active_monitor()  # always opens its own streams, never reuses the ambient one
             stop_event = threading.Event()
 
-            def on_channel_detected(name: str, _confidence: float) -> None:
+            def on_channel_detected(name: str, _confidence: float, input_label: str = "") -> None:
                 if not stop_event.is_set():
-                    self._emit("detect_all_status", {"phase": "detected", "instrument": name})
+                    self._emit("detect_all_status", {"phase": "detected", "instrument": name,
+                                                     "input_label": input_label})
 
             def on_channel_active(input_label: str, active: bool) -> None:
                 if not stop_event.is_set():
@@ -6489,7 +6458,7 @@ class LocalBackend(Backend):
             )
             self._active_detect_all = _ActiveDetectAll(streams=streams, stop_event=stop_event)
 
-        status = "Listening on every instrument's own input — play each one to confirm it."
+        status = "Listening on every input — play each instrument to confirm it's recognized."
         if skipped:
             status += f" Not available right now: {', '.join(skipped)}."
         self._emit("detect_all_status", {"phase": "started", "status": status})
@@ -6540,7 +6509,7 @@ class LocalBackend(Backend):
             self._start_monitoring_locked()
             stop_event = threading.Event()
 
-            def on_channel_detected(name: str, _confidence: float) -> None:
+            def on_channel_detected(name: str, _confidence: float, input_label: str = "") -> None:
                 with self._record_lock:
                     active = self._active_auto_detect
                     # The self._active_auto_detect is not None check is the
@@ -6559,6 +6528,10 @@ class LocalBackend(Backend):
                     inst = config.get_instrument(name)
                     if inst is not None:
                         config.last_selected_instrument = inst.full_name
+                        # Where it was heard is where it's recorded from.
+                        channel = input_channel(input_label)
+                        if channel is not None:
+                            config.set_heard_input(inst.full_name, channel)
                         config.save(self._config_path)
                         # Identified — mute every other input from here on.
                         self._monitor_all_inputs = False
@@ -6608,8 +6581,8 @@ class LocalBackend(Backend):
                 # actually playing (nothing's been identified yet).
                 tuning: list[str] = []
                 for inst in config.instruments:
-                    if inst.input_label != input_label:
-                        continue
+                    if inst.is_midi:
+                        continue  # any analog one could be on any input
                     for note in effective_tuning(inst):
                         if note not in tuning:
                             tuning.append(note)
@@ -6953,13 +6926,21 @@ class LocalBackend(Backend):
         return frames, source
 
     def latency_status(self) -> list[dict]:
-        """For each input label (analog), its device's latency for the
+        """For each real input of the interface, its latency for the
         current sample rate/buffer: {"label", "device", "measured": entry or
         None}. What the Recording Devices page shows."""
         from .take_alignment import measurement_for
         config = self.get_config()
         out = []
-        for il in config.input_labels:
+        try:
+            import sounddevice as sd
+            from .audio.devices import recording_inputs
+            inputs = recording_inputs(sd, config)
+        except Exception:  # noqa: BLE001 — no PortAudio: listed as set, unmeasurable
+            inputs = []
+        if not inputs and config.recording_device:
+            inputs = [config.resolve_input("Input 1")]
+        for il in inputs:
             out.append({
                 "label": il.label, "device": il.device, "channel": il.channel,
                 "measured": measurement_for(self._config_path, il.device, config.output_device,
@@ -6980,7 +6961,7 @@ class LocalBackend(Backend):
         config = self.get_config()
         il = config.resolve_input(input_label)
         if il is None:
-            raise BackendError(f"Input label '{input_label}' not found.")
+            raise BackendError("No audio interface is set to record from: choose one in Recording Devices.")
         with self._record_lock:
             if any(a is not None for a in (
                 self._active_session, self._active_video_check, self._active_latency_test,
