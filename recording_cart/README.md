@@ -34,7 +34,7 @@ The **cable dock** is the "holder" for the two cables that go into the laptop. E
 
 ## Measure these first
 
-The 4i4's size is measured (7 1/8 × 4 1/2 × 2 1/4 in = 181 × 114.3 × 57.2 mm, set as `IF_W`, `IF_D`, `IF_H`) and the rails are sized around it. The rest are still estimates: check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
+The 4th gen 4i4's body is measured (7 1/8 × 4 1/2 × 2.24 in = 181 × 114.3 × 56.9 mm, height without the feet; set as `IF_W`, `IF_D`, `IF_H`) and the rails are sized around it. The rest are still estimates: check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
 
 | Measure | Constant | Default | Why |
 |---|---|---|---|
