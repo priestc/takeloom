@@ -106,7 +106,7 @@ pip install manifold3d trimesh numpy matplotlib pyrender
 ```
 
 ```bash
-cd recording_cart/src && python3 recording_cart.py && python3 render_cart.py
+cd recording_cart/src && python3 recording_cart.py && python3 export_glb.py && python3 render_cart.py
 ```
 
-`recording_cart.py` writes the STLs. `render_cart.py` writes the images and checks that no two parts overlap. On a headless Linux box, prefix it with `PYOPENGL_PLATFORM=egl`.
+`recording_cart.py` writes the STLs. `export_glb.py` writes `images/cart.glb`, the whole cart as one coloured 3D model you can open in any glTF viewer. `render_cart.py` writes the images and checks that no two parts overlap. On a headless Linux box, prefix it with `PYOPENGL_PLATFORM=egl`.
