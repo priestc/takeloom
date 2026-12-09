@@ -13,7 +13,8 @@ Wood (18 mm / 3/4" plywood, cut list in ../README.md):
 
 3D-printed (PETG, STLs in ../stl/):
   interface_rail (L + R) - C-channels screwed under the top's front edge. The Scarlett 4i4
-                           slides in from the front and hangs like a drawer, knobs facing you.
+                           slides in from the front on its rubber feet and hangs like a drawer,
+                           knobs facing you.
   headphone_hook         - screws to the right side, next to the 4i4's headphone jack
   cable_dock             - screws to the top at the right edge. Holds the 4i4 USB cable and
                            the laptop power cable just behind their plugs, at the laptop's
@@ -62,6 +63,10 @@ IF_CLR = 0.8                            # side clearance in the rails
 IF_TOP_CLR = 1.0                        # gap between the 4i4's top and the rail flanges
 IF_X0 = W / 2 - IF_W / 2                # centred under the top
 IF_FRONT_Y = 0.0                        # front panel flush with the top's front edge
+# four round rubber feet, one per corner (from photos: ~16 mm across, edges 4-6 mm in from the sides)
+FOOT_D = 16.0
+FOOT_INSET = 13.0                       # foot centre in from the side and front/back edges
+FOOT_H = 4.0                            # measure; too tall only adds play, too short won't fit
 
 # ---------------- printed-part common ----------------
 SCREW_HOLE = 4.6          # #8 / 4 mm wood screw clearance
@@ -72,12 +77,12 @@ RAIL_WEB = 4.0
 RAIL_FLANGE_T = 5.0
 RAIL_FLANGE_W = 18.0      # flange reaching in over the 4i4, screws go up through it
 RAIL_LEDGE_T = 4.0
-RAIL_LEDGE_W = 10.0       # ledge under the 4i4's side edge
-RAIL_Y0 = 20.0            # rail starts this far back from the front edge
+RAIL_LEDGE_W = 26.0       # ledge the 4i4's feet stand on: reaches past the feet's inner edges
+RAIL_Y0 = 0.0             # rail starts at the front edge, so the front feet are carried too
 RAIL_STOP = 4.0           # rear stop wall
-RAIL_STOP_H = 16.0
+RAIL_STOP_H = FOOT_H + 12.0
 RAIL_LEN = IF_D - RAIL_Y0 + RAIL_STOP
-RAIL_H = RAIL_LEDGE_T + IF_H + IF_TOP_CLR + RAIL_FLANGE_T
+RAIL_H = RAIL_LEDGE_T + FOOT_H + IF_H + IF_TOP_CLR + RAIL_FLANGE_T
 
 # headphone hook
 HP_ARM = 75.0             # how far the hook sticks out from the side
@@ -267,10 +272,17 @@ def context():
                     Manifold.cylinder(26, 37.5, 37.5, SEG).rotate([90, 0, 0]).translate([x, y + 13, 37.5])]
     parts["casters"] = _union(cas)
     if_z1 = TOP_Z0 - RAIL_FLANGE_T - IF_TOP_CLR
-    parts["scarlett"] = box(IF_X0, IF_X0 + IF_W, IF_FRONT_Y, IF_FRONT_Y + IF_D, if_z1 - IF_H, if_z1)
-    knobs = [Manifold.cylinder(10, r, r, 32).rotate([90, 0, 0]).translate([IF_X0 + kx, IF_FRONT_Y, if_z1 - IF_H / 2])
-             for kx, r in ((28, 11), (62, 8), (110, 8), (150, 8))]
-    parts["scarlett_knobs"] = _union(knobs)
+    if_z0 = if_z1 - IF_H
+    feet = [cyl_z(x, y, if_z0 - FOOT_H, FOOT_H + 0.01, FOOT_D, 32)
+            for x in (IF_X0 + FOOT_INSET, IF_X0 + IF_W - FOOT_INSET)
+            for y in (IF_FRONT_Y + FOOT_INSET, IF_FRONT_Y + IF_D - FOOT_INSET)]
+    parts["scarlett"] = box(IF_X0, IF_X0 + IF_W, IF_FRONT_Y, IF_FRONT_Y + IF_D, if_z0, if_z1)
+    # front panel, from photos (x from the left edge, z from the bottom): gain knobs over combo
+    # jacks for inputs 1 and 2, the big Output knob, headphone knob over the headphone jack
+    fp = [(14, 40, 7), (14, 20, 10), (46, 40, 7), (46, 20, 10), (122, 30, 17), (164, 40, 6), (164, 18, 6)]
+    knobs = [Manifold.cylinder(12 if r != 10 else 2, r, r, 32).rotate([90, 0, 0])
+             .translate([IF_X0 + kx, IF_FRONT_Y + 0.01, if_z0 + kz]) for kx, kz, r in fp]
+    parts["scarlett_knobs"] = _union(knobs + feet)
     # Framework 13 (297 x 229 mm), plugged into the dock, lid open
     lx1 = W - DOCK_L - 25
     lid = Manifold.cube([297, 5, 229]).rotate([-18, 0, 0]).translate([lx1 - 297, 269 - 5, TOP_Z + 10])

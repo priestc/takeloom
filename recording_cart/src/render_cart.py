@@ -80,7 +80,8 @@ def checks():
     solid = {k: m for k, m in rc.wood().items()}
     solid.update(rc.printed())
     ctx = rc.context()
-    solid.update({k: ctx[k] for k in ("scarlett", "power_bar", "casters", "laptop")})
+    solid.update({k: ctx[k] for k in ("power_bar", "casters", "laptop")})
+    solid["scarlett"] = ctx["scarlett"] + ctx["scarlett_knobs"]   # body with its feet and knobs
     names = list(solid)
     bad = []
     for i in range(len(names)):
@@ -90,11 +91,14 @@ def checks():
                 bad.append((names[i], names[j], v))
     for a, b, v in bad:
         print(f"  OVERLAP {a} / {b}: {v:.0f} mm3")
-    # the 4i4 rests on the ledges and clears the flanges
-    if_z0 = rc.TOP_Z0 - rc.RAIL_FLANGE_T - rc.IF_TOP_CLR - rc.IF_H
+    # the 4i4 stands on the ledges by its feet and clears the flanges
+    feet_z = rc.TOP_Z0 - rc.RAIL_FLANGE_T - rc.IF_TOP_CLR - rc.IF_H - rc.FOOT_H
     ledge_top = rc.TOP_Z0 - rc.RAIL_H + rc.RAIL_LEDGE_T
-    print(f"  4i4 bottom {if_z0:.1f}, ledge top {ledge_top:.1f}  ({'ok' if abs(if_z0 - ledge_top) < 0.01 else 'MISMATCH'})")
-    print(f"  4i4 hangs {rc.TOP_Z0 - if_z0:.0f} mm under the top; {if_z0 - rc.RAIL_LEDGE_T - rc.SHELF_Z1:.0f} mm above the cable shelf")
+    print(f"  4i4 feet bottom {feet_z:.1f}, ledge top {ledge_top:.1f}  ({'ok' if abs(feet_z - ledge_top) < 0.01 else 'MISMATCH'})")
+    reach = rc.IF_CLR + rc.RAIL_LEDGE_W - (rc.FOOT_INSET + rc.FOOT_D / 2)
+    print(f"  ledge reaches {reach:.1f} mm past the feet's inner edges ({'ok' if reach > 2 else 'TOO NARROW'})")
+    print(f"  4i4 hangs {rc.TOP_Z0 - ledge_top + rc.RAIL_LEDGE_T:.0f} mm under the top; "
+          f"{ledge_top - rc.RAIL_LEDGE_T - rc.SHELF_Z1:.0f} mm above the cable shelf")
     print(f"  overall: {rc.W + rc.TOP_OVERHANG_L:.0f} W x {rc.W:.0f} D x {rc.TOP_Z:.0f} H mm; side panels {rc.SIDE_H:.0f} tall")
     return not bad
 

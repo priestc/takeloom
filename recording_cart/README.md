@@ -21,7 +21,7 @@ It's built for function, not looks. It's an open-front box of 18 mm plywood on f
 ![Cart from the back](images/cart_back.png)
 
 - **Top.** The laptop sits on it. A 60 mm desk grommet near the right rear corner brings the 4i4 USB cable and the laptop power cable up from the cable shelf.
-- **Interface bay** (between the top and the cable shelf). The 4i4 slides into two printed rails from the front until it hits their rear stops. Its front panel ends up flush with the top's front edge. Its rear jacks face into the bay, which has ~270 mm behind the 4i4 for cable bends, coils and the laptop charger brick.
+- **Interface bay** (between the top and the cable shelf). The 4i4 slides into two printed rails from the front until it hits their rear stops. It stands on its four rubber feet on the rails' ledges: the feet are only 4–6 mm in from the sides, so the ledges are 26 mm wide and run the full depth, carrying the front feet too. The rubber grips the ledges, so a tug on the rear cables won't pull it out. Its front panel ends up flush with the top's front edge. Its rear jacks face into the bay, which has ~270 mm behind the 4i4 for cable bends, coils and the laptop charger brick.
 - **Cable shelf.** There's a 40 mm gap between the shelf and the back panel, so cables can drop to the floor space below without a hole.
 - **Back.** The power bar drops into two J-clips. Plugs go in from outside and their cords loop through the 60 mm hole just above the cable shelf. The bar's own cord hangs down to the wall outlet. To unplug everything, lift the bar off its clips.
 - **Lower bay.** Open storage, e.g. mic stand base, cables, a case. Heavy things here make the cart steadier.
@@ -34,11 +34,11 @@ The **cable dock** is the "holder" for the two cables that go into the laptop. E
 
 ## Measure these first
 
-The 4th gen 4i4's body is measured (7 1/8 × 4 1/2 × 2.24 in = 181 × 114.3 × 56.9 mm, height without the feet; set as `IF_W`, `IF_D`, `IF_H`) and the rails are sized around it. The rest are still estimates: check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
+The 4th gen 4i4's body is measured (7 1/8 × 4 1/2 × 2.24 in = 181 × 114.3 × 56.9 mm, height without the feet; set as `IF_W`, `IF_D`, `IF_H`). Its feet are ~16 mm round, one per corner, about 13 mm in from each edge (`FOOT_D`, `FOOT_INSET`, judged from photos) and the rails are sized around it. The rest are still estimates: check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
 
 | Measure | Constant | Default | Why |
 |---|---|---|---|
-| Where the 4i4's feet are | `RAIL_LEDGE_W` | 10 mm | The ledges slide under the 4i4's side edges. Feet inside that 10 mm will hit them, so narrow the ledge or move the feet. |
+| Height of the 4i4's rubber feet | `FOOT_H` | 4 mm | The rails leave room for the body plus its feet. Feet shorter than 4 mm just leave a little vertical play, and gravity keeps the 4i4 seated either way. Feet taller than 4 mm won't fit. |
 | USB cable and power cable diameter (calipers, just behind the plug) | `CABLE_D` | 4.5, 5.0 mm | The dock slots snap around them. |
 | Height of the laptop's USB-C port centre above the desk | `CABLE_Z` | 7.5 mm | Puts the parked plugs level with the port. |
 | Power bar thickness × height | `BAR_T`, `BAR_H` | 38 × 45 mm | Clip size. If the bar has keyhole slots on its back, skip the clips and hang it on two screws. |
@@ -81,7 +81,7 @@ STLs are in [`stl/`](stl/), already in print orientation. None needs supports.
 
 | Part | Qty | Orientation |
 |---|---|---|
-| `interface_rail_right.stl`, `interface_rail_left.stl` | 1 each | Standing on its front end (98 mm tall) |
+| `interface_rail_right.stl`, `interface_rail_left.stl` | 1 each | Standing on its front end (118 mm tall) |
 | `headphone_hook.stl` | 1 | On its side |
 | `cable_dock.stl` | 1 | As used, flat |
 | `power_bar_clip.stl` | 2 | On its side |
