@@ -17,7 +17,7 @@ IMG = os.path.join(HERE, "..", "images")
 WOOD = "#c9a26b"
 PRINT = "#c0442f"
 CTX = {"casters": "#3a3a3a", "scarlett": "#a3202c", "scarlett_knobs": "#222222", "laptop": "#b9bcc0",
-       "power_bar": "#e8e4da", "headphones": "#2b2b2b"}
+       "power_bar": "#1e1e1e", "outlets": "#f2c12e", "headphones": "#2b2b2b"}
 _RND = None
 
 
@@ -49,7 +49,7 @@ def figure(parts, path, elev=20, azim=-60, title=None, size=(1000, 900), zoom=1.
     d = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
     up = (0, 0, 1) if abs(elev) < 85 else (0, 1, 0)
     eye = c + d * r / np.tan(np.radians(11)) / zoom
-    scene.add(pyrender.PerspectiveCamera(yfov=np.radians(22), aspectRatio=size[0] / size[1]), pose=_look_at(eye, c, up))
+    scene.add(pyrender.PerspectiveCamera(yfov=np.radians(22), aspectRatio=size[0] / size[1], znear=50.0, zfar=20000.0), pose=_look_at(eye, c, up))
     for de, da, inten in ((35, -40, 2.2), (10, 120, 1.0), (-50, 30, 0.6)):
         ee, aa = np.radians(elev + de), np.radians(azim + da)
         ld = np.array([np.cos(ee) * np.cos(aa), np.cos(ee) * np.sin(aa), np.sin(ee)])
@@ -80,7 +80,8 @@ def checks():
     solid = {k: m for k, m in rc.wood().items()}
     solid.update(rc.printed())
     ctx = rc.context()
-    solid.update({k: ctx[k] for k in ("power_bar", "casters", "laptop")})
+    solid.update({k: ctx[k] for k in ("casters", "laptop")})
+    solid["power_bar"] = ctx["power_bar"] + ctx["outlets"]   # strip with its outlets
     solid["scarlett"] = ctx["scarlett"] + ctx["scarlett_knobs"]   # body with its feet and knobs
     names = list(solid)
     bad = []
@@ -109,16 +110,16 @@ def main():
     ok = checks()
     print("  all clear" if ok else "  FAILED")
     figure(everything(), os.path.join(IMG, "cart_front.png"), elev=18, azim=-62, title="Front: 4i4 under the top, headphone hook on the right")
-    figure(everything(), os.path.join(IMG, "cart_back.png"), elev=18, azim=125, title="Back: power bar on clips, cable holes")
+    figure(everything(), os.path.join(IMG, "cart_back.png"), elev=18, azim=125, title="Back: power strip on its own tabs, cord slot above it")
     figure(everything(context=False), os.path.join(IMG, "cart_bare.png"), elev=22, azim=-55, title="Just the build: plywood + printed parts")
     # close-ups
     top = {k: v for k, v in everything().items() if k in ("top", "side_right", "cable_dock", "laptop", "headphone_hook", "headphones")}
-    clip = rc.box(250, 500, 120, 360, 600, 760)
+    clip = rc.box(rc.W - 200, rc.W + 50, 120, rc.W - 90, 600, 760)
     top = {k: (m ^ clip, c) for k, (m, c) in top.items() if not (m ^ clip).is_empty()}
     figure(top, os.path.join(IMG, "cable_dock_in_place.png"), elev=35, azim=-25, title="Cable dock beside the laptop's ports")
     bay = {k: v for k, v in everything().items() if k in ("top", "side_left", "side_right", "cable_shelf", "interface_rail_left",
                                                           "interface_rail_right", "scarlett", "scarlett_knobs", "back")}
-    clip = rc.box(-80, 460, -20, 460, rc.SHELF_Z0, rc.TOP_Z)
+    clip = rc.box(-80, rc.W + 10, -20, rc.W + 10, rc.SHELF_Z0, rc.TOP_Z)
     bay = {k: (m ^ clip, c) for k, (m, c) in bay.items() if not (m ^ clip).is_empty()}
     figure(bay, os.path.join(IMG, "interface_bay.png"), elev=-12, azim=-70, title="The 4i4 slides into the rails from the front", size=(1100, 600), zoom=1.5)
     # printed parts laid out as printed

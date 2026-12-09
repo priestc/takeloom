@@ -17,7 +17,7 @@ import recording_cart as rc
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"wood": "#c9a26b", "printed": "#c0442f"}
 GEAR = {"casters": "#3a3a3a", "scarlett": "#a3202c", "scarlett_knobs": "#222222", "laptop": "#b9bcc0",
-        "power_bar": "#e8e4da", "headphones": "#2b2b2b"}
+        "power_bar": "#1e1e1e", "outlets": "#f2c12e", "headphones": "#2b2b2b"}
 Z_UP_TO_Y_UP = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], float)   # (x, y, z) -> (x, z, -y)
 
 
