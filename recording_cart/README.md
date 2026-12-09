@@ -1,0 +1,113 @@
+# Recording Cart
+
+A rolling plywood box that carries the laptop at seated desk height, with the Scarlett 4i4 hanging under the top like a drawer. It replaces the wire side table: cables get their own shelf, the power bar moves to the back, and the headphones and laptop cables each get a fixed place.
+
+It's built for function, not looks. It's an open-front box of 18 mm plywood on four locking casters. Five small PETG parts handle the mounting.
+
+![Cart from the front](images/cart_front.png)
+
+| | |
+|---|---|
+| Footprint | 450 × 450 mm square (box and casters) |
+| Top | 525 × 450 mm, **700 mm** off the floor. It overhangs the left side by 75 mm so the mic boom arm can clamp on |
+| 4i4 | Hangs under the top's front edge, knobs facing you, ~650 mm off the floor |
+| Cable shelf | 140 mm below the top. Chargers and spare cable go here |
+| Power bar | Outside the back, on two clips |
+| Headphones | Hook on the right side, next to the 4i4's headphone jack |
+| Laptop cables | A dock on the top's right edge holds the 4i4 USB and power cable ends at port height |
+
+## Layout
+
+![Cart from the back](images/cart_back.png)
+
+- **Top.** The laptop sits on it. A 60 mm desk grommet near the right rear corner brings the 4i4 USB cable and the laptop power cable up from the cable shelf.
+- **Interface bay** (between the top and the cable shelf). The 4i4 slides into two printed rails from the front until it hits their rear stops. Its front panel ends up flush with the top's front edge. Its rear jacks face into the bay, which has ~270 mm behind the 4i4 for cable bends, coils and the laptop charger brick.
+- **Cable shelf.** There's a 40 mm gap between the shelf and the back panel, so cables can drop to the floor space below without a hole.
+- **Back.** The power bar drops into two J-clips. Plugs go in from outside and their cords loop through the 60 mm hole just above the cable shelf. The bar's own cord hangs down to the wall outlet. To unplug everything, lift the bar off its clips.
+- **Lower bay.** Open storage, e.g. mic stand base, cables, a case. Heavy things here make the cart steadier.
+
+![The 4i4 slides into the rails](images/interface_bay.png)
+
+![Cable dock next to the laptop](images/cable_dock_in_place.png)
+
+The **cable dock** is the "holder" for the two cables that go into the laptop. Each cable presses down into its slot just behind the plug, so the plug sits 7.5 mm above the top, which is the height of the laptop's USB-C ports. Unplug the laptop and both plugs stay parked right where they were. To plug back in, slide the laptop up against them. Screw the dock down where the laptop's ports land: front to back on the top's right edge, as drawn, or on the left edge if you'd rather plug in on that side.
+
+## Measure these first
+
+I worked from published dimensions, which disagree with each other. Check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
+
+| Measure | Constant | Default | Why |
+|---|---|---|---|
+| 4i4 body width × depth × height (without knobs) | `IF_W`, `IF_D`, `IF_H` | 180 × 120 × 47.5 mm | The rails are sized around it. Width and height matter most. |
+| Where the 4i4's feet are | `RAIL_LEDGE_W` | 10 mm | The ledges slide under the 4i4's side edges. Feet inside that 10 mm will hit them, so narrow the ledge or move the feet. |
+| USB cable and power cable diameter (calipers, just behind the plug) | `CABLE_D` | 4.5, 5.0 mm | The dock slots snap around them. |
+| Height of the laptop's USB-C port centre above the desk | `CABLE_Z` | 7.5 mm | Puts the parked plugs level with the port. |
+| Power bar thickness × height | `BAR_T`, `BAR_H` | 38 × 45 mm | Clip size. If the bar has keyhole slots on its back, skip the clips and hang it on two screws. |
+| Your casters' overall height | `CASTER_H` | 100 mm | Sets the side panel height so the top lands at 700 mm. |
+| Your plywood's real thickness | `T` | 18 mm | Changes the back and shelf widths. |
+
+If 700 mm turns out wrong at your chair, change `TOP_Z`. The side panels and back follow it.
+
+## Cut list (18 mm plywood)
+
+| Part | Qty | Size (mm) | Notes |
+|---|---|---|---|
+| Top | 1 | 525 × 450 | 60 mm hole for a desk grommet, centred 60 mm from the right edge and 90 mm from the back edge |
+| Bottom | 1 | 450 × 450 | |
+| Side | 2 | 450 (deep) × 564 (tall) | |
+| Back | 1 | 414 × 564 | 60 mm hole, centred across the width, centre 100 mm below the top edge |
+| Cable shelf | 1 | 414 × 392 | |
+
+Everything fits on one 4 × 8 ft sheet with a lot left over. Most stores will rip the sheet into 450 mm strips for you, which leaves only crosscuts.
+
+## Shopping list
+
+| Qty | Item | Notes |
+|---|---|---|
+| 1 | 18 mm (3/4") plywood | See cut list |
+| 4 | 3" (75 mm) swivel casters **with brakes**, plate mount | ~100 mm overall. Locking all four keeps the cart from creeping while you play. |
+| 16 | Caster screws, #12 × 5/8" pan head | Or what the casters specify. Keep them under 18 mm so they don't come through the bottom. |
+| ~30 | #8 × 1-1/2" (4 × 40 mm) wood screws + wood glue | For the box |
+| 10 | #8 × 5/8" (4 × 16 mm) **flat-head** wood screws | Rails (4), headphone hook (2), power bar clips (4) |
+| 2 | #8 × 1" (4 × 25 mm) flat-head wood screws | Cable dock |
+| 1 | 60 mm (2-3/8") desk grommet | Optional. A bare sanded hole works too. |
+| — | Velcro cable ties | For the cable shelf |
+| — | PETG filament | ~200 g for all printed parts |
+
+## Printed parts
+
+![Printed parts in print orientation](images/printed_parts.png)
+
+STLs are in [`stl/`](stl/), already in print orientation. None needs supports.
+
+| Part | Qty | Orientation |
+|---|---|---|
+| `interface_rail_right.stl`, `interface_rail_left.stl` | 1 each | Standing on its front end (104 mm tall) |
+| `headphone_hook.stl` | 1 | On its side |
+| `cable_dock.stl` | 1 | As used, flat |
+| `power_bar_clip.stl` | 2 | On its side |
+
+Use PETG with 4 walls and 30% infill. The headphone hook and rails carry load across their layer lines, so don't cut back the walls.
+
+## Build order
+
+1. Cut the panels and the two 60 mm holes.
+2. Glue and screw the sides onto the bottom, then the back between the sides. Before the glue sets, check that the box is square by measuring both diagonals.
+3. Fit the cable shelf with its top face 140 mm below the sides' top edges, front flush and 40 mm clear of the back. Glue it and screw it in through the sides.
+4. Screw the top on from above (countersink the screws), flush at the right, front and back, overhanging 75 mm on the left.
+5. Turn the box over and screw the casters to the bottom, centred 45 mm in from each edge.
+6. Interface rails: slide both rails onto the 4i4 and set it under the top, front panel flush with the front edge and centred. Then screw the flanges up into the top. Fitting the rails around the 4i4 gets the spacing right without measuring.
+7. Headphone hook on the right side, its arm ~70 mm below the top surface, near the front. Power bar clips on the back, under the hole. Cable dock on the top where the laptop's ports land.
+8. Run the 4i4 USB cable and the laptop power cable up through the grommet into the dock. Coil the slack on the cable shelf with velcro ties.
+
+## Regenerating
+
+```bash
+pip install manifold3d trimesh numpy matplotlib pyrender
+```
+
+```bash
+cd recording_cart/src && python3 recording_cart.py && python3 render_cart.py
+```
+
+`recording_cart.py` writes the STLs. `render_cart.py` writes the images and checks that no two parts overlap. On a headless Linux box, prefix it with `PYOPENGL_PLATFORM=egl`.

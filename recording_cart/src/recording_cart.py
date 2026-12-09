@@ -1,0 +1,330 @@
+"""
+Audio recording cart: a plywood box on locking casters that carries the laptop on top.
+
+Wood (18 mm / 3/4" plywood, cut list in ../README.md):
+  bottom        - full 450 x 450 square, the casters screw to its underside
+  side (x2)     - stand on the bottom, full depth
+  back          - between the sides; the power bar mounts on its outside face
+  cable_shelf   - between the sides, 140 mm under the top: the cable bay. A 40 mm gap
+                  behind it lets cables drop to the open space below
+  top           - laptop surface, 700 mm off the floor (desk height when seated).
+                  Overhangs the left side by 75 mm so a mic boom arm can clamp on.
+                  A 60 mm desk grommet near the right rear brings cables up.
+
+3D-printed (PETG, STLs in ../stl/):
+  interface_rail (L + R) - C-channels screwed under the top's front edge. The Scarlett 4i4
+                           slides in from the front and hangs like a drawer, knobs facing you.
+  headphone_hook         - screws to the right side, next to the 4i4's headphone jack
+  cable_dock             - screws to the top at the right edge. Holds the 4i4 USB cable and
+                           the laptop power cable just behind their plugs, at the laptop's
+                           port height, so they stay put when unplugged and plugging in is a
+                           2 cm push.
+  power_bar_clip (x2)    - J-hooks on the back that the power bar drops into
+
+Frame: x across the cart (0 = outside of the left side), y front -> back (0 = front edge),
+z up from the floor. Units mm.
+
+    pip install manifold3d trimesh numpy
+    python3 recording_cart.py      # writes STLs to ../stl/
+"""
+import math
+import os
+
+import numpy as np
+from manifold3d import Manifold, CrossSection, OpType, JoinType
+
+# ---------------- cart ----------------
+W = 450.0                 # square footprint of the box (sides, bottom)
+T = 18.0                  # plywood thickness (3/4" ply is ~18-19 mm; set to what you buy)
+CASTER_H = 100.0          # 3" caster overall height, floor to mounting plate
+CASTER_INSET = 45.0       # caster centre in from each edge of the bottom
+TOP_Z = 700.0             # top surface height off the floor
+TOP_OVERHANG_L = 75.0     # top overhangs the left side by this much (boom arm clamp)
+SHELF_DROP = 140.0        # top underside -> cable shelf top
+SHELF_GAP = 40.0          # gap between the cable shelf and the back panel (cable drop)
+GROMMET_D = 60.0          # standard desk grommet hole
+TOP_GROMMET = (390.0, 360.0)        # (x, y) of the grommet in the top
+BACK_HOLE_D = 60.0
+BACK_HOLE_X = W / 2
+
+BOTTOM_Z0 = CASTER_H
+SIDE_Z0 = BOTTOM_Z0 + T
+TOP_Z0 = TOP_Z - T
+SIDE_H = TOP_Z0 - SIDE_Z0
+SHELF_Z1 = TOP_Z0 - SHELF_DROP
+SHELF_Z0 = SHELF_Z1 - T
+SHELF_D = W - T - SHELF_GAP
+BACK_HOLE_Z = SHELF_Z1 + 10 + BACK_HOLE_D / 2
+
+# ---------------- Scarlett 4i4 (4th gen) - measure yours ----------------
+IF_W, IF_D, IF_H = 180.0, 120.0, 47.5   # body only, without knobs or feet
+IF_CLR = 0.8                            # side clearance in the rails
+IF_TOP_CLR = 1.0                        # gap between the 4i4's top and the rail flanges
+IF_X0 = W / 2 - IF_W / 2                # centred under the top
+IF_FRONT_Y = 0.0                        # front panel flush with the top's front edge
+
+# ---------------- printed-part common ----------------
+SCREW_HOLE = 4.6          # #8 / 4 mm wood screw clearance
+CSK_D = 9.4               # countersink diameter (90 deg)
+
+# interface rail
+RAIL_WEB = 4.0
+RAIL_FLANGE_T = 5.0
+RAIL_FLANGE_W = 18.0      # flange reaching in over the 4i4, screws go up through it
+RAIL_LEDGE_T = 4.0
+RAIL_LEDGE_W = 10.0       # ledge under the 4i4's side edge
+RAIL_Y0 = 20.0            # rail starts this far back from the front edge
+RAIL_STOP = 4.0           # rear stop wall
+RAIL_STOP_H = 16.0
+RAIL_LEN = IF_D - RAIL_Y0 + RAIL_STOP
+RAIL_H = RAIL_LEDGE_T + IF_H + IF_TOP_CLR + RAIL_FLANGE_T
+
+# headphone hook
+HP_ARM = 75.0             # how far the hook sticks out from the side
+HP_W = 40.0               # width of the arm (headband rests on it)
+HP_PLATE_T = 6.0
+HP_PLATE_H = 70.0
+HP_ARM_T = 10.0
+HP_LIP = 16.0
+HP_ARM_Z = TOP_Z0 - 50.0  # arm height on the right side
+HP_Y = 75.0               # arm centre, front -> back
+
+# cable dock
+CABLE_D = (4.5, 5.0)      # 4i4 USB cable, laptop power cable - measure yours
+CABLE_Z = 7.5             # cable centre above the top surface (laptop's USB-C port centre)
+DOCK_L = 30.0             # along the cables
+DOCK_PITCH = 30.0
+DOCK_W = DOCK_PITCH + 26.0
+DOCK_H = 16.0
+DOCK_MOUTH = 0.78         # slot mouth as a fraction of the cable diameter (snap fit)
+DOCK_Y = 190.0            # front edge of the dock
+DOCK_SLOTS_Y = (DOCK_W / 2 - DOCK_PITCH / 2, DOCK_W / 2 + DOCK_PITCH / 2)
+
+# power bar (measure yours)
+BAR_L, BAR_H, BAR_T = 290.0, 45.0, 38.0
+BAR_Z0 = SHELF_Z0 - 70.0
+CLIP_W = 30.0
+CLIP_T = 4.0
+CLIP_LIP = 15.0
+CLIP_CLR = 1.5
+
+SEG = 64
+
+
+def box(x0, x1, y0, y1, z0, z1):
+    return Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
+
+
+def cyl_z(x, y, z0, h, d, seg=SEG):
+    return Manifold.cylinder(h, d / 2, d / 2, seg).translate([x, y, z0])
+
+
+def csk_hole(length, d=SCREW_HOLE, csk=CSK_D):
+    """Countersunk screw hole along +z, head at z = length (the face it sinks into)."""
+    shank = Manifold.cylinder(length + 2, d / 2, d / 2, 32).translate([0, 0, -1])
+    cone_h = (csk - d) / 2
+    cone = Manifold.cylinder(cone_h + 0.01, d / 2, csk / 2, 32).translate([0, 0, length - cone_h])
+    head = Manifold.cylinder(2, csk / 2, csk / 2, 32).translate([0, 0, length])
+    return shank + cone + head
+
+
+def extrude_profile(pts, length):
+    """Polygon in (a, b), extruded along +c: returns a Manifold in its own (a, b, c) frame."""
+    return Manifold.extrude(CrossSection([pts]), length)
+
+
+# ---------------- wood ----------------
+def wood():
+    parts = {}
+    parts["bottom"] = box(0, W, 0, W, BOTTOM_Z0, SIDE_Z0)
+    parts["side_left"] = box(0, T, 0, W, SIDE_Z0, TOP_Z0)
+    parts["side_right"] = box(W - T, W, 0, W, SIDE_Z0, TOP_Z0)
+    back = box(T, W - T, W - T, W, SIDE_Z0, TOP_Z0)
+    hole = Manifold.cylinder(T + 2, BACK_HOLE_D / 2, BACK_HOLE_D / 2, SEG).rotate([-90, 0, 0])
+    parts["back"] = back - hole.translate([BACK_HOLE_X, W - T - 1, BACK_HOLE_Z])
+    parts["cable_shelf"] = box(T, W - T, 0, SHELF_D, SHELF_Z0, SHELF_Z1)
+    top = box(-TOP_OVERHANG_L, W, 0, W, TOP_Z0, TOP_Z)
+    parts["top"] = top - cyl_z(*TOP_GROMMET, TOP_Z0 - 1, T + 2, GROMMET_D)
+    return parts
+
+
+def cut_list():
+    """(part, width, length, qty, note)."""
+    return [
+        ("Top", W + TOP_OVERHANG_L, W, 1, f"{GROMMET_D:.0f} mm grommet hole"),
+        ("Bottom", W, W, 1, ""),
+        ("Side", W, SIDE_H, 2, "width = depth of the cart"),
+        ("Back", W - 2 * T, SIDE_H, 1, f"{BACK_HOLE_D:.0f} mm hole"),
+        ("Cable shelf", W - 2 * T, SHELF_D, 1, ""),
+    ]
+
+
+# ---------------- printed parts (each built in print orientation, z up) ----------------
+# Profiles are drawn in (a, b), extruded along c; *_in_place maps (a, b, c) into the cart frame.
+A_TO_X = lambda m, rows: m.transform(np.array([r + [0] for r in rows], float))
+
+
+def interface_rail():
+    """Right-hand rail. Prints standing on its front end, profile on the bed, no supports.
+    a = across (0 = web outer face, + toward the 4i4), b = up in use (0 = ledge bottom),
+    c = along the rail (0 = front end)."""
+    h = RAIL_H
+    w = RAIL_WEB
+    pts = [(0, 0), (w + RAIL_LEDGE_W, 0), (w + RAIL_LEDGE_W, RAIL_LEDGE_T), (w, RAIL_LEDGE_T),
+           (w, h - RAIL_FLANGE_T), (w + RAIL_FLANGE_W, h - RAIL_FLANGE_T), (w + RAIL_FLANGE_W, h), (0, h)]
+    body = extrude_profile(pts, RAIL_LEN)
+    stop = extrude_profile([(w, RAIL_LEDGE_T - 0.01), (w + RAIL_LEDGE_W, RAIL_LEDGE_T - 0.01),
+                            (w + RAIL_LEDGE_W, RAIL_LEDGE_T + RAIL_STOP_H), (w, RAIL_LEDGE_T + RAIL_STOP_H)],
+                           RAIL_STOP).translate([0, 0, RAIL_LEN - RAIL_STOP])
+    body = body + stop
+    # screws go up through the flange into the top; countersunk on the face that meets the top
+    for c in (14.0, RAIL_LEN - 24.0):
+        hole = csk_hole(RAIL_FLANGE_T).rotate([-90, 0, 0])      # axis +b, head at b = FLANGE_T
+        body = body - hole.translate([w + RAIL_FLANGE_W / 2 + 1, h - RAIL_FLANGE_T, c])
+    return body
+
+
+def rail_in_place(side):
+    """side = +1 (right) or -1 (left)."""
+    m = A_TO_X(interface_rail(), [[-1, 0, 0], [0, 0, 1], [0, 1, 0]])   # a -> -x, b -> z, c -> y
+    y, z = IF_FRONT_Y + RAIL_Y0, TOP_Z0 - RAIL_H
+    if side > 0:
+        return m.translate([IF_X0 + IF_W + IF_CLR + RAIL_WEB, y, z])
+    return m.mirror([1, 0, 0]).translate([IF_X0 - IF_CLR - RAIL_WEB, y, z])
+
+
+def headphone_hook():
+    """Prints lying on its side, profile on the bed. a = out from the cart side, b = up
+    (0 = top of the arm's root), c = along the side."""
+    p, t, L, lip = HP_PLATE_T, HP_ARM_T, HP_ARM, HP_LIP
+    lo = -HP_PLATE_H + 15
+    pts = [(0, lo), (p, lo), (p, -36), (p + 30, -t), (L - 6, -t), (L, -t + 6), (L, lip), (L - t, lip),
+           (L - t, 0), (p, 0), (p, 15), (0, 15)]
+    cs = CrossSection([pts]).offset(-2, JoinType.Round).offset(2, JoinType.Round)
+    body = Manifold.extrude(cs, HP_W)
+    for b in (lo + 10, 6.0):
+        body = body - csk_hole(p).rotate([0, 90, 0]).translate([0, b, HP_W / 2])   # axis +a
+    return body
+
+
+def hook_in_place():
+    m = A_TO_X(headphone_hook(), [[1, 0, 0], [0, 0, -1], [0, 1, 0]])   # a -> x, b -> z, c -> -y
+    return m.translate([W, HP_Y + HP_W / 2, HP_ARM_Z])
+
+
+def cable_dock():
+    """Prints as used, flat on the bed. x along the cables (0 = laptop-side face), y across,
+    z up from the top surface. Each cable presses down into its slot through a narrowed mouth."""
+    body = Manifold.cube([DOCK_L, DOCK_W, DOCK_H])
+    for y, d in zip(DOCK_SLOTS_Y, CABLE_D):
+        bore = Manifold.cylinder(DOCK_L + 2, d / 2, d / 2, 48).rotate([0, 90, 0]).translate([-1, y, CABLE_Z])
+        mouth = box(-1, DOCK_L + 1, y - d * DOCK_MOUTH / 2, y + d * DOCK_MOUTH / 2, CABLE_Z, DOCK_H + 1)
+        vee = extrude_profile([(-d * 0.9, DOCK_H + 0.01), (0, DOCK_H - d * 0.7), (d * 0.9, DOCK_H + 0.01)], DOCK_L + 2)
+        vee = A_TO_X(vee, [[0, 0, 1], [1, 0, 0], [0, 1, 0]]).translate([-1, y, 0])   # a -> y, b -> z, c -> x
+        body = body - bore - mouth - vee
+    for x in (8.0, DOCK_L - 8.0):
+        sink = DOCK_H - 5.0
+        body = body - csk_hole(sink).translate([x, DOCK_W / 2, 0]) \
+                    - Manifold.cylinder(6, CSK_D / 2, CSK_D / 2, 32).translate([x, DOCK_W / 2, sink])
+    return body
+
+
+def dock_in_place():
+    return cable_dock().translate([W - DOCK_L, DOCK_Y, TOP_Z])
+
+
+def power_bar_clip():
+    """J-hook the power bar drops into. Prints lying on its side, profile on the bed.
+    a = out from the back panel, b = up (0 = bottom of the bar), c = along the bar."""
+    t, bt = CLIP_T, BAR_T + CLIP_CLR
+    top = BAR_H + 22.0
+    pts = [(0, -t), (t + bt + t, -t), (t + bt + t, CLIP_LIP), (t + bt, CLIP_LIP), (t + bt, 0), (t, 0),
+           (t, top), (0, top)]
+    cs = CrossSection([pts]).offset(-1, JoinType.Round).offset(1, JoinType.Round)
+    body = Manifold.extrude(cs, CLIP_W)
+    for b in (BAR_H + 12.0, 12.0):
+        body = body - csk_hole(t).rotate([0, 90, 0]).translate([0, b, CLIP_W / 2])
+    return body
+
+
+def clip_in_place(x_center):
+    m = A_TO_X(power_bar_clip(), [[0, 0, 1], [1, 0, 0], [0, 1, 0]])   # a -> y, b -> z, c -> x
+    return m.translate([x_center - CLIP_W / 2, W, BAR_Z0])
+
+
+# ---------------- context (bought, not built) ----------------
+def _union(ms):
+    return Manifold.batch_boolean(ms, OpType.Add)
+
+
+def context():
+    parts = {}
+    cas = []
+    for x in (CASTER_INSET, W - CASTER_INSET):
+        for y in (CASTER_INSET, W - CASTER_INSET):
+            cas += [box(x - 32, x + 32, y - 32, y + 32, CASTER_H - 5, CASTER_H),
+                    cyl_z(x, y, CASTER_H - 32, 28, 40),
+                    Manifold.cylinder(26, 37.5, 37.5, SEG).rotate([90, 0, 0]).translate([x, y + 13, 37.5])]
+    parts["casters"] = _union(cas)
+    if_z1 = TOP_Z0 - RAIL_FLANGE_T - IF_TOP_CLR
+    parts["scarlett"] = box(IF_X0, IF_X0 + IF_W, IF_FRONT_Y, IF_FRONT_Y + IF_D, if_z1 - IF_H, if_z1)
+    knobs = [Manifold.cylinder(10, r, r, 32).rotate([90, 0, 0]).translate([IF_X0 + kx, IF_FRONT_Y, if_z1 - IF_H / 2])
+             for kx, r in ((28, 11), (62, 8), (110, 8), (150, 8))]
+    parts["scarlett_knobs"] = _union(knobs)
+    # Framework 13 (297 x 229 mm), plugged into the dock, lid open
+    lx1 = W - DOCK_L - 25
+    lid = Manifold.cube([297, 5, 229]).rotate([-18, 0, 0]).translate([lx1 - 297, 269 - 5, TOP_Z + 10])
+    parts["laptop"] = box(lx1 - 297, lx1, 40, 269, TOP_Z, TOP_Z + 10) + lid
+    parts["power_bar"] = box(W / 2 - BAR_L / 2, W / 2 + BAR_L / 2, W + CLIP_T + CLIP_CLR / 2,
+                             W + CLIP_T + BAR_T, BAR_Z0, BAR_Z0 + BAR_H)
+    # over-ear headphones on the hook: band in the y-z plane, cups either side
+    ring = Manifold.cylinder(30, 88, 88, SEG) - Manifold.cylinder(32, 80, 80, SEG).translate([0, 0, -1])
+    ring = ring - box(-100, 100, -100, 0, -1, 40)              # keep the upper half
+    band = ring.rotate([90, 0, 0]).rotate([0, 0, 90])           # arc in y-z, centred on x
+    cups = [Manifold.cylinder(32, 48, 48, SEG).rotate([90, 0, 0]).translate([0, s, -25]) for s in (-56, 88)]
+    hp = band + cups[0] + cups[1]
+    parts["headphones"] = hp.translate([W + HP_ARM - HP_ARM_T - 15, HP_Y, HP_ARM_Z - 88])
+    return parts
+
+
+def printed():
+    return {
+        "interface_rail_right": rail_in_place(+1),
+        "interface_rail_left": rail_in_place(-1),
+        "headphone_hook": hook_in_place(),
+        "cable_dock": dock_in_place(),
+        "power_bar_clip_1": clip_in_place(W / 2 - BAR_L / 2 + 40),
+        "power_bar_clip_2": clip_in_place(W / 2 + BAR_L / 2 - 40),
+    }
+
+
+def to_trimesh(m):
+    import trimesh
+    mesh = m.to_mesh()
+    return trimesh.Trimesh(vertices=np.asarray(mesh.vert_properties)[:, :3], faces=np.asarray(mesh.tri_verts), process=False)
+
+
+def print_parts():
+    """name -> (Manifold in print orientation, quantity)."""
+    return {
+        "interface_rail_right": (interface_rail(), 1),
+        "interface_rail_left": (interface_rail().mirror([1, 0, 0]), 1),
+        "headphone_hook": (headphone_hook(), 1),
+        "cable_dock": (cable_dock(), 1),
+        "power_bar_clip": (power_bar_clip(), 2),
+    }
+
+
+def main():
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stl")
+    os.makedirs(out, exist_ok=True)
+    for name, (m, qty) in print_parts().items():
+        lo = np.array(m.bounding_box()[:3])
+        m = m.translate((-lo).tolist())
+        to_trimesh(m).export(os.path.join(out, f"{name}.stl"))
+        hi = np.array(m.bounding_box()[3:])
+        print(f"{name:24s} x{qty}  {hi[0]:6.1f} x {hi[1]:6.1f} x {hi[2]:6.1f} mm  vol {m.volume() / 1000:6.1f} cm3")
+
+
+if __name__ == "__main__":
+    main()
