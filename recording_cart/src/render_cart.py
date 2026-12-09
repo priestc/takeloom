@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = os.path.join(HERE, "..", "images")
 WOOD = "#c9a26b"
 PRINT = "#c0442f"
-CTX = {"casters": "#3a3a3a", "scarlett": "#a3202c", "scarlett_knobs": "#222222", "laptop": "#b9bcc0",
+CTX = {"casters": "#3a3a3a", "boom_clamp": "#1f1f1f", "scarlett": "#a3202c", "scarlett_knobs": "#222222", "laptop": "#b9bcc0",
        "power_bar": "#1e1e1e", "outlets": "#f2c12e", "headphones": "#2b2b2b"}
 _RND = None
 
@@ -80,7 +80,7 @@ def checks():
     solid = {k: m for k, m in rc.wood().items()}
     solid.update(rc.printed())
     ctx = rc.context()
-    solid.update({k: ctx[k] for k in ("casters", "laptop")})
+    solid.update({k: ctx[k] for k in ("casters", "laptop", "boom_clamp")})
     solid["power_bar"] = ctx["power_bar"] + ctx["outlets"]   # strip with its outlets
     solid["scarlett"] = ctx["scarlett"] + ctx["scarlett_knobs"]   # body with its feet and knobs
     names = list(solid)
@@ -100,7 +100,7 @@ def checks():
     print(f"  ledge reaches {reach:.1f} mm past the feet's inner edges ({'ok' if reach > 2 else 'TOO NARROW'})")
     print(f"  4i4 hangs {rc.TOP_Z0 - ledge_top + rc.RAIL_LEDGE_T:.0f} mm under the top; "
           f"{ledge_top - rc.RAIL_LEDGE_T - rc.SHELF_Z1:.0f} mm above the cable shelf")
-    print(f"  overall: {rc.W + rc.TOP_OVERHANG_L:.0f} W x {rc.W:.0f} D x {rc.TOP_Z:.0f} H mm; side panels {rc.SIDE_H:.0f} tall")
+    print(f"  overall: {rc.W:.0f} W x {rc.W:.0f} D x {rc.TOP_Z:.0f} H mm; side panels {rc.SIDE_H:.0f} tall")
     return not bad
 
 
@@ -122,6 +122,13 @@ def main():
     clip = rc.box(-80, rc.W + 10, -20, rc.W + 10, rc.SHELF_Z0, rc.TOP_Z)
     bay = {k: (m ^ clip, c) for k, (m, c) in bay.items() if not (m ^ clip).is_empty()}
     figure(bay, os.path.join(IMG, "interface_bay.png"), elev=-12, azim=-70, title="The 4i4 slides into the rails from the front", size=(1100, 600), zoom=1.5)
+    # left side: boom clamp notch and mic cable hole
+    near = {k: v for k, v in everything().items() if k in ("top", "side_left", "back", "cable_shelf", "boom_clamp", "bottom")}
+    clip = rc.box(-120, rc.W + 10, rc.CLAMP_Y - 200, rc.W + 10, rc.SHELF_Z0 - 60, rc.TOP_Z + 260)
+    near = {k: (m ^ clip, c) for k, (m, c) in near.items() if not (m ^ clip).is_empty()}
+    figure(near, os.path.join(IMG, "boom_clamp_notch.png"), elev=12, azim=200, title="Left side: clamp notch and mic cable hole", zoom=1.0)
+    no_clamp = {k: v for k, v in near.items() if k != "boom_clamp"}
+    figure(no_clamp, os.path.join(IMG, "boom_clamp_notch_empty.png"), elev=12, azim=200, title="Same, without the clamp", zoom=1.0)
     # printed parts laid out as printed
     layout, x = {}, 0.0
     for name, (m, qty) in rc.print_parts().items():

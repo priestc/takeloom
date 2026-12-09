@@ -41,7 +41,15 @@ T = 18.0                  # plywood thickness (3/4" ply is ~18-19 mm; set to wha
 CASTER_H = 100.0          # 3" caster overall height, floor to mounting plate
 CASTER_INSET = 45.0       # caster centre in from each edge of the bottom
 TOP_Z = 700.0             # top surface height off the floor
-TOP_OVERHANG_L = 75.0     # top overhangs the left side by this much (boom arm clamp)
+# mic boom arm: its C-clamp grips the top's left edge. The top is flush, so the left side has a
+# notch under the top for the clamp's lower jaw and screw, and a hole beside it for the mic cable.
+CLAMP_Y = W - 120.0       # clamp centre, front -> back (toward the rear, out of the way)
+CLAMP_W = 66.0            # clamp width along the edge (from photo, ~2.6 in)
+CLAMP_OUT = 66.0          # how far the clamp's spine stands off the side
+NOTCH_W = CLAMP_W + 24.0  # notch in the left side, front -> back
+NOTCH_H = 110.0           # notch depth below the top's underside: clears the clamp screw's knob
+CABLE_HOLE_W, CABLE_HOLE_H = 32.0, 60.0   # rounded slot, big enough to pass an XLR plug
+CABLE_HOLE_Y = CLAMP_Y - NOTCH_W / 2 - 15.0 - CABLE_HOLE_W / 2   # just in front of the notch
 SHELF_DROP = 140.0        # top underside -> cable shelf top
 SHELF_GAP = 40.0          # gap between the cable shelf and the back panel (cable drop)
 GROMMET_D = 60.0          # standard desk grommet hole
@@ -145,7 +153,14 @@ def A_TO_X(m, rows):
 def wood():
     parts = {}
     parts["bottom"] = box(0, W, 0, W, BOTTOM_Z0, SIDE_Z0)
-    parts["side_left"] = box(0, T, 0, W - T, SIDE_Z0, TOP_Z0)
+    left = box(0, T, 0, W - T, SIDE_Z0, TOP_Z0)
+    notch = box(-1, T + 1, CLAMP_Y - NOTCH_W / 2, CLAMP_Y + NOTCH_W / 2, TOP_Z0 - NOTCH_H, TOP_Z0 + 1)
+    r = CABLE_HOLE_W / 2
+    zc = TOP_Z0 - 15.0 - CABLE_HOLE_H / 2
+    hole = (box(-1, T + 1, CABLE_HOLE_Y - r, CABLE_HOLE_Y + r, zc - CABLE_HOLE_H / 2 + r, zc + CABLE_HOLE_H / 2 - r)
+            + Manifold.cylinder(T + 2, r, r, 48).rotate([0, 90, 0]).translate([-1, CABLE_HOLE_Y, zc - CABLE_HOLE_H / 2 + r])
+            + Manifold.cylinder(T + 2, r, r, 48).rotate([0, 90, 0]).translate([-1, CABLE_HOLE_Y, zc + CABLE_HOLE_H / 2 - r]))
+    parts["side_left"] = left - notch - hole
     parts["side_right"] = box(W - T, W, 0, W - T, SIDE_Z0, TOP_Z0)
     back = box(0, W, W - T, W, SIDE_Z0, TOP_Z0)
     r = SLOT_H / 2
@@ -154,7 +169,7 @@ def wood():
     slot = A_TO_X(Manifold.extrude(slot, T + 2), [[1, 0, 0], [0, 0, 1], [0, 1, 0]])   # a -> x, b -> z, c -> y
     parts["back"] = back - slot.translate([W / 2, W - T - 1, SLOT_Z0 + r])
     parts["cable_shelf"] = box(T, W - T, 0, SHELF_D, SHELF_Z0, SHELF_Z1)
-    top = box(-TOP_OVERHANG_L, W, 0, W, TOP_Z0, TOP_Z)
+    top = box(0, W, 0, W, TOP_Z0, TOP_Z)
     parts["top"] = top - cyl_z(*TOP_GROMMET, TOP_Z0 - 1, T + 2, GROMMET_D)
     return parts
 
@@ -162,7 +177,7 @@ def wood():
 def cut_list():
     """(part, width, length, qty, note)."""
     return [
-        ("Top", W + TOP_OVERHANG_L, W, 1, f"{GROMMET_D:.0f} mm grommet hole"),
+        ("Top", W, W, 1, f"{GROMMET_D:.0f} mm grommet hole"),
         ("Bottom", W, W, 1, ""),
         ("Side", W - T, SIDE_H, 2, "width = depth of the cart, less the back"),
         ("Back", W, SIDE_H, 1, f"{SLOT_L:.0f} x {SLOT_H:.0f} mm cord slot"),
@@ -257,6 +272,16 @@ def context():
                     cyl_z(x, y, CASTER_H - 32, 28, 40),
                     Manifold.cylinder(26, 37.5, 37.5, SEG).rotate([90, 0, 0]).translate([x, y + 13, 37.5])]
     parts["casters"] = _union(cas)
+    # boom arm C-clamp on the left edge: spine outside, upper jaw on the top, lower jaw + screw pad
+    # reaching in under the top through the notch, the arm's post rising from the spine
+    y0, y1 = CLAMP_Y - CLAMP_W / 2, CLAMP_Y + CLAMP_W / 2
+    spine = box(-CLAMP_OUT, -1.0, y0, y1, TOP_Z0 - 60, TOP_Z + 18)
+    upper = box(-CLAMP_OUT, 45, y0 + 8, y1 - 8, TOP_Z + 0.5, TOP_Z + 18)
+    lower = box(-CLAMP_OUT, 40, y0 + 8, y1 - 8, TOP_Z0 - 40, TOP_Z0 - 22)
+    pad = cyl_z(25, CLAMP_Y, TOP_Z0 - 22, 21.5, 30)
+    knob = cyl_z(25, CLAMP_Y, TOP_Z0 - 75, 35, 14) + cyl_z(25, CLAMP_Y, TOP_Z0 - 95, 20, 40)
+    post = cyl_z(-CLAMP_OUT / 2, CLAMP_Y, TOP_Z + 18, 220, 28)
+    parts["boom_clamp"] = _union([spine, upper, lower, pad, knob, post])
     if_z1 = TOP_Z0 - RAIL_FLANGE_T - IF_TOP_CLR
     if_z0 = if_z1 - IF_H
     feet = [cyl_z(x, y, if_z0 - FOOT_H, FOOT_H + 0.01, FOOT_D, 32)

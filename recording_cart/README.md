@@ -9,7 +9,8 @@ It's built for function, not looks. It's an open-front box of 18 mm plywood on f
 | | |
 |---|---|
 | Footprint | 480 × 480 mm square (box and casters). Sized so the power strip's end tabs land on the back panel |
-| Top | 555 × 480 mm, **700 mm** off the floor. It overhangs the left side by 75 mm so the mic boom arm can clamp on |
+| Top | 480 × 480 mm, flush all round, **700 mm** off the floor |
+| Mic boom arm | Clamps on the top's left edge toward the back. A notch in the left side under the top gives the clamp's jaw and knob room, and a hole beside it lets the mic cable into the cable bay |
 | 4i4 | Hangs under the top's front edge, knobs facing you, ~650 mm off the floor |
 | Cable shelf | 140 mm below the top. Chargers and spare cable go here |
 | Power strip | Your 8-outlet metal strip, screwed to the outside of the back by its own end tabs. A long cord slot runs just above it |
@@ -22,11 +23,14 @@ It's built for function, not looks. It's an open-front box of 18 mm plywood on f
 
 - **Top.** The laptop sits on it. A 60 mm desk grommet near the right rear corner brings the 4i4 USB cable and the laptop power cable up from the cable shelf.
 - **Interface bay** (between the top and the cable shelf). The 4i4 slides into two printed rails from the front until it hits their rear stops. It stands on its four rubber feet on the rails' ledges: the feet are only 4–6 mm in from the sides, so the ledges are 26 mm wide and run the full depth, carrying the front feet too. The rubber grips the ledges, so a tug on the rear cables won't pull it out. Its front panel ends up flush with the top's front edge. Its rear jacks face into the bay, which has ~270 mm behind the 4i4 for cable bends, coils and the laptop charger brick.
+- **Left side.** The boom arm's C-clamp grips the top's left edge, centred 360 mm back from the front. Since the top is flush, the left side panel has a 90 mm wide × 110 mm deep notch under the top there. The clamp's lower jaw reaches in under the top through it, and the tightening knob has room to turn. Just in front of the notch, a 32 × 60 mm rounded hole lets the mic cable into the cable bay. It's big enough to pass an XLR plug.
 - **Cable shelf.** There's a 40 mm gap between the shelf and the back panel, so cables can drop to the floor space below without a hole.
 - **Back.** One full-width panel that covers the sides' back edges. The power strip (17.32 × 1.57 × 1.45 in body, a mounting tab at each end) screws straight to it through its own tabs; nothing printed. About 464 mm with the tabs, it nearly spans the 480 mm back. A 380 × 40 mm slot with rounded ends runs just above the strip and opens into the cable bay over the shelf, so every plug's cord loops straight up through it. The strip's own cord hangs down to the wall outlet.
 - **Lower bay.** Open storage, e.g. mic stand base, cables, a case. Heavy things here make the cart steadier.
 
 ![The 4i4 slides into the rails](images/interface_bay.png)
+
+![Left side: clamp notch and mic cable hole](images/boom_clamp_notch.png)
 
 ![Cable dock next to the laptop](images/cable_dock_in_place.png)
 
@@ -42,6 +46,7 @@ The 4th gen 4i4's body is measured (7 1/8 × 4 1/2 × 2.24 in = 181 × 114.3 × 
 | USB cable and power cable diameter (calipers, just behind the plug) | `CABLE_D` | 4.5, 5.0 mm | The dock slots snap around them. |
 | Height of the laptop's USB-C port centre above the desk | `CABLE_Z` | 7.5 mm | Puts the parked plugs level with the port. |
 | Power strip end tabs: how far they reach past the body | `BAR_TAB` | 12 mm | Only checks that the tabs fit on the 480 mm back. Tip to tip under 480 mm is all that matters. |
+| Boom arm clamp: width along the edge, and how far below the top its jaw and knob reach | `CLAMP_W`, `NOTCH_H` | 66 mm, 110 mm notch | From the photo. The notch must clear the jaw and let the knob turn |
 | Your casters' overall height | `CASTER_H` | 100 mm | Sets the side panel height so the top lands at 700 mm. |
 | Your plywood's real thickness | `T` | 18 mm | Changes the back and shelf widths. |
 
@@ -51,9 +56,9 @@ If 700 mm turns out wrong at your chair, change `TOP_Z`. The side panels and bac
 
 | Part | Qty | Size (mm) | Notes |
 |---|---|---|---|
-| Top | 1 | 555 × 480 | 60 mm hole for a desk grommet, centred 60 mm from the right edge and 90 mm from the back edge |
+| Top | 1 | 480 × 480 | 60 mm hole for a desk grommet, centred 60 mm from the right edge and 90 mm from the back edge |
 | Bottom | 1 | 480 × 480 | |
-| Side | 2 | 462 (deep) × 564 (tall) | The back covers their back edges |
+| Side | 2 | 462 (deep) × 564 (tall) | The back covers their back edges. Left side only: notch 90 wide × 110 deep from the top edge, 315–405 mm from the front; cable hole 32 × 60 mm, rounded ends, centred 284 mm from the front, its top 15 mm below the top edge |
 | Back | 1 | 480 × 564 | 380 × 40 mm slot with rounded ends, centred across the width, its top edge 92 mm below the panel's top edge |
 | Cable shelf | 1 | 444 × 422 | |
 
@@ -93,7 +98,7 @@ Use PETG with 4 walls and 30% infill. The headphone hook and rails carry load ac
 1. Cut the panels, the 60 mm grommet hole in the top and the cord slot in the back (drill a 40 mm hole at each end, then saw between them).
 2. Glue and screw the sides onto the bottom, then the back across the sides' back edges and the bottom's. Before the glue sets, check that the box is square by measuring both diagonals.
 3. Fit the cable shelf with its top face 140 mm below the sides' top edges, front flush and 40 mm clear of the back. Glue it and screw it in through the sides.
-4. Screw the top on from above (countersink the screws), flush at the right, front and back, overhanging 75 mm on the left.
+4. Screw the top on from above (countersink the screws), flush on all four edges.
 5. Turn the box over and screw the casters to the bottom, centred 45 mm in from each edge.
 6. Interface rails: slide both rails onto the 4i4 and set it under the top, front panel flush with the front edge and centred. Then screw the flanges up into the top. Fitting the rails around the 4i4 gets the spacing right without measuring.
 7. Headphone hook on the right side, its arm ~70 mm below the top surface, near the front. Power strip on the back, its top 15 mm under the slot, screwed through both end tabs. Cable dock on the top where the laptop's ports land.
