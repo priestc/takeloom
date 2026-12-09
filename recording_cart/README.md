@@ -34,11 +34,10 @@ The **cable dock** is the "holder" for the two cables that go into the laptop. E
 
 ## Measure these first
 
-I worked from published dimensions, which disagree with each other. Check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
+The 4i4's size is measured (7 1/8 × 4 1/2 × 2 1/4 in = 181 × 114.3 × 57.2 mm, set as `IF_W`, `IF_D`, `IF_H`) and the rails are sized around it. The rest are still estimates: check each of these and change the constant at the top of [`src/recording_cart.py`](src/recording_cart.py) before printing:
 
 | Measure | Constant | Default | Why |
 |---|---|---|---|
-| 4i4 body width × depth × height (without knobs) | `IF_W`, `IF_D`, `IF_H` | 180 × 120 × 47.5 mm | The rails are sized around it. Width and height matter most. |
 | Where the 4i4's feet are | `RAIL_LEDGE_W` | 10 mm | The ledges slide under the 4i4's side edges. Feet inside that 10 mm will hit them, so narrow the ledge or move the feet. |
 | USB cable and power cable diameter (calipers, just behind the plug) | `CABLE_D` | 4.5, 5.0 mm | The dock slots snap around them. |
 | Height of the laptop's USB-C port centre above the desk | `CABLE_Z` | 7.5 mm | Puts the parked plugs level with the port. |
@@ -82,7 +81,7 @@ STLs are in [`stl/`](stl/), already in print orientation. None needs supports.
 
 | Part | Qty | Orientation |
 |---|---|---|
-| `interface_rail_right.stl`, `interface_rail_left.stl` | 1 each | Standing on its front end (104 mm tall) |
+| `interface_rail_right.stl`, `interface_rail_left.stl` | 1 each | Standing on its front end (98 mm tall) |
 | `headphone_hook.stl` | 1 | On its side |
 | `cable_dock.stl` | 1 | As used, flat |
 | `power_bar_clip.stl` | 2 | On its side |

@@ -56,8 +56,8 @@ SHELF_Z0 = SHELF_Z1 - T
 SHELF_D = W - T - SHELF_GAP
 BACK_HOLE_Z = SHELF_Z1 + 10 + BACK_HOLE_D / 2
 
-# ---------------- Scarlett 4i4 (4th gen) - measure yours ----------------
-IF_W, IF_D, IF_H = 180.0, 120.0, 47.5   # body only, without knobs or feet
+# ---------------- Scarlett 4i4 (4th gen) ----------------
+IF_W, IF_D, IF_H = 181.0, 114.3, 57.2   # measured: 7 1/8 x 4 1/2 x 2 1/4 in (W x D x H)
 IF_CLR = 0.8                            # side clearance in the rails
 IF_TOP_CLR = 1.0                        # gap between the 4i4's top and the rail flanges
 IF_X0 = W / 2 - IF_W / 2                # centred under the top
