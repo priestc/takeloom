@@ -78,9 +78,10 @@ def input_channel(name: str) -> int | None:
 @dataclass
 class Instrument:
     """An instrument input configuration."""
-    # Not set up, and not saved: the input this instrument was last heard
-    # on ("Input 2", input_name), filled in from StudioConfig.heard_inputs
-    # on load; "Input 1" before it's ever been heard. "" for a MIDI one.
+    # Not set up, and not saved: the input it's recorded from ("Input 2",
+    # input_name), known from its label and the interface (audio/devices.
+    # py's instrument_input: a DI'd guitar's instrument jack, drums' mic
+    # input), filled in on load. "" for a MIDI one.
     input_label: str = ""
     # Manufacturer and model, e.g. "Fender American Stratocaster" — this
     # is also what identifies the instrument everywhere (lookups, take
@@ -392,22 +393,11 @@ class StudioConfig:
     # The audio interface recorded from; "" means output_device's (the
     # same interface, which it always is in practice).
     input_device: str = ""
-    # Instrument full_name -> the input channel auto-detect last heard it
-    # on (backend.py's start_auto_detect_instrument): where it's recorded
-    # from. Never set up by hand.
-    heard_inputs: dict[str, int] = field(default_factory=dict)
     instruments: list[Instrument] = field(default_factory=list)
 
     @property
     def recording_device(self) -> str:
         return self.input_device or self.output_device
-
-    def set_heard_input(self, instrument_name: str, channel: int) -> None:
-        inst = self.get_instrument(instrument_name)
-        if inst is None or inst.is_midi:
-            return
-        self.heard_inputs[inst.full_name] = channel
-        inst.input_label = input_name(channel)
 
     def validate(self) -> list[str]:
         errors: list[str] = []
@@ -490,7 +480,7 @@ class StudioConfig:
     def to_dict(self) -> dict:
         data = asdict(self)
         for inst in data["instruments"]:
-            inst.pop("input_label", None)  # runtime only: heard_inputs is what's kept
+            inst.pop("input_label", None)  # runtime only: known from its label (from_dict)
         return data
 
     @classmethod
@@ -503,23 +493,22 @@ class StudioConfig:
 
         data = dict(data)
         _migrate_backup_server(data)
-        # Named inputs (input_labels, each instrument's input_label) are
-        # gone: their interface becomes input_device (unless it's the output
-        # one), and each instrument's channel where it was last heard.
-        old_labels = {(il.get("label") or "").lower(): il for il in data.pop("input_labels", []) or []
-                      if isinstance(il, dict)}
-        heard = {k: int(v) for k, v in (data.pop("heard_inputs", None) or {}).items() if isinstance(v, int)}
+        # Named inputs (input_labels) are gone: their interface becomes
+        # input_device (unless it's the output one). Nor is the input an
+        # instrument was last heard on kept (heard_inputs): which input it's
+        # on is known from what it is (audio/devices.py's instrument_input).
+        old_labels = [il for il in data.pop("input_labels", []) or [] if isinstance(il, dict)]
+        data.pop("heard_inputs", None)
         if old_labels and not data.get("input_device"):
-            device = next(iter(old_labels.values())).get("device") or ""
+            device = old_labels[0].get("device") or ""
             if device and device != data.get("output_device"):
                 data["input_device"] = device
+        from .audio.devices import instrument_input
+        interface = data.get("input_device") or data.get("output_device") or ""
         instruments = []
         for i in data.pop("instruments", []):
             inst = Instrument(**_filtered(i, Instrument))
-            old = old_labels.get((i.get("input_label") or "").lower())
-            if old and inst.full_name not in heard and isinstance(old.get("channel"), int):
-                heard[inst.full_name] = old["channel"]
-            inst.input_label = "" if inst.is_midi else input_name(heard.get(inst.full_name, 1))
+            inst.input_label = "" if inst.is_midi else input_name(instrument_input(interface, inst.label))
             instruments.append(inst)
         data.pop("known_remotes", None)  # remote mode's, gone
         data.pop("camera_sources", None)  # always on now: a session's cameras are sources (phone_camera/sources.py)
@@ -533,7 +522,6 @@ class StudioConfig:
         filtered = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         return cls(
             **filtered,
-            heard_inputs=heard,
             instruments=instruments,
             known_cameras=known_cameras,
             compressor_settings=compressor_settings,

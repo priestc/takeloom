@@ -7,7 +7,8 @@ This module touches only `Backend` and `StreamDeckController` — nothing
 Tk-specific, nothing terminal-specific. A context supplies two hooks:
 
 - `resolve_start_request()`: how to pick a project/instrument/track once
-  Play is pressed to actually open a session (see identify_state below).
+  an instrument key is pressed to open a session (see identify_state
+  below); the instrument chosen is `selected_instrument`.
   The Tk UI answers from whatever's selected in its Setlist/Inspiration
   picker; the headless server and CLI answer from the last-used project/
   instrument, starting at the top of the setlist.
@@ -20,14 +21,11 @@ Tk-specific, nothing terminal-specific. A context supplies two hooks:
 
 The backend owns everything session-shaped: a song reaching its natural end
 auto-advances to the next one, and stop ends the session (see the recording
-section of backend.py). Opening a session itself now goes through an
-identify cycle first — Start Local/Start Streaming kicks off an auto-detect
-scan (identify_state "identifying"), and only once it commits to an
-instrument (identify_state "ready") does Play actually call Backend.start_
-recording() — see _begin_identify/_redo_identify/_confirm_start below.
-"ready" is the time to tune, so a MIDI instrument skips it: a keyboard is
-always in tune, and its session opens the moment it's detected.
-Every other key here just forwards straight to the backend.
+section of backend.py). Opening a session: Start Local/Start Streaming
+shows one key per instrument that can be recorded right now
+(identify_state "choosing", Backend.selectable_instruments), and pressing
+one selects it (Backend.select_instrument) and opens the session — see
+_begin_choosing/_choose below. Every other key here just forwards straight to the backend.
 
 Both hooks — and `log()` — may be called from a background thread (the
 Stream Deck's own key-event thread, or a backend event callback); a
@@ -44,9 +42,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .audio.pitch import TunerSmoother
 from .backend import Backend, BackendError, SessionOpenCancelled, StartRecordingRequest
-from .streamdeck_controller import STOP_SESSION_KEY, StreamDeckController
+from .streamdeck_controller import INSTRUMENT_KEY_PREFIX, STOP_SESSION_KEY, StreamDeckController
 
 _TICKER_INTERVAL_SECONDS = 1.0
 
@@ -67,64 +64,26 @@ class RecordingDeckDriver:
         self.phase = "idle"  # "idle" | "waiting" | "recording"
         self.video_check_phase = "idle"  # "idle" | "recording"
         # Sub-state of an "idle" phase — see streamdeck_controller.py's
-        # RECORDING_IDLE_BUTTONS/RECORDING_IDENTIFYING_BUTTONS/RECORDING_
-        # IDENTIFIED_BUTTONS table comment. "idle": Start Local/Start
-        # Streaming shown, nothing pressed yet. "identifying": one of those
-        # was just pressed — _begin_identify() below kicked off a fresh
-        # auto-detect scan and only Re-identify shows while it's listening.
-        # "ready": auto-detect committed to an instrument — Play (and
-        # Re-identify, in case it's wrong) show; pressing Play is what
-        # actually calls Backend.start_recording(), which is also the only
+        # RECORDING_IDLE_BUTTONS table comment. "idle": Start Local/Start
+        # Streaming shown, nothing pressed yet. "choosing": one of those was
+        # pressed — a key per instrument in `choices` shows; pressing one
+        # is what calls Backend.start_recording(), which is also the only
         # thing that ever moves `phase` itself off "idle".
         self.identify_state = "idle"
+        # Backend.selectable_instruments() as Start was pressed: the keys
+        # of the "choosing" layout.
+        self.choices: list[dict] = []
+        # The instrument key pressed (a full_name): what the session opens with.
+        self.selected_instrument: str | None = None
         # Which idle button ("Start Local"=False, "Start Streaming"=True)
-        # kicked off the current identify_state != "idle" cycle — read back
-        # by _confirm_start() once Play is pressed. Meaningless while
-        # identify_state == "idle".
+        # was pressed — read back by _choose() once an instrument is.
         self._pending_streaming = False
         self.track_name: str | None = None  # currently loaded/playing backing track — see _on_backend_event
-        # What Backend.start_auto_detect_instrument last reported — shown
-        # on the Stream Deck's touchscreen (see StreamDeckController.
-        # _update_touchscreen) for as long as it's still current, whether
-        # idle or mid-session: it deliberately keeps showing through an
-        # entire take, not just at the moment of detection, so glancing at
-        # the deck at any point — including mid-recording — confirms what
-        # the take is actually being filed under. That's what would have
-        # caught a real bug once already (a headless session silently
-        # recording under a stale last-picked instrument with no way to
-        # see what was actually about to be used). "Detecting…" while a
-        # scan is in progress, the label (e.g. "ELECTRIC-BASS") once one's
-        # found — reset when a *new* scan starts for the next take, and
-        # when a session ends (_reset_after_session: the deck goes fully
-        # back to its starting state), not merely because one opened. The
-        # scan itself is only ever started by _begin_identify()/_redo_
-        # identify() below (a Start button or Re-identify actually
-        # pressed) — there's deliberately no "kick off a scan the instant
-        # phase becomes idle" path anymore (that briefly existed in
-        # headless server mode and caused a duplicate-scan storm on every
-        # post-processing status update, not just genuine idle
-        # transitions); identify_state's own "idle" sub-state is what
-        # shows Start Local/Start Streaming until one is actually pressed.
+        # The chosen instrument's label (Backend.select_instrument's
+        # "instrument_selected") — shown on the Stream Deck's touchscreen
+        # through the whole session, so a glance confirms what the take is
+        # being filed under. Reset when a session ends.
         self.detected_instrument: str | None = None
-        # The live tuner needle (see StreamDeckController._draw_tuner_
-        # needle) — what Backend's "tuner_status" events last reported
-        # (see _on_backend_event), smoothed via _tuner_smoother so it
-        # doesn't visibly jitter between individual readings. Live for
-        # the whole identify cycle ("identifying" *and* "ready" — Backend
-        # keeps readings coming after detection too, via an ambient-
-        # monitor tap, see backend.py's _attach_tuner_sink), cleared the
-        # moment the cycle actually ends (Play opens a session) or starts
-        # over (Re-identify) since a stale reading has nothing to do with
-        # what's about to be played next. None until the first confident
-        # reading arrives.
-        self.tuner_note: str | None = None
-        self.tuner_cents: float = 0.0
-        self._tuner_smoother = TunerSmoother()
-        # The sound check (backend.py's "sound_check_status"): the
-        # identified instrument's input level and which way to turn the
-        # gain, shown with the tuner through "ready" — and whether the
-        # Auto Gain key ("g") shows. None outside the identify cycle.
-        self.sound_check: dict | None = None
         # The synth voice the pre-session Voice key shows (see
         # streamdeck_controller.py's _RECORDING_VOICE) — Backend.get_voice_
         # switch()'s answer, or None to hide the key. Re-asked whenever
@@ -231,21 +190,13 @@ class RecordingDeckDriver:
         """The Stream Deck went away (powered off with the rest of the rig —
         see rig_watcher.py): drop its handle, but unlike disconnect() keep
         listening to backend events so phase stays accurate for whenever it
-        comes back. Also abandon any half-finished identify cycle (cancelling
-        its scan), so the deck comes back up on Start Local/Start Streaming
-        rather than a stale Re-identify/Play from before it went off."""
+        comes back. Also abandon any half-made choice, so the deck comes
+        back up on Start Local/Start Streaming."""
         self.streamdeck.disconnect()
-        if self.identify_state != "idle":
-            try:
-                self._backend.stop_auto_detect_instrument()
-            except BackendError:
-                pass
         self.identify_state = "idle"
+        self.choices = []
         self._pending_streaming = False
         self.detected_instrument = None
-        self.tuner_note = None
-        self._tuner_smoother.reset()
-        self.sound_check = None
 
     def rebind_backend(self, backend: Backend) -> None:
         """Point this driver at a different backend (e.g. the Tk UI
@@ -262,9 +213,8 @@ class RecordingDeckDriver:
         self.track_name = None
         self.detected_instrument = None
         self.identify_state = "idle"
+        self.choices = []
         self._pending_streaming = False
-        self.tuner_note = None
-        self.sound_check = None
         self.voice = None
         self._subscribe_backend_events()
         self._update_page()
@@ -273,9 +223,8 @@ class RecordingDeckDriver:
     def _update_page(self) -> None:
         self.streamdeck.update_recording_page(
             self.phase, self.video_check_phase, self.track_name, self.detected_instrument,
-            self.identify_state, self.tuner_note, self.tuner_cents,
-            voice=self.voice if self.phase == "idle" else None,
-            sound_check=self.sound_check if self.phase == "idle" and self.identify_state != "idle" else None,
+            self.identify_state, voice=self.voice if self.phase == "idle" else None,
+            instruments=self.choices,
         )
 
     def _refresh_voice(self) -> None:
@@ -320,26 +269,20 @@ class RecordingDeckDriver:
     def _reset_after_session(self) -> None:
         """A session just ended (Stop, or its last song finishing): put the
         deck back exactly where a fresh connection starts — Start Local/
-        Start Streaming, no instrument shown, no tuner — so the next
+        Start Streaming, no instrument shown — so the next
         session begins from scratch rather than from leftovers of this
         one."""
-        if self.identify_state != "idle":
-            try:
-                self._backend.stop_auto_detect_instrument()
-            except BackendError:
-                pass
         self.identify_state = "idle"
+        self.choices = []
+        self.selected_instrument = None
         self._pending_streaming = False
         self.track_name = None
         self.detected_instrument = None
-        self.tuner_note = None
-        self._tuner_smoother.reset()
-        self.sound_check = None
 
     def stop_session(self, on_done: Callable[[], None] | None = None) -> None:
         """Stop Session (STOP_SESSION_KEY), on a thread of its own: ends the
         session, or calls off one still opening (Backend.stop_recording),
-        or, before any, backs out of identifying — then the deck starts over
+        or, before any, backs out of choosing an instrument — then the deck starts over
         from Start Local/Start Streaming. `on_done` runs after (on that thread)."""
         def run() -> None:
             try:
@@ -363,7 +306,7 @@ class RecordingDeckDriver:
             if key == "r":
                 if self.phase == "idle":
                     if self.identify_state == "idle":
-                        self._begin_identify(streaming=False)
+                        self._begin_choosing(streaming=False)
                 elif self.phase == "waiting":
                     self._backend.unpause_recording()
                 elif self.phase == "recording":
@@ -371,20 +314,10 @@ class RecordingDeckDriver:
                     self._backend.stop_recording()
             elif key == "s":
                 if self.phase == "idle" and self.identify_state == "idle":
-                    self._begin_identify(streaming=True)
-            elif key == "i":
-                if self.phase == "idle" and self.identify_state in ("identifying", "ready"):
-                    self._redo_identify()
-            elif key == "p":
-                if self.phase == "idle" and self.identify_state == "ready":
-                    self._confirm_start()
-            elif key == "g":
-                # The audio interface's own Auto Gain (backend.py's
-                # start_auto_gain): runs in the background, its progress
-                # arriving as sound_check_status; pressed again, cancels.
-                if (self.phase == "idle" and self.identify_state == "ready"
-                        and (self.sound_check or {}).get("auto_gain_available")):
-                    self._backend.start_auto_gain()
+                    self._begin_choosing(streaming=True)
+            elif key.startswith(INSTRUMENT_KEY_PREFIX):
+                if self.phase == "idle" and self.identify_state == "choosing":
+                    self._choose(key[len(INSTRUMENT_KEY_PREFIX):])
             elif key == "v":
                 if self.phase == "idle":
                     target = self._backend.cycle_synth_voice()
@@ -454,56 +387,31 @@ class RecordingDeckDriver:
             self._log(f"StreamDeck: {e}")
             self.streamdeck.notify(f"Couldn't: {e}", revert_after=5.0)
 
-    def _begin_identify(self, streaming: bool) -> None:
-        """Start Local/Start Streaming was just pressed — remember which
-        one (read back by _confirm_start once Play is pressed), enter the
-        "identifying" sub-state, and kick off a fresh auto-detect scan.
-        `phase` itself stays "idle" throughout the whole identify cycle;
-        only Play (_confirm_start) actually opens a session."""
+    def _begin_choosing(self, streaming: bool) -> None:
+        """Start Local/Start Streaming was just pressed: remember which (read
+        back by _choose) and show a key per instrument that can be recorded
+        right now. `phase` stays "idle"; only an instrument key opens a
+        session."""
+        choices = self._backend.selectable_instruments()
+        if not choices:
+            self.streamdeck.notify("No instrument to record: is the audio interface on?", revert_after=5.0)
+            self._log("StreamDeck: no instrument can be recorded right now.")
+            return
         self._pending_streaming = streaming
-        self.identify_state = "identifying"
-        self.detected_instrument = "Detecting…"
-        self.tuner_note = None
-        self._tuner_smoother.reset()
-        self.sound_check = None
+        self.choices = choices
+        self.identify_state = "choosing"
+        self.selected_instrument = None
+        self.detected_instrument = None
         self._update_page()
-        self._backend.start_auto_detect_instrument()
 
-    def _redo_identify(self) -> None:
-        """Re-identify — available throughout "identifying"/"ready" so a
-        stalled or wrong detection can be restarted without backing all
-        the way out to Start Local/Start Streaming (which would also lose
-        the streaming/local choice already made)."""
-        self.identify_state = "identifying"
-        self.detected_instrument = "Detecting…"
-        self.tuner_note = None
-        self._tuner_smoother.reset()
-        self.sound_check = None
-        self._update_page()
-        # Fire-and-forget the stop (a no-op if detection already committed
-        # — "ready" means it has — since a finished scan already tore
-        # itself down) then start a fresh one.
-        self._backend.stop_auto_detect_instrument()
-        self._backend.start_auto_detect_instrument()
-
-    def _auto_start(self) -> None:
-        """A MIDI instrument's session, started without the tuning stage."""
-        try:
-            self.streamdeck.notify("Keyboard detected — starting…")
-            self._confirm_start()
-        except Exception as e:  # noqa: BLE001 — as handle_key: "ready" stays, Play can retry
-            self._log(f"StreamDeck: couldn't start the session: {e}")
-
-    def _confirm_start(self) -> None:
-        """Play, pressed once auto-detect has committed to an instrument —
-        the moment the identify cycle actually ends and a session opens.
-        Deliberately doesn't reset identify_state itself: _on_backend_event's
-        "recording_status" handling above does that once phase actually
-        leaves "idle", so a start_recording() failure here (still caught by
-        handle_key's own try/except) leaves identify_state — and the deck's
-        still-displayed "ready" layout — untouched, ready for the user to
-        just press Play again rather than losing the detected instrument
-        and having to redo the whole identify cycle."""
+    def _choose(self, name: str) -> None:
+        """An instrument key: select it (Backend.select_instrument) and open
+        the session at once. Deliberately leaves identify_state alone:
+        _on_backend_event's "recording_status" handling resets it once phase
+        actually leaves "idle", so if opening fails the keys stay up for
+        another try."""
+        self._backend.select_instrument(name)
+        self.selected_instrument = name
         self._start_recording(self._pending_streaming)
 
     def _start_recording(self, streaming: bool) -> None:
@@ -523,7 +431,7 @@ class RecordingDeckDriver:
             self._backend.save_config(config)
         # start_recording can take a beat — a song set slot has to query the
         # inspiration server for a match and may then download the backing
-        # track — so say so, or Play just looks dead until "Loaded …".
+        # track — so say so, or the key just looks dead until "Loaded …".
         self.streamdeck.notify("Opening session…", revert_after=4.0)
         self._backend.start_recording(req)
 
@@ -568,15 +476,11 @@ class RecordingDeckDriver:
                 if self.phase == "idle":
                     self.track_name = None
                 else:
-                    # A session just actually opened — whether via Play
-                    # finishing the identify cycle (the normal path;
-                    # _confirm_start deliberately leaves this alone so a
-                    # start failure doesn't lose "ready") or some other way
-                    # entirely (e.g. a different Remote client called
-                    # start_recording directly while this deck's own
-                    # identify cycle was still in flight).
+                    # A session just actually opened — from an instrument
+                    # key (_choose leaves this alone so a start failure
+                    # keeps the keys up) or some other way entirely.
                     self.identify_state = "idle"
-                    self.tuner_note = None
+                    self.choices = []
                 self._update_page()
                 # update_recording_page blanks every key the idle layout
                 # doesn't use whenever phase crosses the idle boundary —
@@ -630,80 +534,11 @@ class RecordingDeckDriver:
             # keeps the physical key in sync regardless of who changed it.
             if "mode" in data:
                 self.streamdeck.update_monitoring_mode(data["mode"])
-        elif event == "auto_detect_status":
-            # A scan is only ever started by _begin_identify()/_redo_
-            # identify() above (Start Local/Start Streaming or Re-identify
-            # actually pressed) — this just reacts to whatever result
-            # arrives. "listening"'s own `status` text (skipped-instrument
-            # notes etc.) still goes to the log, same as before this
-            # touchscreen display existed.
-            phase = data.get("phase")
-            if phase == "listening":
-                if "status" in data:
-                    self._log(data["status"])
-                self.detected_instrument = "Detecting…"
-            elif phase == "detected":
-                label = data.get("label") or ""
-                full_name = data.get("full_name") or ""
-                self.detected_instrument = label.upper() if label else full_name
-                self._log(f"StreamDeck: detected '{full_name}' ({label or 'no label'}).")
-                if self.identify_state == "identifying":
-                    self.identify_state = "ready"
-                    if data.get("is_midi"):
-                        # Nothing to tune on a keyboard: straight into the
-                        # session, off this event thread (start_recording
-                        # can take a while), as if Play had been pressed.
-                        threading.Thread(target=self._auto_start, name="midi-autostart", daemon=True).start()
-                    # Every channel's stream just got torn down (see
-                    # Backend.start_auto_detect_instrument), so no more
-                    # tuner_status events are coming until the next scan —
-                    # but deliberately leave tuner_note/tuner_cents as
-                    # they are rather than clearing them: the needle
-                    # should keep showing its last reading right up until
-                    # Play actually opens a session (see _confirm_start)
-                    # or Re-identify starts a fresh scan (_redo_identify),
-                    # not disappear the instant detection locks in — that
-                    # was confirmed as the wrong call after it shipped:
-                    # it vanished before there was time to actually
-                    # glance at it and finish tuning.
-            elif phase == "stopped":
-                self.detected_instrument = None
+        elif event == "instrument_selected":
+            label = data.get("label") or ""
+            full_name = data.get("full_name") or ""
+            self.detected_instrument = label.upper() if label else full_name
+            self._log(f"StreamDeck: recording with '{full_name}' ({label or 'no label'}).")
             self._update_page()
-            # Detection can show or hide the Voice key — an identified
-            # guitar hides it, an identified Keystation keeps it.
+            # A selected guitar hides the Voice key, a keyboard keeps it.
             self._refresh_voice()
-        elif event == "sound_check_status":
-            # Starts once auto-detect commits to an (analog) instrument,
-            # ends ({"active": False}) when its monitor closes — Play
-            # opening the session, or Re-identify.
-            if not data.get("active"):
-                if self.sound_check is not None:
-                    self.sound_check = None
-                    self._update_page()
-                return
-            if self.identify_state == "idle":
-                return
-            before = (self.sound_check or {}).get("auto_gain")
-            self.sound_check = dict(data)
-            done = (data.get("auto_gain") or {})
-            if done.get("phase") == "done" and (before or {}).get("phase") == "running":
-                self._log(f"StreamDeck: {done.get('message')}")
-            self._update_page()
-        elif event == "tuner_status":
-            # Meaningful throughout the whole identify cycle, not just
-            # "identifying" — once auto-detect commits, Backend keeps the
-            # needle live via _attach_tuner_sink (tapping the ambient
-            # monitor it opens on the just-detected channel), so readings
-            # keep arriving all through "ready" too, right up until Play
-            # actually opens a session (see backend.py's on_channel_
-            # detected/_attach_tuner_sink). Only "idle" — no identify
-            # cycle in progress at all — means a reading has nothing left
-            # to show it on (e.g. one straggling in from a scan that's
-            # already been superseded by a session opening some other
-            # way).
-            if self.identify_state == "idle":
-                return
-            note = data.get("note")
-            self.tuner_note = note
-            self.tuner_cents = self._tuner_smoother.update(note, float(data.get("cents", 0.0)))
-            self._update_page()

@@ -25,7 +25,7 @@ from ..config import input_channel
 # Instruments recorded through a microphone, where a second mic on the same
 # source is a stereo pair. Not a DI'd instrument: a room mic that hears its
 # amp would pair with it, and that isn't what a DI take is.
-STEREO_MIC_LABELS = ("drums", "acoustic-guitar")
+from .devices import MIC_LABELS as STEREO_MIC_LABELS  # noqa: E402
 
 FRAME_S = 0.02          # envelope resolution
 MIN_ACTIVE_S = 10.0     # playing needed before deciding

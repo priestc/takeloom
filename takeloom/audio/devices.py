@@ -137,3 +137,31 @@ def device_connected(devices: list[dict], name: str) -> bool:
         if any(w == have or w in have for w in wanted):
             return True
     return False
+
+
+# How each kind of instrument reaches the interface: plugged straight in
+# (DI, an instrument input) or heard through microphones. Mic'd ones also
+# record every other input beside it (audio/stereo_pair.py): a second mic
+# makes the take stereo.
+MIC_LABELS = ("drums", "acoustic-guitar")
+
+# Which input a DI'd or a mic'd instrument is plugged into, by interface
+# (substring of the name, lowercase -> (di input, mic input)). The Solo's
+# mic (XLR) is input 1 and its instrument jack input 2; on the others both
+# front inputs take either, and input 1 is where it goes.
+_INPUT_FOR = (("scarlett solo", (2, 1)),)
+
+
+def instrument_input(device_name: str, label: str) -> int:
+    """The input (1-based) an instrument of `label` is recorded from on
+    interface `device_name`: no setup, it's known from what it is."""
+    mic = label in MIC_LABELS
+    name = (device_name or "").lower()
+    for key, (di, mic_input) in _INPUT_FOR:
+        if key in name:
+            return mic_input if mic else di
+    return 1
+
+
+def instrument_input_kind(label: str) -> str:
+    return "mic" if label in MIC_LABELS else "di"

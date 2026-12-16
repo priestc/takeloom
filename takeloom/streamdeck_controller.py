@@ -170,23 +170,17 @@ _RECORDING_REDRAW: tuple = (10, "dice", "Redraw", "d", None, (150, 90, 220), (15
 # filter (index 10 is out of range for an 8-key deck).
 _RECORDING_REDRAW_DIAL: tuple = (4, "dice", "Redraw", "d", None, (150, 90, 220), (150, 90, 220))
 
-# The idle-family layouts — three sub-states, all only ever shown while
-# Backend's own recording phase is "idle" (see update_recording_page's
-# `identify_state` argument for how RecordingDeckDriver picks between
-# them):
+# The idle-family layouts — two sub-states, only ever shown while Backend's
+# own recording phase is "idle" (see update_recording_page's
+# `identify_state` argument):
 #
 # - "idle": two explicit "how do you want to start" choices instead of a
 #   single Start button plus a separate settings-tab checkbox, so
 #   streaming-vs-not is decided at the moment a session actually starts.
-# - "identifying": entered the instant either idle button is pressed —
-#   auto-detect is listening in the background (RecordingDeckDriver kicks
-#   it off right then, not automatically on every idle transition the way
-#   headless server mode briefly did) and there's nothing to press yet but
-#   Re-identify, in case the scan needs restarting.
-# - "ready": auto-detect has committed to an instrument — Play (what was
-#   remembered as "Start Local" or "Start Streaming" back in "idle")
-#   finally opens the session; Re-identify stays available in case the
-#   wrong instrument got picked.
+# - "choosing": entered the instant either idle button is pressed — one
+#   key per instrument that can be recorded right now (instrument_buttons,
+#   from Backend.selectable_instruments). Pressing one selects it and
+#   opens the session at once.
 #
 # Key indices 0-2 are reused by the active layout below once a session
 # actually opens (0 becomes the Start/Unpause/Stop toggle, 1 becomes
@@ -196,9 +190,7 @@ _RECORDING_REDRAW_DIAL: tuple = (4, "dice", "Redraw", "d", None, (150, 90, 220),
 # on the deck.
 _RECORDING_START_LOCAL: tuple = (0, "record", "Start Local", "r", None, (0, 200, 0), (0, 200, 0))
 _RECORDING_START_STREAMING: tuple = (1, "record", "Start Streaming", "s", None, (230, 0, 120), (230, 0, 120))
-_RECORDING_REIDENTIFY: tuple = (2, "refresh", "Re-identify", "i", None, (90, 90, 210), (90, 90, 210))
-_RECORDING_PLAY: tuple = (0, "play", "Play", "p", None, (0, 200, 0), (0, 200, 0))
-# Shown in all three idle-family layouts, but only while a connected MIDI
+# Shown in the "idle" layout, but only while a connected MIDI
 # keyboard with no "switch voice" button of its own is what's about to be
 # played (Backend.get_voice_switch) — cycles its synth voice. Painted by
 # update_recording_page with the current voice as its label (see
@@ -207,16 +199,7 @@ _RECORDING_PLAY: tuple = (0, "play", "Play", "p", None, (0, 200, 0), (0, 200, 0)
 RECORDING_VOICE_KEY_INDEX = 3
 _RECORDING_VOICE: tuple = (RECORDING_VOICE_KEY_INDEX, None, None, "v", None, None, None)
 VOICE_KEY_COLOR = (200, 120, 0)
-# Shown in the "ready" layout only while the sound check (backend.py's
-# "sound_check_status") says the identified instrument's input has a gain
-# the audio interface can set itself (a Scarlett 4i4's input 1 or 2):
-# runs its Auto Gain, and pressed again while that runs, cancels it.
-# Painted by update_recording_page (auto_gain_key_visual).
-RECORDING_AUTO_GAIN_KEY_INDEX = 1
-_RECORDING_AUTO_GAIN: tuple = (RECORDING_AUTO_GAIN_KEY_INDEX, None, None, "g", None, None, None)
-AUTO_GAIN_KEY_COLOR = (0, 150, 150)
-AUTO_GAIN_RUNNING_COLOR = (230, 120, 0)
-# Stop Session: on every recording layout, always — idle, identifying,
+# Stop Session: on every recording layout, always — idle, choosing,
 # while a session opens (pressed then, the session is called off before
 # anything's recorded) and all through one — on the deck's last key
 # (stop_session_button), which no other layout of a 15-key deck or a
@@ -231,8 +214,31 @@ def stop_session_button(key_count: int) -> tuple:
 
 
 RECORDING_IDLE_BUTTONS: list[tuple] = [_RECORDING_START_LOCAL, _RECORDING_START_STREAMING]
-RECORDING_IDENTIFYING_BUTTONS: list[tuple] = [_RECORDING_REIDENTIFY]
-RECORDING_IDENTIFIED_BUTTONS: list[tuple] = [_RECORDING_PLAY, _RECORDING_REIDENTIFY]
+
+# An instrument key's key string: this prefix and the instrument's full_name.
+INSTRUMENT_KEY_PREFIX = "inst:"
+_LABEL_ICONS = {"drums": "drums", "acoustic-guitar": "guitar", "electric-guitar": "guitar",
+                "electric-bass": "guitar", "electric-bass-fretless": "guitar", "midi-keyboard": "keys"}
+
+
+def _hex_rgb(color: str) -> tuple:
+    color = color.lstrip("#")
+    return tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def instrument_buttons(instruments: list[dict], key_count: int = 15) -> list[tuple]:
+    """The "choosing" layout: one key per instrument (Backend.
+    selectable_instruments' dicts), in order, each the colour of its
+    label, from key 0 — as many as fit before the Stop Session key."""
+    from .instrument_colors import FALLBACK_COLOR, LABEL_COLORS
+    buttons = []
+    for idx, inst in enumerate(instruments[:max(0, key_count - 1)]):
+        label = inst.get("label") or ""
+        icon = "keys" if inst.get("is_midi") else _LABEL_ICONS.get(label, "record")
+        color = _hex_rgb(LABEL_COLORS.get(label, FALLBACK_COLOR))
+        buttons.append((idx, icon, inst.get("full_name") or label, INSTRUMENT_KEY_PREFIX + (inst.get("full_name") or ""),
+                        None, color, color))
+    return buttons
 
 # Colors for the monitor-mode toggle — see update_monitoring_mode(). Live
 # Monitor reuses Restart's "hot/active" orange (it's the same zero-latency
@@ -567,6 +573,27 @@ def _draw_icon(draw: "ImageDraw.ImageDraw", icon: str, cx: int, cy: int, size: i
         ang = math.radians(-45)  # pointing up-right: turned up
         draw.line([cx, cy, cx + kr * math.cos(ang), cy + kr * math.sin(ang)], fill=f, width=lw)
 
+    elif icon == "drums":      # a drum (shell and head) with two crossed sticks over it
+        top = cy - r // 6
+        draw.ellipse([cx - r, top, cx + r, top + r // 2], outline=f, width=lw)
+        draw.line([cx - r, top + r // 4, cx - r, cy + r - r // 4], fill=f, width=lw)
+        draw.line([cx + r, top + r // 4, cx + r, cy + r - r // 4], fill=f, width=lw)
+        draw.arc([cx - r, cy + r // 2 - r // 4, cx + r, cy + r], start=0, end=180, fill=f, width=lw)
+        draw.line([cx - r // 2, cy - r, cx + r // 3, top + r // 6], fill=f, width=lw)
+        draw.line([cx + r // 2, cy - r, cx - r // 3, top + r // 6], fill=f, width=lw)
+
+    elif icon == "guitar":     # body (two circles), neck and headstock
+        lower = int(r * 0.55)
+        upper = int(r * 0.42)
+        bx, by = cx - r // 3, cy + r // 3
+        draw.ellipse([bx - lower, by - lower, bx + lower, by + lower], fill=f)
+        ux, uy = bx + lower // 2, by - lower // 2 - upper // 3
+        draw.ellipse([ux - upper, uy - upper, ux + upper, uy + upper], fill=f)
+        draw.line([bx, by, cx + r, cy - r], fill=f, width=lw)
+        hs = max(3, lw + 1)
+        draw.rectangle([cx + r - hs, cy - r - 1, cx + r + 1, cy - r + hs], fill=f)
+        draw.ellipse([bx - lw, by - lw, bx + lw, by + lw], fill=(0, 0, 0))
+
     elif icon == "keys":       # three white piano keys with two black keys between
         kw = (2 * r) // 3
         for i in range(3):
@@ -657,13 +684,6 @@ def recording_toggle_visual(phase: str, video_check_phase: str) -> tuple[str, st
     return icon, label, color
 
 
-def auto_gain_key_visual(sound_check: dict | None) -> tuple[str, str, tuple]:
-    running = ((sound_check or {}).get("auto_gain") or {}).get("phase") == "running"
-    if running:
-        return "gain", "Cancel", AUTO_GAIN_RUNNING_COLOR
-    return "gain", "Auto Gain", AUTO_GAIN_KEY_COLOR
-
-
 def voice_key_visual(voice: str) -> tuple[str, str, tuple]:
     """(icon, label, color) for the pre-session Voice key — see
     _RECORDING_VOICE."""
@@ -696,11 +716,11 @@ class StreamDeckController:
         self._has_dials = False
         self._buttons: list[tuple] = []
         # Tracks which button table is currently painted: "idle"
-        # (RECORDING_IDLE_BUTTONS), "identifying" (RECORDING_IDENTIFYING_
-        # BUTTONS), "ready" (RECORDING_IDENTIFIED_BUTTONS), or "active"
-        # (_active_recording_buttons()) — see update_recording_page —
-        # paired with whether the Voice key (_RECORDING_VOICE) is part of it.
-        self._layout_state = ("idle", False, False)
+        # (RECORDING_IDLE_BUTTONS), "choosing" (instrument_buttons), or
+        # "active" (_active_recording_buttons()) — see update_recording_page —
+        # with whether the Voice key (_RECORDING_VOICE) is part of it and
+        # which instruments are offered.
+        self._layout_state = ("idle", False, ())
         self._dial_map: dict[int, tuple[str, str, str]] = dict(_SESSION_DIAL_MAP)
         self._lock = threading.Lock()
         # (icon, label, color) last painted on each key — every real key
@@ -865,7 +885,7 @@ class StreamDeckController:
         deck are dropped rather than drawn out of range (e.g. the 6-key
         Mini)."""
         self._dial_map = dict(_SESSION_DIAL_MAP)
-        self._layout_state = ("idle", False, False)
+        self._layout_state = ("idle", False, ())
         self._apply_layout(list(RECORDING_IDLE_BUTTONS), skip_indices=frozenset())
 
     def _active_recording_buttons(self) -> list[tuple]:
@@ -989,19 +1009,17 @@ class StreamDeckController:
         self, phase: str, video_check_phase: str = "idle", track_name: str | None = None,
         instrument_text: str | None = None, identify_state: str = "idle",
         tuner_note: str | None = None, tuner_cents: float = 0.0, voice: str | None = None,
-        sound_check: dict | None = None,
+        sound_check: dict | None = None, instruments: list[dict] | None = None,
     ) -> None:
         """Refresh the session toggle and dim/light Next/Restart/volume for
         the current phase, swapping the whole button layout the moment
         phase crosses the idle boundary in either direction, or (while
         still idle) `identify_state` changes. While `phase` is "idle",
-        `identify_state` picks among the three idle-family layouts (see
-        the RECORDING_IDLE_BUTTONS/RECORDING_IDENTIFYING_BUTTONS/RECORDING_
-        IDENTIFIED_BUTTONS table comment above): "idle" (Start Local/Start
-        Streaming), "identifying" (Re-identify only — auto-detect is
-        listening, kicked off by RecordingDeckDriver the instant one of the
-        idle buttons was pressed), or "ready" (Play + Re-identify — auto-
-        detect has committed to an instrument). Any non-"idle" `phase`
+        `identify_state` picks between the idle-family layouts (see the
+        table comment above RECORDING_IDLE_BUTTONS): "idle" (Start Local/
+        Start Streaming) or "choosing" (one key per `instruments` entry —
+        Backend.selectable_instruments' dicts — pressed to select it and
+        open the session). Any non-"idle" `phase`
         shows the full in-session layout (_active_recording_buttons())
         regardless of identify_state. The toggle is dimmed while a Video
         Check — triggered from the Tk UI or a Remote client; there's no
@@ -1053,27 +1071,24 @@ class StreamDeckController:
         self._touchscreen_tuner_cents = tuner_cents
         self._touchscreen_sound_check = sound_check if phase == "idle" else None
         is_idle = phase == "idle"
-        if is_idle and identify_state in ("idle", "identifying", "ready"):
-            desired_state = identify_state
+        if is_idle and identify_state == "choosing":
+            desired_state = "choosing"
         elif is_idle:
             desired_state = "idle"
         else:
             desired_state = "active"
-        show_voice = is_idle and voice is not None
-        show_gain = desired_state == "ready" and bool(sound_check and sound_check.get("auto_gain_available"))
-        if (desired_state, show_voice, show_gain) != self._layout_state:
-            self._layout_state = (desired_state, show_voice, show_gain)
-            idle_family = {
-                "idle": RECORDING_IDLE_BUTTONS,
-                "identifying": RECORDING_IDENTIFYING_BUTTONS,
-                "ready": RECORDING_IDENTIFIED_BUTTONS,
-            }
-            if desired_state in idle_family:
-                buttons = list(idle_family[desired_state])
+        show_voice = desired_state == "idle" and voice is not None
+        choices = tuple((i.get("full_name"), i.get("label"), bool(i.get("is_midi")))
+                        for i in (instruments or [])) if desired_state == "choosing" else ()
+        if (desired_state, show_voice, choices) != self._layout_state:
+            self._layout_state = (desired_state, show_voice, choices)
+            if desired_state == "choosing":
+                key_count = getattr(self._deck, "KEY_COUNT", 15) or 15
+                self._apply_layout(instrument_buttons(list(instruments or []), key_count), skip_indices=frozenset())
+            elif desired_state == "idle":
+                buttons = list(RECORDING_IDLE_BUTTONS)
                 if show_voice:
                     buttons.append(_RECORDING_VOICE)
-                if show_gain:
-                    buttons.append(_RECORDING_AUTO_GAIN)
                 self._apply_layout(buttons, skip_indices=frozenset())
             else:
                 self._apply_layout(
@@ -1084,8 +1099,6 @@ class StreamDeckController:
             with self._lock:
                 if show_voice and any(btn[0] == RECORDING_VOICE_KEY_INDEX for btn in self._buttons):
                     self._paint_key(RECORDING_VOICE_KEY_INDEX, *voice_key_visual(voice))
-                if show_gain and any(btn[3] == "g" for btn in self._buttons):
-                    self._paint_key(RECORDING_AUTO_GAIN_KEY_INDEX, *auto_gain_key_visual(sound_check))
                 if self._has_dials:
                     self._update_touchscreen()
             return

@@ -2,9 +2,8 @@
 
 Draws the same buttons — icons, labels, colors — the physical Stream Deck
 shows for the recording page (see streamdeck_controller.py: RECORDING_
-BUTTONS/RECORDING_VOLUME_BUTTONS/RECORDING_IDLE_BUTTONS/RECORDING_
-IDENTIFYING_BUTTONS/RECORDING_IDENTIFIED_BUTTONS and the *_visual()
-helpers), and drives clicks through the same key characters RecordingDeck
+BUTTONS/RECORDING_VOLUME_BUTTONS/RECORDING_IDLE_BUTTONS/instrument_buttons
+and the *_visual() helpers), and drives clicks through the same key characters RecordingDeck
 Driver.handle_key() expects, so an on-screen tile behaves exactly like
 pressing the corresponding physical key — one set of layout/behavior
 tables, two input devices.
@@ -20,12 +19,11 @@ from PIL import ImageTk
 
 from ..streamdeck_controller import (
     RECORDING_BUTTONS,
-    RECORDING_IDENTIFIED_BUTTONS,
-    RECORDING_IDENTIFYING_BUTTONS,
     RECORDING_IDLE_BUTTONS,
     RECORDING_MONITOR_TOGGLE_KEY_INDEX,
     RECORDING_VOLUME_BUTTONS,
     button_visual,
+    instrument_buttons,
     monitor_toggle_visual,
     recording_toggle_visual,
     render_button_image,
@@ -45,29 +43,18 @@ _COLS = 5
 # its own last key (stop_session_button), in every layout.
 _STOP_BUTTON = stop_session_button(15)
 _ALL_BUTTONS: list[tuple] = list(RECORDING_BUTTONS) + list(RECORDING_VOLUME_BUTTONS)
-# Every key index that shows up in *any* layout (active session or any of
-# the three idle-family ones) needs a widget gridded somewhere; _redraw()
-# shows/hides them per-key according to whichever table is current, since
-# key 2 in particular is shared between an idle-family layout
-# (Re-identify) and the active layout (Next) — the old static "idle vs.
-# active" partition this used to use doesn't hold once there are three
-# idle-family layouts instead of one.
-_IDLE_FAMILY_LAYOUTS: dict[str, list[tuple]] = {
-    "idle": RECORDING_IDLE_BUTTONS,
-    "identifying": RECORDING_IDENTIFYING_BUTTONS,
-    "ready": RECORDING_IDENTIFIED_BUTTONS,
-}
-_ALL_KEY_INDICES: set[int] = {btn[0] for btn in _ALL_BUTTONS} | {
-    btn[0] for buttons in _IDLE_FAMILY_LAYOUTS.values() for btn in buttons
-} | {_STOP_BUTTON[0]}
+# Every key of a 15-key deck gets a widget: the instrument keys of the
+# "choosing" layout can take any of them. _redraw() shows/hides them per
+# key according to whichever layout is current.
+_ALL_KEY_INDICES: set[int] = set(range(15))
 
 
 class StreamDeckEmulator(ttk.Frame):
     """Grid of on-screen keys mirroring the physical Stream Deck's
     recording-page layout. `on_key` is called with the same key characters
     RecordingDeckDriver.handle_key() expects — the Record tab wires it
-    straight to that method (with "r"/"s"/"i"/"p" special-cased to the
-    existing Start/Identify/Play/Unpause/Stop button flow) so clicking a
+    straight to that method (with "r"/"s" and the instrument keys special-
+    cased to its own Start/choose/Unpause/Stop flow) so clicking a
     tile does exactly what pressing the real one would."""
 
     def __init__(self, master: tk.Misc, on_key: Callable[[str], None]) -> None:
@@ -76,6 +63,7 @@ class StreamDeckEmulator(ttk.Frame):
         self._phase = "idle"
         self._video_check_phase = "idle"
         self._identify_state = "idle"
+        self._instruments: list[dict] = []
         self._monitoring_mode = "production"
         self._images: dict[int, ImageTk.PhotoImage] = {}
         self._buttons: dict[int, tk.Button] = {}
@@ -125,7 +113,9 @@ class StreamDeckEmulator(ttk.Frame):
     def _current_buttons(self) -> list[tuple]:
         if self._phase != "idle":
             return [*_ALL_BUTTONS, _STOP_BUTTON]
-        return [*_IDLE_FAMILY_LAYOUTS.get(self._identify_state, RECORDING_IDLE_BUTTONS), _STOP_BUTTON]
+        if self._identify_state == "choosing":
+            return [*instrument_buttons(self._instruments, 15), _STOP_BUTTON]
+        return [*RECORDING_IDLE_BUTTONS, _STOP_BUTTON]
 
     def _set_face(self, idx: int, icon: str | None, label: str | None, color: tuple) -> None:
         photo = ImageTk.PhotoImage(render_button_image(icon, label, color, size=_KEY_SIZE, label_px=_LABEL_PX))
@@ -160,10 +150,12 @@ class StreamDeckEmulator(ttk.Frame):
 
     def update_recording_page(
         self, phase: str, video_check_phase: str = "idle", identify_state: str = "idle",
+        instruments: list[dict] | None = None,
     ) -> None:
         self._phase = phase
         self._video_check_phase = video_check_phase
         self._identify_state = identify_state
+        self._instruments = list(instruments or [])
         self._redraw()
 
     def update_monitoring_mode(self, mode: str) -> None:

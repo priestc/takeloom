@@ -96,11 +96,10 @@ def dispatch(backend: Backend, op: str, args: dict) -> dict:
         return backend.edit_backing_track(
             args["take_filename"], args["trim_start_seconds"], args["trim_end_seconds"],
         )
-    if op == "start_auto_detect_instrument":
-        backend.start_auto_detect_instrument()
-        return {}
-    if op == "stop_auto_detect_instrument":
-        backend.stop_auto_detect_instrument()
+    if op == "selectable_instruments":
+        return {"instruments": backend.selectable_instruments()}
+    if op == "select_instrument":
+        backend.select_instrument(args["name"])
         return {}
     if op == "start_recording":
         req = StartRecordingRequest(

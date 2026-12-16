@@ -53,24 +53,9 @@ VAULT_FIELDS = [
 
 _VAULT_MODE_LABELS = [("local", "Local only"), ("remote", "Remote only"), ("both", "Both")]
 
-# How a USB MIDI device is shown among the ordinary input labels in an
-# instrument row's single Input dropdown (see _InstrumentRow): a MIDI
-# instrument has no InputLabel/channel of its own — its sound is
-# synthesized rather than captured (config.Instrument.is_midi) — but
-# from the operator's point of view "where does this instrument's sound
-# come from" is one question with one answer, so both kinds of source
-# share one picker rather than making a MIDI row's Input column a
-# meaningless leftover. The prefix is what _InstrumentRow.
-# _parse_input_selection maps back to midi_device on save.
-_MIDI_INPUT_PREFIX = "MIDI: "
-# The Input dropdown's one analog entry: the interface, any of its inputs
-# (auto-detect hears which, from the sound: nothing to set up).
-_AUDIO_INPUT_CHOICE = "Audio interface (any input)"
-
-
-def _midi_input_choice(device_name: str) -> str:
-    """The Input dropdown entry standing for USB MIDI device `device_name`."""
-    return f"{_MIDI_INPUT_PREFIX}{device_name}"
+# What the old Input column's analog entry stood for: the interface. Kept
+# only as the (one) "input label" name rows are built with.
+_AUDIO_INPUT_CHOICE = "Audio interface"
 
 
 class _InstrumentRow:
@@ -91,15 +76,13 @@ class _InstrumentRow:
     _on_tuning_preset_picked below) — empty (no presets, e.g. drums/
     midi-keyboard) just leaves it a plain text field.
 
-    The Input dropdown lists both kinds of source together: the studio's
-    configured input labels, and every visible USB MIDI device, shown as
-    "MIDI: <device>" (see _MIDI_INPUT_PREFIX). Picking a MIDI entry is
-    what makes the row MIDI-driven (config.Instrument.midi_device/
-    synth_voice — see audio/synth.py, audio/midi_input.py): its sound is
-    synthesized from that keyboard's notes inside the recording engine
-    rather than captured off an analog channel, so it has no InputLabel/
-    channel of its own and to_instrument() saves midi_device with
-    input_label blank.
+    The "Recorded with" column isn't set up: it follows from the label
+    (_refresh_recorded_via). A "midi-keyboard" row is MIDI-driven
+    (config.Instrument.midi_device — see audio/synth.py, audio/
+    midi_input.py): its sound is synthesized from whichever keyboard is
+    plugged in. Every other row is recorded from the audio interface,
+    through the microphone input or plugged straight in (audio/devices.py's
+    instrument_input).
 
     Which synth sound (piano/organ — audio/synth.py's SYNTH_VOICES) a
     MIDI row actually plays isn't set here at all — that's the Record
@@ -137,14 +120,14 @@ class _InstrumentRow:
         instrument_volume: int = 100,
     ) -> None:
         self._on_remove = on_remove
-        # Kept current by set_input_choices() — _parse_input_selection
-        # checks it first so an analog input label that happens to be
-        # named like a MIDI entry still resolves as the analog one.
         self._input_label_names = list(input_label_names)
-
-        selection = _midi_input_choice(midi_device) if midi_device else _AUDIO_INPUT_CHOICE
-        choices = self._input_choices(input_label_names, midi_device_names, selection)
-        self.input_label_var = tk.StringVar(value=selection or (choices[0] if choices else ""))
+        # How it's recorded isn't set up: it follows from its label (a
+        # "midi-keyboard" is played on whichever MIDI keyboard is plugged
+        # in; a mic'd one through the microphone input; the rest DI'd —
+        # audio/devices.py's instrument_input). Its keyboard is kept.
+        self._midi_device = midi_device
+        self._midi_device_names = list(midi_device_names)
+        self.input_label_var = tk.StringVar(value="")
         self.full_name_var = tk.StringVar(value=full_name)
         self.label_var = tk.StringVar(value=label or INSTRUMENT_LABELS[0])
         self.musician_var = tk.StringVar(value=musician)
@@ -174,7 +157,7 @@ class _InstrumentRow:
         self.widgets = [
             ttk.Entry(table, textvariable=self.full_name_var, width=20),
             ttk.Combobox(table, textvariable=self.label_var, values=INSTRUMENT_LABELS, state="readonly", width=16),
-            ttk.Combobox(table, textvariable=self.input_label_var, values=choices, state="readonly", width=19),
+            ttk.Label(table, textvariable=self.input_label_var, width=19, foreground="#444444"),
             ttk.Entry(table, textvariable=self.musician_var, width=10),
             tuning_combo,
             ttk.Button(table, text="Remove", command=lambda: self._on_remove(self)),
@@ -189,43 +172,24 @@ class _InstrumentRow:
         # that sets it programmatically later would silently stop
         # refreshing the tuning dropdown too).
         self.label_var.trace_add("write", self._refresh_tuning_presets)
+        self.label_var.trace_add("write", self._refresh_recorded_via)
+        self._refresh_recorded_via()
 
-    @staticmethod
-    def _input_choices(
-        input_label_names: list[str], midi_device_names: list[str], current: str = "",
-    ) -> list[str]:
-        """Every Input dropdown entry: the configured input labels first,
-        then each visible USB MIDI device as "MIDI: <device>".
-
-        `current`, when it isn't among those already, is appended so a
-        readonly combobox can still *display* a selection whose hardware
-        isn't visible right now — a MIDI keyboard that's unplugged (or
-        an input label since renamed) would otherwise silently blank
-        itself out of the row and get dropped on the next Save."""
-        choices = list(input_label_names)
-        choices += [_midi_input_choice(name) for name in midi_device_names]
-        if current and current not in choices:
-            choices.append(current)
-        return choices
+    def _refresh_recorded_via(self, *_args) -> None:
+        from ..audio.devices import instrument_input_kind
+        label = self.label_var.get().strip()
+        if label == "midi-keyboard":
+            text = "MIDI keyboard"
+        else:
+            text = "Microphones" if instrument_input_kind(label) == "mic" else "Plugged in (DI)"
+        self.input_label_var.set(text)
 
     def set_input_choices(self, input_label_names: list[str], midi_device_names: list[str]) -> None:
         """Refresh the Input dropdown's choices, e.g. after "Reload
         Devices" — mirrors _InputRow.set_input_devices. Never touches
-        the current selection (see _input_choices' `current`)."""
+        the current selection."""
         self._input_label_names = list(input_label_names)
-        self.widgets[2]["values"] = self._input_choices(
-            input_label_names, midi_device_names, self.input_label_var.get().strip(),
-        )
-
-    def _parse_input_selection(self, selection: str) -> tuple[str, str]:
-        """Split an Input dropdown selection into the (input_label,
-        midi_device) pair config.Instrument stores — exactly one of
-        which is ever non-empty. A real input label wins over the
-        "MIDI: " prefix if one is somehow named that way, so an analog
-        input can never be mistaken for a MIDI device."""
-        if selection.startswith(_MIDI_INPUT_PREFIX):
-            return "", selection[len(_MIDI_INPUT_PREFIX):].strip()
-        return "", ""  # the audio interface
+        self._midi_device_names = list(midi_device_names)
 
     def _refresh_tuning_presets(self, *_args) -> None:
         presets = TUNING_PRESETS_BY_LABEL.get(self.label_var.get().strip(), [])
@@ -247,11 +211,14 @@ class _InstrumentRow:
 
     def to_instrument(self) -> Instrument | None:
         full_name = self.full_name_var.get().strip()
-        # Exactly one of these is ever set — Input is a single picker
-        # over both kinds of source (see _parse_input_selection), and
         # config.Instrument.is_midi (what every backend.py code path
         # branches on) is just "midi_device is non-empty".
-        _input_label, midi_device = self._parse_input_selection(self.input_label_var.get().strip())
+        midi_device = ""
+        if self.label_var.get().strip() == "midi-keyboard":
+            # Whichever keyboard is plugged in when it's chosen on the Record
+            # tab (backend.py's select_instrument); its last one until then.
+            midi_device = self._midi_device or (self._midi_device_names[0] if self._midi_device_names
+                                                else "MIDI keyboard")
         if not full_name:
             return None
         return Instrument(
@@ -673,11 +640,11 @@ class StudioSetupFrame(ttk.Frame):
                  "song's need for a take, so recording one with either won't have the setlist offer "
                  "it again for the other. Tuning is the Record tab's tuner target notes, low to high "
                  "(e.g. \"E2 A2 D3 G3 B3 E4\" for standard guitar) — leave blank to use a sensible "
-                 "default for the instrument's label. Input is the audio interface (any of its inputs) or "
-                 "a USB MIDI device (shown as \"MIDI: ...\"); picking a MIDI one makes the instrument "
-                 "MIDI-driven (give it the \"midi-keyboard\" label) — its sound is synthesized from "
-                 "that keyboard's notes right inside the recording engine instead of captured off an "
-                 "analog channel. Which synth sound it plays (piano/organ) is picked live on the "
+                 "default for the instrument's label. How it's recorded follows from its label: drums "
+                 "and acoustic guitar through microphones (a second mic makes it stereo), guitars and "
+                 "basses plugged straight in (DI), and a \"midi-keyboard\" from whichever USB MIDI "
+                 "keyboard is plugged in — its sound synthesized from the keyboard's notes right inside "
+                 "the recording engine. Which synth sound it plays (piano/organ) is picked live on the "
                  "Record page, not here — it's a change you'd make while playing, not while setting up. "
                  "What each of a keyboard's own knobs and faders does is built into takeloom for the "
                  "keyboards it supports.",
@@ -689,7 +656,7 @@ class StudioSetupFrame(ttk.Frame):
         self.table.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         row += 1
 
-        headers = ["Full name", "Label", "Input", "Musician", "Tuning", ""]
+        headers = ["Full name", "Label", "Recorded with", "Musician", "Tuning", ""]
         for col, text in enumerate(headers):
             ttk.Label(self.table, text=text).grid(row=0, column=col, sticky="w", padx=(0, 6))
 

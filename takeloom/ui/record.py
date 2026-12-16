@@ -17,10 +17,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from ..audio.pitch import TunerSmoother
 from ..audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
 from ..backend import SESSION_OPEN_CANCELLED, BackendError, StartRecordingRequest
-from ..streamdeck_controller import STOP_SESSION_KEY
+from ..streamdeck_controller import INSTRUMENT_KEY_PREFIX, STOP_SESSION_KEY
 from ..config import StudioConfig
 from ..project import SESSION_SETLIST, Setlist, TrackEntry
 from ..recording_driver import RecordingDeckDriver
@@ -28,13 +27,12 @@ from ..utils import format_duration
 from .app_state import AppState
 from .instrument_colors import color_for_label
 from .level_meter import LevelMeter
-from .tuner_meter import TunerMeter
 from .setlist_row import SetlistRow
 from .streamdeck_emulator import StreamDeckEmulator
 from .video_check_dialog import VideoCheckDialog
 
-# Ring thickness (px) a connected-instrument box gets once auto-detect
-# picks it out, and the two sizes its own instrument-name text switches
+# Ring thickness (px) a connected-instrument box gets once it's the
+# instrument chosen, and the two sizes its own instrument-name text switches
 # between — see RecordFrame._mark_device_identified/_make_device_box.
 _BOX_HIGHLIGHT_THICKNESS = 3
 _BOX_NAME_FONT_NORMAL = ("TkDefaultFont", 10, "bold")
@@ -82,32 +80,20 @@ class RecordFrame(ttk.Frame):
         # (is_recording, asked in _attach_backend): keeps the screen on
         # (sleep_guard) until the session's own next event says where it's at.
         self._session_open_at_attach = False
-        # Name of whichever instrument backend.py's start_auto_detect_
-        # instrument locked onto — "" until it has (see _begin_identify/
-        # _handle_auto_detect_status). This is what a session actually
-        # starts with; there's no manual instrument picker anymore.
+        # The instrument chosen with an instrument key (backend.py's
+        # select_instrument) — "" until one is. This is what a session
+        # starts with.
         self._detected_instrument = ""
         # Whether that instrument is MIDI-driven (config.Instrument.
-        # is_midi) — set alongside _detected_instrument by _handle_auto_
-        # detect_status's "detected" branch, and what controls whether
-        # the "Sound" picker (self.synth_voice_row, built in _build_left)
-        # is shown at all; meaningless while this is "" or False.
+        # is_midi): whether the "Sound" picker (self.synth_voice_row) shows.
         self._detected_is_midi = False
-        # Sub-state of an "idle" _phase — see the "instrument identify
-        # cycle" section below for the full "idle" -> "identifying" ->
-        # "ready" -> (Play opens a session) flow.
+        # Sub-state of an "idle" _phase: "idle" (Start Local/Start Streaming
+        # shown) or "choosing" (one key per instrument in self._choices).
         self._identify_state = "idle"
+        self._choices: list[dict] = []
         # Which idle button ("Start Local"=False, "Start Streaming"=True)
-        # kicked off the current _identify_state != "idle" cycle — read
-        # back by _confirm_start() once Play is pressed.
+        # was pressed — read back once an instrument key is.
         self._pending_streaming = False
-        # Tk equivalent of RecordingDeckDriver.tuner_note/tuner_cents/
-        # _tuner_smoother — see the tuner_meter widget built in
-        # _build_left and _handle_tuner_status below. Only meaningful
-        # (and only ever set) while self._identify_state != "idle".
-        self._tuner_note: str | None = None
-        self._tuner_cents = 0.0
-        self._tuner_smoother = TunerSmoother()
         self._monitoring_mode = "production"  # "production" | "recording" — refreshed in _on_loaded
         self._preview_sub = None
         # camera_device -> {"frame", "image", "caption", "imgtk", "width"}: one
@@ -127,7 +113,7 @@ class RecordFrame(ttk.Frame):
         # devices. kind is "midi" or "audio"; device_name is the raw MIDI
         # port name for a MIDI box, or the configured InputLabel's own
         # label for an audio one. Populated the moment the Record page
-        # loads, independent of Start/auto-detect — see that method's
+        # loads, independent of choosing an instrument — see that method's
         # own docstring for why.
         self._device_boxes: dict[tuple[str, str], dict] = {}
 
@@ -201,20 +187,15 @@ class RecordFrame(ttk.Frame):
     def _attach_backend(self) -> None:
         if self._current_backend is not None:
             self._current_backend.off_event(self._on_backend_event)
-            if not self._detected_instrument:
-                try:
-                    self._current_backend.stop_auto_detect_instrument()
-                except BackendError:
-                    pass
         self._stop_preview()
         self._detected_instrument = ""
         self._detected_is_midi = False
         self._identify_state = "idle"
+        self._choices = []
         self._pending_streaming = False
-        self._tuner_note = None
         if hasattr(self, "detected_instrument_var"):
             self.detected_instrument_var.set("")
-            self.auto_detect_status_var.set("")
+            self.instrument_status_var.set("")
         self._current_backend = self.app_state.backend
         self._current_backend.on_event(self._on_backend_event)
         self._streamdeck_driver.rebind_backend(self._current_backend)
@@ -414,43 +395,21 @@ class RecordFrame(ttk.Frame):
 
         row = self._build_connected_devices_panel(left, row)
 
-        # No more manual Instrument dropdown — pressing Start Local/Start
-        # Streaming (on the on-screen Stream Deck emulator below) kicks off
-        # backend.py's start_auto_detect_instrument(), which listens across
-        # every configured instrument's own channel at once and locks onto
-        # whichever one the classifier commits to; that becomes "the
-        # instrument" the session Play then opens uses, same role the
-        # dropdown used to play. Redetect here is a convenience duplicate
-        # of the deck's own Re-identify tile (_redo_identify) — same
-        # action, two entry points. See _handle_auto_detect_status/
-        # _begin_identify.
-        #
-        # detected_instrument_var itself is kept (still updated
-        # throughout the identify cycle) but no longer rendered here —
-        # the connected-instruments panel above is what shows which
-        # instrument was found now (see _mark_device_identified: the
-        # matching box is what's left on screen, enlarged, once
-        # detection commits), so a second, separate "here's what we
-        # found" label directly under it was just the same answer twice.
-        detect_row = ttk.Frame(left)
-        detect_row.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 2))
+        # Start Local/Start Streaming (on the on-screen Stream Deck emulator
+        # below) shows one key per instrument that can be recorded right
+        # now; pressing one opens the session with it (_begin_choosing/
+        # _choose_instrument).
         self.detected_instrument_var = tk.StringVar(value="")
-        self.redetect_button = ttk.Button(detect_row, text="Redetect", command=self._redo_identify)
-        self.redetect_button.pack(side="left")
-        self.redetect_button.state(["disabled"])  # enabled once identifying/ready — see _set_controls_enabled
-        row += 1
-
-        self.auto_detect_status_var = tk.StringVar(value="")
-        ttk.Label(left, textvariable=self.auto_detect_status_var, foreground="#666666", wraplength=360).grid(
+        self.instrument_status_var = tk.StringVar(value="")
+        ttk.Label(left, textvariable=self.instrument_status_var, foreground="#666666", wraplength=360).grid(
             row=row, column=0, columnspan=2, sticky="w", pady=(0, 12)
         )
         row += 1
 
-        # Only shown once auto-detect commits to a MIDI-driven instrument
-        # (self._detected_is_midi — see _handle_auto_detect_status's
-        # "detected" branch, which grid()/grid_remove()s this and sets
-        # synth_voice_var to whatever's currently playing) and stays up
-        # right through an active session, not just the "ready" phase —
+        # Only shown once a MIDI-driven instrument is chosen
+        # (self._detected_is_midi — see _handle_instrument_selected, which
+        # grid()/grid_remove()s this and sets synth_voice_var to whatever's
+        # currently playing) and stays up right through an active session —
         # a MIDI instrument's sound is meant to be changeable live while
         # playing, not just chosen once before Record. Selecting a new
         # value calls backend.set_synth_voice immediately (see _on_synth_
@@ -468,37 +427,13 @@ class RecordFrame(ttk.Frame):
         self.synth_voice_row.grid_remove()
         row += 1
 
-        # Tk equivalent of streamdeck_controller.py's touchscreen tuner
-        # needle — only shown while self._identify_state == "identifying"
-        # (see _begin_identify/_redo_identify, which grid() it, and
-        # _handle_auto_detect_status's "detected" branch, which grid_
-        # remove()s it again once a scan locks onto an instrument).
-        self.tuner_meter = TunerMeter(left)
-        self.tuner_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-        self.tuner_meter.grid_remove()
-        row += 1
-
-        # The sound check (backend.py's "sound_check_status"): the
-        # identified instrument's input level and which way to turn the
-        # gain, alongside the tuner until Play — and the audio interface's
-        # own Auto Gain where it has one (a Scarlett 4i4's inputs 1 and 2).
-        # See _handle_sound_check_status.
-        self.sound_check_row = ttk.Frame(left)
-        self.sound_check_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-        self.sound_check_var = tk.StringVar(value="")
-        self.sound_check_label = ttk.Label(self.sound_check_row, textvariable=self.sound_check_var, wraplength=300)
-        self.sound_check_label.pack(side="left", fill="x", expand=True)
-        self.auto_gain_button = ttk.Button(self.sound_check_row, text="Auto Gain", command=self._auto_gain)
-        self.sound_check_row.grid_remove()
-        row += 1
-
         # Never picked here: every session plays Up next, which the vault
         # makes for the identified instrument (its requested takes, then
         # its overflow setlist — set on the vault's Setlists page).
         ttk.Label(left, text="Setlist").grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=4)
         self.project_var = tk.StringVar(value=SESSION_SETLIST)
         self.up_next_var = tk.StringVar(
-            value="Up next: from the vault once the instrument's identified — its requested takes, then its "
+            value="Up next: from the vault once the instrument's chosen — its requested takes, then its "
                   "overflow setlist (the vault's Setlists page).")
         ttk.Label(left, textvariable=self.up_next_var, wraplength=320, foreground="#444444").grid(
             row=row, column=1, sticky="w", pady=4)
@@ -558,7 +493,7 @@ class RecordFrame(ttk.Frame):
 
         self.streamdeck_emulator = StreamDeckEmulator(left, on_key=self._on_emulator_key)
         self.streamdeck_emulator.grid(row=row, column=0, columnspan=2, pady=(8, 0))
-        self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+        self._update_emulator()
         self.streamdeck_emulator.update_monitoring_mode(self._monitoring_mode)
         row += 1
 
@@ -571,7 +506,7 @@ class RecordFrame(ttk.Frame):
 
     # --- connected instruments panel (top of left column) ---
     #
-    # Deliberately independent of the Start/auto-detect cycle below: a
+    # Deliberately independent of choosing an instrument below: a
     # box for every *configured Instrument* whose own device is
     # currently connected appears the moment the Record page loads,
     # already labeled with that instrument's name — not one box per raw
@@ -584,9 +519,8 @@ class RecordFrame(ttk.Frame):
     # same generic port name) each still get their own box, since each
     # is independently "ready to record" the moment that shared device
     # is connected — you just don't know which one is actually being
-    # played until you press Start. That's what auto-detect answers:
-    # once it commits (_handle_auto_detect_status's "detected" branch),
-    # the one matching box is highlighted (a colored ring — see
+    # played until its key is pressed. Once one is
+    # (_handle_instrument_selected), the one matching box is highlighted (a colored ring — see
     # _mark_device_identified/_reset_device_identifications), not
     # relabeled, since every box already shows its own instrument's name
     # from the moment it appeared.
@@ -717,15 +651,13 @@ class RecordFrame(ttk.Frame):
         return {"frame": frame, "label": label, "name_label": name_label}
 
     def _mark_device_identified(self, full_name: str) -> None:
-        """Auto-detect just committed to `full_name` — ring its box and
+        """`full_name` was just chosen — ring its box and
         enlarge its instrument-name text (it already shows that
         instrument's own name; see the panel's own docstring for why
         nothing here needs relabeling), and hide every other box
         entirely, so the one thing left on screen is unambiguous. A
         no-op for `full_name` if it somehow has no box right now
-        (shouldn't happen — auto-detect only ever finds an instrument
-        whose device is connected, the same condition a box requires —
-        but harmless either way)."""
+        (harmless)."""
         self._identified_full_name = full_name
         for key, box in self._device_boxes.items():
             if key == full_name:
@@ -739,10 +671,9 @@ class RecordFrame(ttk.Frame):
         """Undo _mark_device_identified — turn every box's ring off,
         its instrument-name text back to normal size, and bring back
         whichever boxes it hid. Called wherever the rest of the
-        identify cycle resets (_begin_identify/_redo_identify/session
-        end), so a box never keeps showing a *previous* session's
-        highlight (or stays hidden) once a new identify cycle is
-        underway. No box's instrument name itself is ever touched here
+        choice resets (_reset_identify: Stop, session end), so a box
+        never keeps showing a *previous* session's highlight (or stays
+        hidden). No box's instrument name itself is ever touched here
         — unlike the old device-keyed design, there's nothing that ever
         needs to go back to a "not yet identified" placeholder."""
         self._identified_full_name = None
@@ -1049,9 +980,8 @@ class RecordFrame(ttk.Frame):
         self._refresh_setlist()
 
     def _prepare_up_next(self, instrument_name: str, then=None) -> None:
-        """Get Up next from the vault for the instrument just identified,
-        and show it; then `then()` (a MIDI keyboard's automatic start) once
-        it's loaded. The session remakes it as it opens anyway: this is
+        """Get Up next from the vault for the instrument just chosen, and
+        show it; then `then()` (opening the session) once it's loaded. The session remakes it as it opens anyway: this is
         so what's coming can be seen first."""
         backend = self.app_state.backend
         self.up_next_var.set("Up next: getting it from the vault…")
@@ -1080,9 +1010,8 @@ class RecordFrame(ttk.Frame):
 
     def _persist_last_selection(self) -> None:
         """Remembered so the Record tab reopens on the same project next
-        launch. last_selected_instrument isn't touched here — there's no
-        manual instrument picker anymore, start_auto_detect_instrument
-        persists it itself the moment it locks onto one (see backend.py)."""
+        launch. last_selected_instrument isn't touched here: backend.py's
+        select_instrument saves it as an instrument key is pressed."""
         if self.config_obj is None:
             return
         name = self.config_obj.last_selected_project = self.project_var.get()
@@ -1096,156 +1025,103 @@ class RecordFrame(ttk.Frame):
             backend.save_config(config)
         self._run_backend(persist)
 
-    # --- instrument identify cycle (replaces the old manual dropdown) ---
+    # --- choosing the instrument ---
     #
     # Mirrors RecordingDeckDriver's own identify_state machine (see
-    # recording_driver.py's _begin_identify/_redo_identify/_confirm_start)
-    # so the on-screen Stream Deck emulator behaves identically to the
-    # physical one, just with this frame's own Tk-specific UI (spinner,
-    # button disabling, error dialogs) layered on top instead of going
-    # through the shared driver — same reason _on_emulator_key already
-    # special-cased "r"/"s" before this feature existed. `self._identify_
-    # state` is "idle" (Start Local/Start Streaming shown) | "identifying"
-    # (a scan is listening; only Re-identify shown) | "ready" (auto-detect
-    # committed to an instrument; Play + Re-identify shown).
+    # recording_driver.py's _begin_choosing/_choose) so the on-screen Stream
+    # Deck emulator behaves like the physical one, with this frame's own
+    # Tk-side status text, key disabling and error dialogs on top.
+    # `self._identify_state` is "idle" (Start Local/Start Streaming shown) |
+    # "choosing" (one key per instrument in self._choices).
+
+    def _update_emulator(self) -> None:
+        self.streamdeck_emulator.update_recording_page(
+            self._phase, self._video_check_phase, self._identify_state,
+            instruments=self._choices if self._identify_state == "choosing" else None,
+        )
 
     def _reset_identify(self) -> None:
-        """Back to before Start Local/Start Streaming: no instrument, no tuner."""
+        """Back to before Start Local/Start Streaming: no instrument chosen."""
         self._detected_instrument = ""
         self._detected_is_midi = False
         self.detected_instrument_var.set("")
         self._reset_device_identifications()
         self.synth_voice_row.grid_remove()
-        self.auto_detect_status_var.set("")
+        self.instrument_status_var.set("")
         self._identify_state = "idle"
-        self.redetect_button.state(["disabled"])
-        self._tuner_note = None
-        self.tuner_meter.grid_remove()
-        self.sound_check_row.grid_remove()
+        self._choices = []
 
-    def _begin_identify(self, streaming: bool) -> None:
-        """Start Local/Start Streaming was just pressed — remember which
-        (read back by _confirm_start once Play is pressed) and kick off a
-        fresh auto-detect scan. `self._phase` stays "idle" throughout;
-        only Play actually opens a session."""
-        self._pending_streaming = streaming
-        self._identify_state = "identifying"
-        self._detected_instrument = ""
-        self._detected_is_midi = False
-        self.detected_instrument_var.set("")
-        self._reset_device_identifications()
-        self.synth_voice_row.grid_remove()
-        self.auto_detect_status_var.set("Listening...")
-        self.redetect_button.state(["disabled"])
-        self._tuner_note = None
-        self._tuner_smoother.reset()
-        self.tuner_meter.clear()
-        self.tuner_meter.grid()
-        self.sound_check_row.grid_remove()
-        self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
-        self._update_start_button_state()
+    def _begin_choosing(self, streaming: bool) -> None:
+        """Start Local/Start Streaming was just pressed — remember which and
+        show a key per instrument that can be recorded right now
+        (backend.selectable_instruments). `self._phase` stays "idle"; only
+        an instrument key opens a session."""
         backend = self.app_state.backend
-        self._run_backend(
-            lambda: backend.start_auto_detect_instrument(),
-            lambda _result, error: self._on_auto_detect_start_result(error),
-        )
 
-    def _on_auto_detect_start_result(self, error: str | None) -> None:
-        if not self.winfo_exists():
-            return
-        if error:
-            self.auto_detect_status_var.set(error)
+        def done(choices: list[dict] | None, error: str | None) -> None:
+            if not self.winfo_exists() or self._phase != "idle" or self._identify_state != "idle":
+                return
+            if error:
+                self.instrument_status_var.set(error)
+                return
+            if not choices:
+                self.instrument_status_var.set(
+                    "No instrument can be recorded right now: is the audio interface on? (Instruments are "
+                    "set up on the Studio Setup tab.)")
+                return
+            self._pending_streaming = streaming
+            self._choices = choices
+            self._identify_state = "choosing"
+            self.instrument_status_var.set("Choose the instrument to record.")
+            self._update_emulator()
 
-    def _redo_identify(self) -> None:
-        """Re-identify — available throughout "identifying"/"ready" so a
-        stalled or wrong detection can be restarted without backing all
-        the way out to Start Local/Start Streaming (which would also lose
-        the streaming/local choice already made)."""
-        self._identify_state = "identifying"
-        self._detected_instrument = ""
-        self._detected_is_midi = False
-        self.detected_instrument_var.set("")
-        self._reset_device_identifications()
-        self.synth_voice_row.grid_remove()
-        self.auto_detect_status_var.set("Listening...")
-        self.redetect_button.state(["disabled"])
-        self._tuner_note = None
-        self._tuner_smoother.reset()
-        self.tuner_meter.clear()
-        self.sound_check_row.grid_remove()
-        self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
-        self._update_start_button_state()
+        self._run_backend(backend.selectable_instruments, done)
+
+    def _choose_instrument(self, name: str) -> None:
+        """An instrument key: select it (backend.select_instrument), make its
+        Up next, and open the session. If opening fails, the keys stay up
+        for another try (_on_start_result)."""
+        for idx in range(len(self._choices)):
+            self.streamdeck_emulator.set_key_enabled(idx, False)
+        self.instrument_status_var.set(f"Starting with {name}…")
         backend = self.app_state.backend
-        # Fire-and-forget the stop (a no-op if nothing's actually still
-        # running, e.g. detection already committed) then start a fresh
-        # scan — chained so the second call doesn't race the first's
-        # mutual-exclusion teardown.
-        self._run_backend(
-            lambda: (backend.stop_auto_detect_instrument(), backend.start_auto_detect_instrument()),
-            lambda _result, error: self._on_auto_detect_start_result(error),
-        )
 
-    def _confirm_start(self) -> None:
-        """Play, pressed once auto-detect has committed to an instrument —
-        the moment the identify cycle actually ends and a session opens.
-        Deliberately doesn't reset self._identify_state itself:
-        _handle_backend_event's "recording_status" handling does that once
-        _phase actually leaves "idle", so a start failure (see
-        _on_start_result) leaves identify_state — and the emulator's
-        still-displayed "ready" layout — untouched, ready for the user to
-        just press Play again rather than losing the detected instrument
-        and having to redo the whole identify cycle."""
-        self._start_recording(streaming=self._pending_streaming)
+        def done(_result, error: str | None) -> None:
+            if not self.winfo_exists():
+                return
+            if error:
+                self._enable_choice_keys()
+                self.instrument_status_var.set(error)
+                return
+            self._prepare_up_next(name, lambda: self._start_recording(streaming=self._pending_streaming))
 
-    def _handle_auto_detect_status(self, data: dict) -> None:
-        phase = data.get("phase")
-        then = None
-        if phase == "listening":
-            self.auto_detect_status_var.set(data.get("status", "Listening..."))
-        elif phase == "detected":
-            name = data.get("instrument", "")
-            self._detected_instrument = name
-            self.detected_instrument_var.set(name.upper())
-            self._mark_device_identified(name)
-            label = data.get("label", "")
-            full_name = data.get("full_name", "")
-            detail = " — ".join(part for part in (label, full_name) if part)
-            self.auto_detect_status_var.set(f"Detected ({detail})" if detail else "Detected.")
-            self._detected_is_midi = bool(data.get("is_midi"))
-            if self._detected_is_midi:
-                self.synth_voice_var.set(data.get("synth_voice") or DEFAULT_SYNTH_VOICE)
-                self.synth_voice_row.grid()
-            else:
-                self.synth_voice_row.grid_remove()
-            if self._identify_state == "identifying":
-                self._identify_state = "ready"
-                if self._detected_is_midi:
-                    # "ready" is for tuning, and a keyboard is always in
-                    # tune: straight into the session, as if Play had been
-                    # pressed — once its own setlist (if any) is picked.
-                    then = self._confirm_start
-                # Every channel's stream just got torn down (see Backend.
-                # start_auto_detect_instrument), so no more tuner_status
-                # events are coming until the next scan — but deliberately
-                # leave the meter showing its last reading rather than
-                # hiding it: it should stay up right through "ready" until
-                # Play actually opens a session (_confirm_start) or Re-
-                # identify starts over (_redo_identify), not disappear the
-                # instant detection locks in before there's been a chance
-                # to actually look at it and finish tuning.
-            self.redetect_button.state(["!disabled" if self._phase == "idle" else "disabled"])
-            self._refresh_setlist()
-            self._update_start_button_state()
-            self._prepare_up_next(full_name or name, then)
-        elif phase == "stopped":
-            self.auto_detect_status_var.set("")
-        self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+        self._run_backend(lambda: backend.select_instrument(name), done)
+
+    def _enable_choice_keys(self) -> None:
+        for idx in range(len(self._choices)):
+            self.streamdeck_emulator.set_key_enabled(idx, True)
+
+    def _handle_instrument_selected(self, data: dict) -> None:
+        name = data.get("instrument", "")
+        self._detected_instrument = name
+        self.detected_instrument_var.set(name.upper())
+        self._mark_device_identified(name)
+        label = data.get("label", "")
+        self.instrument_status_var.set(" — ".join(part for part in (label, data.get("full_name", "")) if part))
+        self._detected_is_midi = bool(data.get("is_midi"))
+        if self._detected_is_midi:
+            self.synth_voice_var.set(data.get("synth_voice") or DEFAULT_SYNTH_VOICE)
+            self.synth_voice_row.grid()
+        else:
+            self.synth_voice_row.grid_remove()
+        self._refresh_setlist()
+        self._update_start_button_state()
 
     def _on_synth_voice_changed(self, _event: object = None) -> None:
         """The "Sound" picker was changed — applies immediately (no
         separate confirm step), whether or not a session is currently
         recording (see Backend.set_synth_voice: it reaches whichever
-        engine — the ambient monitor's during "ready", the session's
+        engine — the ambient monitor's before a session, the session's
         during "recording" — currently has this exact instrument open)."""
         if not self._detected_instrument:
             return
@@ -1266,65 +1142,6 @@ class RecordFrame(ttk.Frame):
             # Up next is the voice's (its requested takes, its overflow
             # setlist), not the keyboard's: show the new voice's.
             self._prepare_up_next(self._detected_instrument)
-
-    _SOUND_CHECK_COLORS = {"ok": "#1e9e5a", "check": "#c98a00", "bad": "#c62828", "": "#666666"}
-
-    def _handle_sound_check_status(self, data: dict) -> None:
-        if not data.get("active") or self._identify_state == "idle":
-            self.sound_check_row.grid_remove()
-            return
-        auto = data.get("auto_gain") or {}
-        running = auto.get("phase") == "running"
-        peak = data.get("peak_db")
-        parts = []
-        if peak is not None and not running:
-            parts.append(f"Level {peak:.0f} dBFS")
-        if data.get("gain_db") is not None:
-            parts.append(f"gain {data['gain_db']:.0f} dB")
-        head = (", ".join(parts) + ": ") if parts else ""
-        if running:
-            text, color = f"{auto.get('message')}… {int(auto.get('elapsed_s') or 0)}s", "#c98a00"
-        elif auto.get("phase") == "done" and data.get("state") == "listening":
-            text, color = auto.get("message") or "", "#1e9e5a" if auto.get("ok") else "#c62828"
-        else:
-            text = data.get("text") or ""
-            color = self._SOUND_CHECK_COLORS.get(data.get("severity") or "", "#666666")
-        self.sound_check_var.set(f"Sound check: {head}{text}")
-        self.sound_check_label.configure(foreground=color)
-        if data.get("auto_gain_available"):
-            self.auto_gain_button.configure(text="Cancel Auto Gain" if running else "Auto Gain")
-            self.auto_gain_button.pack(side="right")
-        else:
-            self.auto_gain_button.pack_forget()
-        self.sound_check_row.grid()
-
-    def _auto_gain(self) -> None:
-        backend = self.app_state.backend
-
-        def done(_result, error: str | None) -> None:
-            if error and self.winfo_exists():
-                self.sound_check_var.set(f"Sound check: {error}")
-        self._run_backend(lambda: backend.start_auto_gain(), done)
-
-    def _handle_tuner_status(self, data: dict) -> None:
-        # Meaningful throughout the whole identify cycle, not just
-        # "identifying" — once auto-detect commits, Backend keeps the
-        # needle live via _attach_tuner_sink (tapping the ambient monitor
-        # it opens on the just-detected channel), so readings keep
-        # arriving all through "ready" too, right up until Play actually
-        # opens a session (see backend.py's on_channel_detected/
-        # _attach_tuner_sink). Only "idle" — no identify cycle in
-        # progress at all — means a reading has nothing left to show it
-        # on (e.g. one straggling in from a scan already superseded by a
-        # session opening some other way).
-        if self._identify_state == "idle":
-            return
-        note = data.get("note")
-        if note is None:
-            return
-        self._tuner_note = note
-        self._tuner_cents = self._tuner_smoother.update(note, float(data.get("cents", 0.0)))
-        self.tuner_meter.set_reading(self._tuner_note, self._tuner_cents)
 
     def _select_row(self, index: int) -> None:
         if not self._setlist or index >= len(self._setlist.tracks):
@@ -1352,9 +1169,6 @@ class RecordFrame(ttk.Frame):
 
     def _set_controls_enabled(self, enabled: bool) -> None:
         self.refresh_devices_button.state(["!disabled"] if enabled else ["disabled"])
-        self.redetect_button.state(
-            ["!disabled" if (enabled and self._identify_state in ("identifying", "ready")) else "disabled"]
-        )
 
     # --- refresh devices (camera/audio plugged in after the UI was launched) ---
 
@@ -1508,15 +1322,6 @@ class RecordFrame(ttk.Frame):
         self._stop_preview()
         if self._current_backend is not None:
             self._current_backend.off_event(self._on_backend_event)
-            if not self._detected_instrument:
-                # Fire-and-forget: this frame is persistent (see app.py's
-                # TABS), so _on_destroy only actually runs at app
-                # shutdown — best-effort cleanup, not something anything
-                # else waits on.
-                try:
-                    self._current_backend.stop_auto_detect_instrument()
-                except BackendError:
-                    pass
         self.app_state.remove_listener(self._on_app_state_changed)
         self._streamdeck_driver.disconnect()
 
@@ -1524,47 +1329,42 @@ class RecordFrame(ttk.Frame):
 
     def _on_emulator_key(self, key: str) -> None:
         """Dispatch a click on the on-screen Stream Deck emulator. "r"
-        (Start Local/Unpause/Stop), "s" (Start Streaming), "i" (Re-
-        identify), and "p" (Play) reuse this frame's own request-building
-        and loading-state handling verbatim — same as a mouse click on the
-        old ttk button did — since they're the keys with real Tk-side UI
-        state to manage (see the "instrument identify cycle" section
-        above). Every other key (Next/Restart/Monitor/volume) has no Tk
-        equivalent of its own and goes straight through the shared driver,
-        exactly like a physical Stream Deck press does (see
-        _on_streamdeck_key)."""
+        (Start Local/Unpause/Stop), "s" (Start Streaming) and the instrument
+        keys go through this frame's own flow (its status text, key
+        disabling, error dialogs); every other key (Next/Restart/Monitor/
+        volume) goes straight through the shared driver, exactly like a
+        physical Stream Deck press does (see _on_streamdeck_key)."""
         if key == STOP_SESSION_KEY:
             # Always there, and never waits on anything: ends the session,
-            # calls off one still opening, or backs out of identifying.
+            # calls off one still opening, or backs out of choosing.
             self._streamdeck_driver.stop_session(on_done=lambda: self.after(0, self._after_stop_session))
         elif key in ("r", "s"):
             self._on_toggle_recording(streaming=(key == "s"))
-        elif key == "i":
-            if self._phase == "idle" and self._identify_state in ("identifying", "ready"):
-                self._redo_identify()
-        elif key == "p":
-            if self._phase == "idle" and self._identify_state == "ready":
-                self._confirm_start()
+        elif key.startswith(INSTRUMENT_KEY_PREFIX):
+            if self._phase == "idle" and self._identify_state == "choosing":
+                self._choose_instrument(key[len(INSTRUMENT_KEY_PREFIX):])
         else:
             self._streamdeck_driver.handle_key(key)
 
     def _on_toggle_recording(self, streaming: bool = False) -> None:
         if self._phase == "idle":
             if self._identify_state == "idle":
-                self._begin_identify(streaming=streaming)
+                self._begin_choosing(streaming=streaming)
         elif self._phase == "waiting":
             self._unpause_recording()
         elif self._phase == "recording":
             self._stop_recording()
 
     def _build_selected_request(self) -> StartRecordingRequest | None:
-        """Build a StartRecordingRequest from the auto-detected instrument
+        """Build a StartRecordingRequest from the chosen instrument
         and current project/track selection — shared by _start_recording
         and _start_video_check. Shows an error dialog and returns None if
         incomplete."""
-        instrument_name = self._detected_instrument
+        # The physical deck's instrument key (the shared driver) chooses
+        # without going through this frame's own flow.
+        instrument_name = self._detected_instrument or self._streamdeck_driver.selected_instrument
         if not instrument_name:
-            messagebox.showerror("Cannot start", "Still listening for an instrument — play something first.")
+            messagebox.showerror("Cannot start", "Choose an instrument first.")
             return None
         if not self._project_name:
             messagebox.showerror("Cannot start", "Select a setlist first.")
@@ -1602,14 +1402,12 @@ class RecordFrame(ttk.Frame):
 
     def _after_stop_session(self) -> None:
         """Stop Session done: with nothing open now, back to Start Local/
-        Start Streaming (from identifying, or a session called off as it
+        Start Streaming (from choosing, or a session called off as it
         opened — neither gets a phase change of its own)."""
         if not self.winfo_exists() or self._phase != "idle":
             return
-        if self._identify_state != "idle":
-            self._run_backend(lambda: self.app_state.backend.stop_auto_detect_instrument())
         self._reset_identify()
-        self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+        self._update_emulator()
         self.streamdeck_emulator.set_key_enabled(0, True)
         self.streamdeck_emulator.set_key_enabled(1, True)
         self._set_controls_enabled(True)
@@ -1628,6 +1426,8 @@ class RecordFrame(ttk.Frame):
             self.status_var.set("")
             self.streamdeck_emulator.set_key_enabled(0, True)
             self.streamdeck_emulator.set_key_enabled(1, True)
+            self._enable_choice_keys()
+            self.instrument_status_var.set("Choose the instrument to record.")
             self._update_start_button_state()
 
     def _unpause_recording(self) -> None:
@@ -1731,23 +1531,14 @@ class RecordFrame(ttk.Frame):
                     self._refresh_setlist_from_server()
                     # Reset for the *next* recording — a session just
                     # ended, and the performer may well pick up something
-                    # else for the next one. Detection itself only
-                    # (re)starts once Start Local/Start Streaming is
-                    # pressed again — see _begin_identify.
+                    # else for the next one: chosen again once Start Local/
+                    # Start Streaming is pressed — see _begin_choosing.
                     self._reset_identify()
                 else:
-                    # A session just actually opened — whether via Play
-                    # finishing the identify cycle (the normal path;
-                    # _confirm_start deliberately leaves this alone so a
-                    # start failure doesn't lose "ready") or some other way
-                    # entirely (e.g. a different Remote client called
-                    # start_recording directly while this frame's own
-                    # identify cycle was still in flight).
+                    # A session just actually opened.
                     self._identify_state = "idle"
-                    self._tuner_note = None
-                    self.tuner_meter.grid_remove()
-                    self.sound_check_row.grid_remove()
-                self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+                    self._choices = []
+                self._update_emulator()
                 # Both keys Start disabled against a double click: key 1 is
                 # Restart once a session's open, so it must come back too
                 # (it used to stay disabled the whole session).
@@ -1755,38 +1546,15 @@ class RecordFrame(ttk.Frame):
                 self.streamdeck_emulator.set_key_enabled(1, True)
                 self._set_controls_enabled(self._phase == "idle")
                 self._update_start_button_state()
-        elif event == "instrument_detected":
-            # Fired continuously during an active session by a separate,
-            # best-effort live classifier (see backend.py's start_recording)
-            # that keeps re-guessing which *configured* instrument the input
-            # sounds most like from its frequency content alone — a "does
-            # this still sound right" sanity check, not authoritative: it
-            # never touches the take's actual instrument/label assignment
-            # (that was already locked in by auto-detect before the session
-            # began). It used to overwrite the big "what we're recording as"
-            # header with its latest guess — which, being untrained/best-
-            # effort, could misfire (e.g. call a bass "Keystation" mid-take)
-            # and make it look like the session's instrument had silently
-            # changed, when nothing about the take actually had. Surface it
-            # on the smaller status line instead, and never touch
-            # detected_instrument_var once a session has locked one in.
-            if "instrument" in data:
-                confidence = data.get("confidence")
-                detail = f" ({confidence:.0%} confidence)" if isinstance(confidence, (int, float)) else ""
-                self.auto_detect_status_var.set(f"Live check: sounds like {data['instrument']}{detail}")
-        elif event == "auto_detect_status":
-            self._handle_auto_detect_status(data)
-        elif event == "tuner_status":
-            self._handle_tuner_status(data)
-        elif event == "sound_check_status":
-            self._handle_sound_check_status(data)
+        elif event == "instrument_selected":
+            self._handle_instrument_selected(data)
         elif event == "video_check_status":
             if "status" in data:
                 self.status_var.set(data["status"])
             if "phase" in data:
                 self._video_check_phase = data["phase"]
                 self._update_recording_active()
-                self.streamdeck_emulator.update_recording_page(self._phase, self._video_check_phase, self._identify_state)
+                self._update_emulator()
                 self.video_check_button.configure(text=self._VIDEO_CHECK_BUTTON_TEXT[self._video_check_phase])
                 self.video_check_button.state(["!disabled"])
                 self._set_controls_enabled(self._video_check_phase == "idle")

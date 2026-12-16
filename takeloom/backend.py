@@ -29,10 +29,10 @@ from pathlib import Path
 from typing import Callable
 
 from .audio.filters import CompressorSettings
-from .audio.pitch import effective_tuning, nearest_target
+from .audio.pitch import nearest_target
 from .audio.scarlett2_direct_monitor import FOCUSRITE_DEVICE_NAME, monitor_mix_buses, set_channel_gains
 from .audio.stream_guard import close_stream, keep_alive
-from .config import DEFAULT_CONFIG_PATH, INSTRUMENT_LABELS, MAX_INSTRUMENT_VOLUME_PERCENT, Instrument, StudioConfig, input_channel
+from .config import DEFAULT_CONFIG_PATH, INSTRUMENT_LABELS, MAX_INSTRUMENT_VOLUME_PERCENT, Instrument, StudioConfig
 from .phone_camera.protocol import DEVICE_PREFIX, is_phone_device, phone_device_id
 from .project import REQUESTED_SONGS_SETLIST, SESSION_SETLIST, Project, Setlist, TakeInfo, TrackEntry
 from .processing.splicer import CLEAN_MIX_FLAC
@@ -1125,70 +1125,32 @@ class Backend(ABC):
         only when it actually stopped something."""
         ...
 
-    # --- auto-detect instrument (remote-capable, unlike everything else
-    # in this section) ---
+    # --- choosing the instrument ---
     #
-    # The Record tab no longer has a manual Instrument dropdown — this is
-    # what replaces it. Structurally the same scan as start_detect_all
-    # (every configured instrument's own channel, listened to at once,
-    # shared channels told apart by a scoped InstrumentClassifier) but
-    # with different intent: rather than running indefinitely for a
-    # human to walk around and confirm each instrument in turn, this
-    # locks onto and reports exactly the first instrument any channel's
-    # classifier commits to, tears every stream down, and finishes — a
-    # one-shot "which instrument is this session going to be" resolution
-    # that then feeds start_recording/begin_session's existing
-    # instrument_name parameter unchanged. For now a session still has
-    # exactly one instrument, decided once before Record is pressed —
-    # there's no mid-session re-detection yet.
-    #
-    # Unlike start_detect_all/start_instrument_train (Studio Setup tools
-    # for someone standing at the machine with the hardware), this has to
-    # work from a laptop in Remote mode too, since that's the normal way
-    # a session actually gets recorded (see CLAUDE.md) — so both methods
-    # are real RPC-backed Backend operations, not "RemoteBackend refuses"
-    # stubs. Progress reaches a remote caller the same way start_
-    # recording's already does: the call itself only kicks the scan
-    # off/stops it, everything else (including the final "detected")
-    # arrives via "auto_detect_status" events broadcast to every
-    # connected client, local or remote, same as any other backend event.
+    # After Start Local/Start Streaming, one button per instrument that can
+    # be recorded right now; pressing one selects it and opens the session.
+    # Nothing is listened for: how each kind of instrument is recorded (DI
+    # or microphones, which input) is known from its label.
 
     @abstractmethod
-    def start_auto_detect_instrument(self) -> None:
-        """Opens every configured instrument's own input channel at once
-        (same scan as start_detect_all) and starts listening. Emits
-        "auto_detect_status" events: phase "listening" right away (its
-        `status` notes any instrument skipped because its input isn't
-        available right now), then phase "detected" — with `instrument`,
-        `full_name`, and `label` set — the moment any channel's
-        classifier commits to a match, at which point every stream is
-        torn down, config.last_selected_instrument is updated to match
-        (same as manually picking it used to do), and ambient monitoring
-        resumes on that instrument's channel. Unlike start_detect_all,
-        this stops itself after the first detection rather than running
-        indefinitely. Raises BackendError immediately if a session, video
-        check, latency test, instrument train, or a detect-all run is
-        already active — same mutual exclusion as those — or if no
-        instrument's input can currently be opened at all.
-
-        Also emits "tuner_status" events ({input_label, note, cents,
-        frequency_hz}) roughly every quarter-second of non-silent audio
-        on any channel, for the Record tab's live tuner needle — see
-        audio/instrument_classifier.py's TunerTracker and audio/pitch.py's
-        nearest_target. `note`/`cents` are already resolved against
-        whichever instrument(s) share that channel's own tuning (or their
-        label's default), so a client just displays them; no separate
-        lookup needed."""
+    def selectable_instruments(self) -> list[dict]:
+        """The instruments that can be recorded right now, for the
+        instrument buttons shown after Start Local/Start Streaming: every
+        analog one while the audio interface is connected, and a MIDI one
+        only while a MIDI keyboard is plugged in. Each {"full_name",
+        "label", "is_midi", "input"} ("input": e.g. "Input 2 (DI)", or the
+        MIDI port)."""
         ...
 
     @abstractmethod
-    def stop_auto_detect_instrument(self) -> None:
-        """Cancel a running start_auto_detect_instrument before it's
-        found anything — a no-op, not an error, if none is running (in
-        particular, calling this after a "detected" event has already
-        fired is always a no-op, since the run already finished and tore
-        itself down at that point). Emits "auto_detect_status" with phase
-        "stopped" only when it actually stopped something."""
+    def select_instrument(self, name: str) -> None:
+        """Record with instrument `name` (a full_name): what's heard is
+        narrowed to it (its input, known from what it is: audio/devices.py's
+        instrument_input; or a MIDI keyboard that's plugged in) and it
+        becomes config.last_selected_instrument, the one the next session
+        opens with. Emits "instrument_selected" ({"instrument", "full_name",
+        "label", "is_midi", "synth_voice"}). Raises BackendError mid-session
+        or if it can't be recorded right now."""
         ...
 
     # --- sound check (alongside the tuner, once an instrument's identified) ---
@@ -1848,23 +1810,6 @@ class _ActiveDetectAll:
     stop_event: threading.Event
 
 
-@dataclass
-class _ActiveAutoDetect:
-    """The Record tab's "no instrument dropdown anymore" auto-detect run
-    — see Backend.start_auto_detect_instrument. Structurally the same as
-    _ActiveDetectAll (raw per-device sd.InputStreams, no engine) but with
-    different intent: this one locks onto and reports exactly one
-    instrument the moment any channel's classifier commits to a match,
-    then tears itself down — it's a one-shot "which instrument is this
-    session going to be" resolution, not Studio Setup's leave-it-running
-    walk-around-and-confirm-everything tool. Kept as a separate dataclass
-    (and separate mutual-exclusion slot) rather than reusing
-    _ActiveDetectAll so the two features can't be confused for each other
-    or accidentally torn down by the wrong stop_*/guard path."""
-    streams: list
-    stop_event: threading.Event
-
-
 # Scratch playback file -> the inputs it was last rendered from. Lets
 # _compressed_playback_path hand back the same file on a repeat Play
 # instead of re-decoding/compressing every time — keyed on the source's
@@ -1983,7 +1928,6 @@ class LocalBackend(Backend):
         self._active_video_check: _ActiveVideoCheck | None = None
         self._active_instrument_test: _ActiveInstrumentTest | None = None
         self._active_detect_all: _ActiveDetectAll | None = None
-        self._active_auto_detect: _ActiveAutoDetect | None = None
         self._active_session: _ActiveSession | None = None
         self._active_monitor: _ActiveMonitor | None = None
         # The sound check (audio/sound_check.py) on the identified
@@ -2548,7 +2492,7 @@ class LocalBackend(Backend):
         with self._record_lock:
             busy = any(a is not None for a in (
                 self._active_latency_test, self._active_video_check, self._active_session,
-                self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
+                self._active_instrument_test, self._active_detect_all,
                 self._active_monitor,
             ))
             if not busy:
@@ -4698,7 +4642,6 @@ class LocalBackend(Backend):
             or self._active_session is not None
             or self._active_instrument_test is not None
             or self._active_detect_all is not None
-            or self._active_auto_detect is not None
             or self._active_monitor is not None
         ):
             return False
@@ -4770,19 +4713,18 @@ class LocalBackend(Backend):
         self._ensure_control_listener()
         if not present:
             self._audio_hardware_absent = True
-            self.stop_auto_detect_instrument()
             self.stop_recording()
             with self._record_lock:
                 self._close_active_monitor()
             return False
         with self._record_lock:
             self._audio_hardware_absent = False
-            # Freshly powered on: nothing's been identified for this sitting
+            # Freshly powered on: no instrument's been chosen for this sitting
             # yet, so start out hearing every input — see _monitor_all_inputs.
             self._monitor_all_inputs = True
             busy = any(a is not None for a in (
                 self._active_latency_test, self._active_video_check, self._active_session,
-                self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
+                self._active_instrument_test, self._active_detect_all,
                 self._active_monitor,
             ))
             if not busy:
@@ -4824,7 +4766,6 @@ class LocalBackend(Backend):
             if (
                 self._active_latency_test is not None or self._active_video_check is not None
                 or self._active_instrument_test is not None or self._active_detect_all is not None
-                or self._active_auto_detect is not None
             ):
                 raise BackendError("Another recording is already in progress.")
 
@@ -5827,7 +5768,6 @@ class LocalBackend(Backend):
                 or self._active_session is not None
                 or self._active_instrument_test is not None
                 or self._active_detect_all is not None
-                or self._active_auto_detect is not None
             ):
                 raise BackendError("Another recording is already in progress.")
             if not camera_device:
@@ -6053,7 +5993,6 @@ class LocalBackend(Backend):
             self._active_session is not None or self._active_video_check is not None
             or self._active_latency_test is not None or self._active_instrument_test is not None
             or self._active_detect_all is not None
-            or self._active_auto_detect is not None
         ):
             raise BackendError("Another recording is already in progress.")
         self._close_active_monitor()  # always opens its own engine, never reuses the ambient one
@@ -6454,7 +6393,6 @@ class LocalBackend(Backend):
                 self._active_session is not None or self._active_video_check is not None
                 or self._active_latency_test is not None or self._active_instrument_test is not None
                 or self._active_detect_all is not None
-                or self._active_auto_detect is not None
             ):
                 raise BackendError("Another recording is already in progress.")
 
@@ -6515,136 +6453,59 @@ class LocalBackend(Backend):
 
     # --- Auto-detect instrument (remote-capable — see Backend's docstring) ---
 
-    def start_auto_detect_instrument(self) -> None:
-        with self._record_lock:
-            if (
-                self._active_session is not None or self._active_video_check is not None
-                or self._active_latency_test is not None or self._active_instrument_test is not None
-                or self._active_detect_all is not None
-                or self._active_auto_detect is not None
-            ):
-                raise BackendError("Another recording is already in progress.")
+    def selectable_instruments(self) -> list[dict]:
+        from .audio.devices import instrument_input_kind
+        from .audio.midi_input import list_midi_devices, match_port
+        config = self.get_config()
+        try:
+            ports = list_midi_devices()
+        except Exception:  # noqa: BLE001 — no MIDI support: no MIDI instruments
+            ports = []
+        interface_connected = bool(config.recording_device) and not self.missing_audio_devices()
+        result = []
+        for inst in config.instruments:
+            if inst.is_midi:
+                port = match_port(inst.midi_device, ports)
+                if port is None and inst.label == "midi-keyboard" and ports:
+                    port = ports[0]  # whichever keyboard is plugged in
+                if port is None:
+                    continue
+                where = port
+            else:
+                if not interface_connected:
+                    continue
+                where = f"{inst.input_label} ({'mic' if instrument_input_kind(inst.label) == 'mic' else 'DI'})"
+            result.append({"full_name": inst.full_name, "label": inst.label, "is_midi": inst.is_midi,
+                           "input": where})
+        return result
 
+    def select_instrument(self, name: str) -> None:
+        from .audio.midi_input import list_midi_devices, match_port
+        from .audio.synth import DEFAULT_SYNTH_VOICE
+        with self._record_lock:
+            if self._active_session is not None:
+                raise BackendError("A session is already open.")
             config = self.get_config()
-            # Every input stays audible while listening (alongside the
-            # scan's own input-only streams — CoreAudio/CoreMIDI both allow
-            # more than one client per device), until a detection narrows
-            # it to just that instrument (on_channel_detected, below).
-            self._monitor_all_inputs = True
-            if self._active_monitor is not None and not self._active_monitor.all_inputs:
-                self._close_active_monitor()
+            inst = config.get_instrument(name)
+            if inst is None:
+                raise BackendError(f"No instrument named '{name}'.")
+            if inst.is_midi:
+                ports = list_midi_devices()
+                if match_port(inst.midi_device, ports) is None:
+                    if inst.label != "midi-keyboard" or not ports:
+                        raise BackendError(f"{inst.full_name}'s MIDI keyboard isn't plugged in.")
+                    inst.midi_device = ports[0]  # a different keyboard: this one's now
+            config.last_selected_instrument = inst.full_name
+            config.save(self._config_path)
+            # Only this instrument is heard from here on.
+            self._monitor_all_inputs = False
+            self._close_active_monitor()
             self._start_monitoring_locked()
-            stop_event = threading.Event()
-
-            def on_channel_detected(name: str, _confidence: float, input_label: str = "") -> None:
-                with self._record_lock:
-                    active = self._active_auto_detect
-                    # The self._active_auto_detect is not None check is the
-                    # actual "first one wins" guard: whichever channel's
-                    # background classification thread gets here first
-                    # clears it immediately, so any other channel that was
-                    # also mid-classification at the same moment sees None
-                    # and backs off instead of double-locking or stomping
-                    # on a session that may already be starting.
-                    if active is None or stop_event.is_set():
-                        return
-                    self._active_auto_detect = None
-                    active.stop_event.set()
-                    for s in active.streams:
-                        close_stream(s)
-                    inst = config.get_instrument(name)
-                    if inst is not None:
-                        config.last_selected_instrument = inst.full_name
-                        # Where it was heard is where it's recorded from.
-                        channel = input_channel(input_label)
-                        if channel is not None:
-                            config.set_heard_input(inst.full_name, channel)
-                        config.save(self._config_path)
-                        # Identified — mute every other input from here on.
-                        self._monitor_all_inputs = False
-                        self._close_active_monitor()
-                    self._start_monitoring_locked()
-                    # _open_channel_classifier_streams' own TunerTracker
-                    # instances just got torn down along with every other
-                    # scanning stream above — but identify_state stays
-                    # "ready" (not "idle") for a while yet on every client
-                    # (see recording_driver.py/ui/record.py), during which
-                    # a performer is very much still expected to be
-                    # tuning, not just glancing at a frozen last reading.
-                    # _start_monitoring_locked() just reopened this exact
-                    # instrument's own channel anyway (so it can be heard
-                    # in headphones) — tap a fresh TunerTracker onto that
-                    # same already-flowing audio rather than trying to
-                    # keep the (now-closed) scan streams alive artificially.
-                    monitor = self._active_monitor
-                    # No tuner for a MIDI instrument: always in tune (and
-                    # its session starts at once — recording_driver.py).
-                    if monitor is not None and inst is not None and not inst.is_midi:
-                        self._attach_tuner_sink(monitor.engine, inst.input_label, effective_tuning(inst))
-                        self._start_sound_check(monitor.engine, config, inst)
-                from .audio.synth import DEFAULT_SYNTH_VOICE
-                self._emit("auto_detect_status", {
-                    "phase": "detected", "instrument": name,
-                    "full_name": inst.full_name if inst is not None else "",
-                    "label": inst.label if inst is not None else "",
-                    "is_midi": bool(inst is not None and inst.is_midi),
-                    # The Record page's "Sound" picker (ui/record.py) seeds
-                    # its dropdown from this — empty/unset always resolves
-                    # to DEFAULT_SYNTH_VOICE the same way Synth's own
-                    # constructor does (see audio/synth.py), so the picker
-                    # never shows a blank selection for a MIDI instrument.
-                    "synth_voice": (
-                        (inst.synth_voice or DEFAULT_SYNTH_VOICE) if inst is not None and inst.is_midi else ""
-                    ),
-                })
-
-            def on_channel_tuner(input_label: str, freq_hz: float) -> None:
-                # Union of every instrument sharing this channel's own
-                # tuning (falling back to its label's default — see
-                # audio/pitch.py's effective_tuning) — same "a channel can
-                # be shared by more than one instrument" reality on_
-                # channel_detected's InstrumentClassifier already accounts
-                # for, just without needing to know *which* of them is
-                # actually playing (nothing's been identified yet).
-                tuning: list[str] = []
-                for inst in config.instruments:
-                    if inst.is_midi:
-                        continue  # any analog one could be on any input
-                    for note in effective_tuning(inst):
-                        if note not in tuning:
-                            tuning.append(note)
-                self._emit_tuner_reading(input_label, freq_hz, tuning)
-
-            # `immediate` (every MIDI instrument whose device merely opened)
-            # is deliberately ignored here, unlike detect-all: a keyboard
-            # that's just plugged in isn't what's about to be played, and
-            # reporting it as detected would beat any real instrument to
-            # "first one wins". A MIDI instrument is only picked once a
-            # note is actually played on it (_on_note_on still calls
-            # on_channel_detected).
-            monitor = self._active_monitor
-            streams, skipped, _immediate = self._open_channel_classifier_streams(
-                config, on_channel_detected, on_channel_tuner=on_channel_tuner,
-                shared_engine=monitor.engine if monitor is not None and monitor.all_inputs else None,
-            )
-            self._active_auto_detect = _ActiveAutoDetect(streams=streams, stop_event=stop_event)
-
-        status = "Listening — play your instrument to begin."
-        if skipped:
-            status += f" Not available right now: {', '.join(skipped)}."
-        self._emit("auto_detect_status", {"phase": "listening", "status": status})
-
-    def stop_auto_detect_instrument(self) -> None:
-        with self._record_lock:
-            active = self._active_auto_detect
-            if active is None:
-                return
-            self._active_auto_detect = None
-            active.stop_event.set()
-            for stream in active.streams:
-                close_stream(stream)
-            self._start_monitoring_locked()
-        self._emit("auto_detect_status", {"phase": "stopped"})
+        self._emit("instrument_selected", {
+            "instrument": inst.full_name, "full_name": inst.full_name, "label": inst.label,
+            "is_midi": inst.is_midi,
+            "synth_voice": (inst.synth_voice or DEFAULT_SYNTH_VOICE) if inst.is_midi else "",
+        })
 
     # --- Sound check (this machine's hardware) ---
 
@@ -6752,7 +6613,6 @@ class LocalBackend(Backend):
                 or self._active_session is not None
                 or self._active_instrument_test is not None
                 or self._active_detect_all is not None
-                or self._active_auto_detect is not None
             ):
                 raise BackendError("Another recording is already in progress.")
             self._close_active_monitor()  # always opens its own engine, never reuses the ambient one
@@ -6992,7 +6852,7 @@ class LocalBackend(Backend):
         with self._record_lock:
             if any(a is not None for a in (
                 self._active_session, self._active_video_check, self._active_latency_test,
-                self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
+                self._active_instrument_test, self._active_detect_all,
             )):
                 raise BackendError("Something else is using the audio interface — finish it first.")
             out_dev = resolve_device(sd, config.output_device, "output")
@@ -7189,7 +7049,6 @@ class LocalBackend(Backend):
             or self._active_session is not None
             or self._active_instrument_test is not None
             or self._active_detect_all is not None
-            or self._active_auto_detect is not None
         ):
             raise BackendError("Another recording is already in progress.")
         if project_name != SESSION_SETLIST:
@@ -7298,20 +7157,6 @@ class LocalBackend(Backend):
                 midi_input.close()
             raise
         latency_frames, latency_source = self._session_latency(config, inst, input_info, engine)
-
-        # Best-effort, testing-stage feature: continuously guesses which
-        # configured instrument is actually playing from the live input's
-        # frequency content, and surfaces it via "instrument_detected" so
-        # the Record tab can show it — purely informational for now, does
-        # not touch `inst`/session metadata. See audio/instrument_classifier.py.
-        if config.instruments:
-            from .audio.instrument_classifier import InstrumentClassifier
-
-            def _on_instrument_detected(name: str, confidence: float) -> None:
-                self._emit("instrument_detected", {"instrument": name, "confidence": confidence})
-
-            classifier = InstrumentClassifier(config.sample_rate, config.instruments, _on_instrument_detected)
-            engine.set_instrument_sink(classifier.process_block)
 
         session_name = wall_timestamp().replace(":", "-").replace(" ", "_")
         from .vault import vault_session_dir

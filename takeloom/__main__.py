@@ -142,8 +142,8 @@ def setup_recording_devices() -> None:
     # up ('takeloom measure-latency', or Recording Devices → Latency).
 
     # --- The interface recorded from ---
-    # Its inputs aren't named or assigned: every one is listened to, and
-    # auto-detect tells what's played from the sound.
+    # Its inputs aren't named or assigned: which one an instrument is on is
+    # known from what it is (audio/devices.py's instrument_input).
     input_device_name = existing.input_device
     if devices:
         input_devs = [(i, d) for i, d in enumerate(devices) if d["max_input_channels"] > 0]
@@ -491,31 +491,16 @@ def server_command(disable_color: bool) -> None:
     # whenever no session is open (backend.retry_session_uploads).
     backend.start_session_upload_retries()
 
-    # Instrument auto-detect is no longer kicked off automatically on every
-    # idle transition — that briefly existed here and caused a burst of
-    # redundant, overlapping start_auto_detect_instrument() calls every
-    # time post-processing's own "recording_status" chatter passed through
-    # phase "idle" (all but the first failing with "Another recording is
-    # already in progress", confirmed for real in a server console full of
-    # those errors). It's now driven entirely by RecordingDeckDriver's own
-    # identify_state machine (see recording_driver.py's _begin_identify/
-    # _redo_identify/_confirm_start): a scan only starts once Start Local/
-    # Start Streaming or Re-identify is actually pressed on the deck, and
-    # config.last_selected_instrument (what _resolve_headless_request below
-    # trusts) is only ever updated once that scan actually commits — so by
-    # the time Play opens a session, it's always acting on a freshly-
-    # detected instrument, never a stale one left over from an unrelated
-    # earlier session.
-
     # Optional attached StreamDeck: fully drives a session with no UI client
     # needed at all, via the same RecordingDeckDriver the Tk UI uses. Like
-    # every session, it plays Up next from the top, for the identified
-    # instrument (config.last_selected_instrument).
+    # every session, it plays Up next from the top, for the instrument
+    # chosen on the deck (Backend.select_instrument saves it as
+    # config.last_selected_instrument).
     def _resolve_headless_request() -> StartRecordingRequest | None:
         cfg = backend.get_config()
         instrument_name = cfg.last_selected_instrument
         if not instrument_name:
-            log("StreamDeck: no instrument identified yet.")
+            log("StreamDeck: no instrument chosen yet.")
             return None
         # Always Up next, made by the vault as the session opens.
         from .project import SESSION_SETLIST
@@ -682,8 +667,8 @@ def _prompt_instrument_label() -> str:
 
 @main.command()
 def setup_instruments() -> None:
-    """Configure instruments. Not which input each is on: auto-detect hears
-    that."""
+    """Configure instruments. Not which input each is on: that's known
+    from what each one is (DI or microphones)."""
     click.echo("=== Instrument Setup ===\n")
 
     existing = StudioConfig.load()
