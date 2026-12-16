@@ -2539,20 +2539,47 @@ class LocalBackend(Backend):
         that's never safe."""
         from .device_check import missing_audio_devices
         if rescan:
-            with self._record_lock:
-                busy = any(a is not None for a in (
-                    self._active_latency_test, self._active_video_check, self._active_session,
-                    self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
-                    self._active_monitor,
-                ))
-                if not busy:
-                    try:
-                        import sounddevice as sd
-                        sd._terminate()
-                        sd._initialize()
-                    except Exception:
-                        pass
+            self._rescan_audio_if_idle()
         return missing_audio_devices(self.get_config(), self.list_audio_devices())
+
+    def _rescan_audio_if_idle(self) -> None:
+        """Re-initialize PortAudio (so a device turned on after launch is
+        seen), unless anything has the hardware open."""
+        with self._record_lock:
+            busy = any(a is not None for a in (
+                self._active_latency_test, self._active_video_check, self._active_session,
+                self._active_instrument_test, self._active_detect_all, self._active_auto_detect,
+                self._active_monitor,
+            ))
+            if not busy:
+                try:
+                    import sounddevice as sd
+                    sd._terminate()
+                    sd._initialize()
+                except Exception:
+                    pass
+
+    def list_audio_interfaces(self, rescan: bool = False) -> list[dict]:
+        """The connected audio interfaces one could record with
+        (audio.devices.audio_interfaces), each with "selected": whether it's
+        the one configured. `rescan` as in missing_audio_devices."""
+        from .audio.devices import audio_interfaces, device_connected
+        if rescan:
+            self._rescan_audio_if_idle()
+        current = self.get_config().recording_device
+        interfaces = audio_interfaces(self.list_audio_devices())
+        for i in interfaces:
+            i["selected"] = bool(current) and device_connected([{"name": i["name"]}], current)
+        return interfaces
+
+    def use_audio_interface(self, name: str) -> None:
+        """Record with, and play back through, interface `name` (one of
+        list_audio_interfaces()'s): the whole audio setup, in one choice."""
+        from .audio.devices import stable_device_name
+        config = self.get_config()
+        config.output_device = stable_device_name(name)
+        config.input_device = ""  # the same interface, which it always is
+        self.save_config(config)
 
     def refresh_devices(self) -> None:
         """Re-scan hardware for the case the UI was launched (or a remote

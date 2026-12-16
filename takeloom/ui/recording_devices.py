@@ -1,4 +1,4 @@
-"""Recording Devices screen: sample rate, buffer, output device, Stream
+"""Recording Devices screen: sample rate, buffer, audio interface, Stream
 Deck. (Cameras are in video-ui's Settings tab: ui/camera_settings.py.)
 
 Mirrors the fields configured by the `takeloom setup-recording-devices` CLI
@@ -28,7 +28,7 @@ class RecordingDevicesFrame(ttk.Frame):
         self.app_state = app_state
         self.config_obj: StudioConfig | None = None
         self.devices: list[dict] = []
-        self.output_devices: list[dict] = []
+        self.interface_names: list[str] = []
         self._streamdeck_choices: list[tuple[str, str]] = []
 
         ttk.Label(self, text="Loading...").pack(anchor="w")
@@ -68,7 +68,14 @@ class RecordingDevicesFrame(ttk.Frame):
 
     def _set_devices(self, devices: list[dict], streamdecks: list[tuple[str, str]]) -> None:
         self.devices = devices
-        self.output_devices = [d for d in devices if d["max_output_channels"] > 0]
+        # The interfaces one could record with (audio/devices.py), plus the
+        # configured one even if it's not connected right now, so it stays
+        # selected instead of Save clearing it.
+        from ..audio.devices import audio_interfaces, device_connected
+        self.interface_names = [i["name"] for i in audio_interfaces(devices)]
+        current = self.config_obj.recording_device if self.config_obj else ""
+        if current and not any(device_connected([{"name": n}], current) for n in self.interface_names):
+            self.interface_names.append(current)
         # A device that's configured but momentarily not detected (unplugged,
         # or racing another process for it — see streamdeck_controller.py's
         # _open_by_id) must still appear as a choice here, selected, using
@@ -117,8 +124,12 @@ class RecordingDevicesFrame(ttk.Frame):
         ).grid(row=row, column=1, sticky="w")
         row += 1
 
-        ttk.Label(self, text="Output device").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
-        self.output_device_var = tk.StringVar(value=self.config_obj.output_device)
+        ttk.Label(self, text="Audio interface").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+        current = self.config_obj.recording_device
+        from ..audio.devices import device_connected
+        shown = next((n for n in self.interface_names if current and device_connected([{"name": n}], current)),
+                     current)
+        self.output_device_var = tk.StringVar(value=shown)
         self.output_device_box = ttk.Combobox(self, textvariable=self.output_device_var, width=34)
         self.output_device_box.grid(row=row, column=1, sticky="w")
         row += 1
@@ -195,8 +206,8 @@ class RecordingDevicesFrame(ttk.Frame):
 
     def _refresh_device_choices(self) -> None:
         """Push the current device lists into all dropdowns' choices."""
-        output_names = [d["name"] for d in self.output_devices]
-        self.output_device_box.configure(values=output_names, state="readonly" if output_names else "normal")
+        self.output_device_box.configure(values=self.interface_names,
+                                         state="readonly" if self.interface_names else "normal")
 
         streamdeck_display = [display for _dev_id, display in self._streamdeck_choices]
         self.streamdeck_box.configure(values=streamdeck_display)
@@ -349,7 +360,12 @@ class RecordingDevicesFrame(ttk.Frame):
             self.config_obj.buffer_size = int(self.buffer_size_var.get())
         except ValueError:
             pass
-        self.config_obj.output_device = self.output_device_var.get().strip()
+        from ..audio.devices import device_connected, stable_device_name
+        chosen = self.output_device_var.get().strip()
+        if not device_connected([{"name": chosen}], self.config_obj.recording_device or "\0"):
+            # A different interface: it's both recorded from and played through.
+            self.config_obj.output_device = stable_device_name(chosen)
+            self.config_obj.input_device = ""
         try:
             self.config_obj.output_channels = int(self.output_channels_var.get())
         except (ValueError, tk.TclError):

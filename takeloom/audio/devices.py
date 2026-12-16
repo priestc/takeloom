@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 
 def resolve_device(sd: object, device_name: str, kind: str) -> int | None:
     """Resolve a device name to its index. Returns None if not found."""
@@ -15,6 +17,12 @@ def resolve_device(sd: object, device_name: str, kind: str) -> int | None:
     for i, d in enumerate(devices):
         if device_name.lower() in d["name"].lower():
             return i
+    # Saved with a Linux card number (" (hw:1,0)") that's since changed.
+    stable = stable_device_name(device_name).lower()
+    if stable != device_name.lower():
+        for i, d in enumerate(devices):
+            if stable in d["name"].lower():
+                return i
     return None
 
 
@@ -64,3 +72,68 @@ def match_device_rate_settings(sd: object) -> object | None:
     if sys.platform != "darwin":
         return None
     return sd.CoreAudioSettings(change_device_parameters=True)  # type: ignore[union-attr]
+
+
+# PortAudio's virtual/routing devices (ALSA plugins, PipeWire/PulseAudio
+# sinks and sources): never the interface recorded with. Lowercase; whole
+# name, or (the second tuple) a prefix.
+_VIRTUAL_NAMES = {"default", "sysdefault", "pipewire", "pulse", "dmix", "dsnoop", "front", "rear",
+                  "center_lfe", "side", "hdmi", "spdif", "iec958", "jack", "default sink", "default source"}
+_VIRTUAL_PREFIXES = ("surround", "alsa_output.", "alsa_input.", "upmix", "vdownmix", "speex", "lavrate",
+                     "samplerate", "a52", "usbstream")
+# Built into the computer, not plugged in: listed last, never picked by itself.
+_BUILTIN_HINTS = ("hda intel", "built-in", "macbook", "mac mini", "imac", "realtek", "sof-", "hdmi",
+                  "displayport", "airpods", "bluetooth", "teams", "zoom", "blackhole", "soundflower")
+
+_ALSA_SUFFIX = re.compile(r"\s*\(hw:\d+,\d+\)$")
+
+
+def stable_device_name(name: str) -> str:
+    """`name` without Linux's " (hw:1,0)" card number, which changes with
+    plug-in order: what's saved, so the same interface is still found
+    (resolve_device's partial match) after a reboot or a replug."""
+    return _ALSA_SUFFIX.sub("", name or "").strip()
+
+
+def _is_virtual(name: str) -> bool:
+    n = name.strip().lower()
+    return n in _VIRTUAL_NAMES or n.startswith(_VIRTUAL_PREFIXES) or n.endswith(".monitor")
+
+
+def is_builtin(name: str) -> bool:
+    n = name.lower()
+    return any(h in n for h in _BUILTIN_HINTS)
+
+
+def audio_interfaces(devices: list[dict]) -> list[dict]:
+    """The connected audio interfaces one could record with, from
+    sd.query_devices(): real hardware with both inputs and outputs (the
+    interface is recorded from and played back through), plugged-in ones
+    first. Each {"name": stable name to save, "label": shown name,
+    "inputs", "outputs", "builtin"}; each interface once."""
+    found: dict[str, dict] = {}
+    for d in devices:
+        raw = d.get("name") or ""
+        ins, outs = int(d.get("max_input_channels") or 0), int(d.get("max_output_channels") or 0)
+        if not raw or ins < 1 or outs < 1 or _is_virtual(raw):
+            continue
+        name = stable_device_name(raw)
+        if name in found:
+            continue
+        found[name] = {"name": name, "label": name, "inputs": physical_input_count(name, ins),
+                       "outputs": outs, "builtin": is_builtin(name)}
+    return sorted(found.values(), key=lambda i: i["builtin"])
+
+
+def device_connected(devices: list[dict], name: str) -> bool:
+    """Whether `name` (a saved device name) is among sd.query_devices():
+    resolve_device's matching, plus the saved name having its own
+    " (hw:N,M)" from before stable_device_name existed."""
+    if not name:
+        return False
+    wanted = {name.lower(), stable_device_name(name).lower()}
+    for d in devices:
+        have = (d.get("name") or "").lower()
+        if any(w == have or w in have for w in wanted):
+            return True
+    return False

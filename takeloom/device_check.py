@@ -10,12 +10,11 @@ from .backend import Backend
 
 
 def _device_present(devices: list[dict], name: str) -> bool:
-    if any(d.get("name") == name for d in devices):
-        return True
-    # Same partial-match fallback as audio.devices.resolve_device, so a
-    # renamed-with-suffix device (e.g. macOS appending "(2)") doesn't false-
-    # positive as missing.
-    return any(name.lower() in (d.get("name") or "").lower() for d in devices)
+    # Same partial matching as audio.devices.resolve_device, so a renamed-
+    # with-suffix device (macOS appending "(2)", a Linux card number that
+    # changed) doesn't false-positive as missing.
+    from .audio.devices import device_connected
+    return device_connected(devices, name)
 
 
 def missing_audio_devices(config, audio_devices: list[dict]) -> list[str]:
