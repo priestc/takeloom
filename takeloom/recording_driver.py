@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .audio.pitch import TunerSmoother
 from .backend import Backend, BackendError, SessionOpenCancelled, StartRecordingRequest
 from .streamdeck_controller import INSTRUMENT_KEY_PREFIX, STOP_SESSION_KEY, StreamDeckController
 
@@ -84,6 +85,17 @@ class RecordingDeckDriver:
         # through the whole session, so a glance confirms what the take is
         # being filed under. Reset when a session ends.
         self.detected_instrument: str | None = None
+        # The live tuner needle (StreamDeckController._draw_tuner_needle):
+        # Backend's "tuner_status" readings, smoothed. The backend only
+        # sends them while a session is "waiting" (between songs), the time
+        # to tune; cleared as a song starts.
+        self.tuner_note: str | None = None
+        self.tuner_cents: float = 0.0
+        self._tuner_smoother = TunerSmoother()
+        # The sound check (backend.py's "sound_check_status"): the input's
+        # level and which way to turn the gain, shown while "waiting" — and
+        # whether the Auto Gain key ("g") shows.
+        self.sound_check: dict | None = None
         # The synth voice the pre-session Voice key shows (see
         # streamdeck_controller.py's _RECORDING_VOICE) — Backend.get_voice_
         # switch()'s answer, or None to hide the key. Re-asked whenever
@@ -216,6 +228,8 @@ class RecordingDeckDriver:
         self.choices = []
         self._pending_streaming = False
         self.voice = None
+        self.tuner_note = None
+        self.sound_check = None
         self._subscribe_backend_events()
         self._update_page()
         self._refresh_monitoring_mode()
@@ -223,7 +237,9 @@ class RecordingDeckDriver:
     def _update_page(self) -> None:
         self.streamdeck.update_recording_page(
             self.phase, self.video_check_phase, self.track_name, self.detected_instrument,
-            self.identify_state, voice=self.voice if self.phase == "idle" else None,
+            self.identify_state, self.tuner_note if self.phase == "waiting" else None, self.tuner_cents,
+            voice=self.voice if self.phase == "idle" else None,
+            sound_check=self.sound_check if self.phase == "waiting" else None,
             instruments=self.choices,
         )
 
@@ -278,6 +294,9 @@ class RecordingDeckDriver:
         self._pending_streaming = False
         self.track_name = None
         self.detected_instrument = None
+        self.tuner_note = None
+        self._tuner_smoother.reset()
+        self.sound_check = None
 
     def stop_session(self, on_done: Callable[[], None] | None = None) -> None:
         """Stop Session (STOP_SESSION_KEY), on a thread of its own: ends the
@@ -315,6 +334,13 @@ class RecordingDeckDriver:
             elif key == "s":
                 if self.phase == "idle" and self.identify_state == "idle":
                     self._begin_choosing(streaming=True)
+            elif key == "g":
+                # The audio interface's own Auto Gain (backend.py's
+                # start_auto_gain), between songs: runs in the background,
+                # its progress arriving as sound_check_status; pressed
+                # again, cancels.
+                if self.phase == "waiting" and (self.sound_check or {}).get("auto_gain_available"):
+                    self._backend.start_auto_gain()
             elif key.startswith(INSTRUMENT_KEY_PREFIX):
                 if self.phase == "idle" and self.identify_state == "choosing":
                     self._choose(key[len(INSTRUMENT_KEY_PREFIX):])
@@ -481,6 +507,10 @@ class RecordingDeckDriver:
                     # keeps the keys up) or some other way entirely.
                     self.identify_state = "idle"
                     self.choices = []
+                    if self.phase == "recording":
+                        # A song started: no tuning over a take.
+                        self.tuner_note = None
+                        self._tuner_smoother.reset()
                 self._update_page()
                 # update_recording_page blanks every key the idle layout
                 # doesn't use whenever phase crosses the idle boundary —
@@ -542,3 +572,24 @@ class RecordingDeckDriver:
             self._update_page()
             # A selected guitar hides the Voice key, a keyboard keeps it.
             self._refresh_voice()
+        elif event == "sound_check_status":
+            # Runs all through a session (from when it opens until it
+            # ends); shown while it's "waiting", between songs.
+            if not data.get("active"):
+                if self.sound_check is not None:
+                    self.sound_check = None
+                    self._update_page()
+                return
+            before = (self.sound_check or {}).get("auto_gain")
+            self.sound_check = dict(data)
+            done = data.get("auto_gain") or {}
+            if done.get("phase") == "done" and (before or {}).get("phase") == "running":
+                self._log(f"StreamDeck: {done.get('message')}")
+            if self.phase == "waiting":
+                self._update_page()
+        elif event == "tuner_status":
+            note = data.get("note")
+            self.tuner_note = note
+            self.tuner_cents = self._tuner_smoother.update(note, float(data.get("cents", 0.0)))
+            if self.phase == "waiting":
+                self._update_page()

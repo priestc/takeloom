@@ -1,7 +1,6 @@
-"""The sound check: while a session's instrument has been identified and
-the performer's tuning up (the identify cycle's "ready" stage, alongside
-the tuner), how its input level sits, and whether the audio interface's
-gain should go up or down before Play is pressed.
+"""The sound check: while a session waits between songs (alongside the
+tuner), how its instrument's input level sits, and whether the audio
+interface's gain should go up or down before the song is started.
 
 What it goes by is the input's peaks over the last WINDOW_S of playing
 (AudioEngine.level_history, the same block levels level_watch.py watches
@@ -71,8 +70,8 @@ def assess(peaks: np.ndarray, mean_squares: np.ndarray, block_s: float, clipping
 
 
 class SoundCheck:
-    """Watches `engine` (an AudioEngine, the ambient monitor on the
-    identified instrument's input) on its own thread until stop(), calling
+    """Watches `engine` (an AudioEngine, the session's, on its
+    instrument's input) on its own thread until stop(), calling
     `report(assessment)` whenever what it would say changes (and at least
     once a second while there's something to show, so a meter moves).
     `restart()` forgets everything heard so far: after the gain changed."""

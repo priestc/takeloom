@@ -1153,11 +1153,10 @@ class Backend(ABC):
         or if it can't be recorded right now."""
         ...
 
-    # --- sound check (alongside the tuner, once an instrument's identified) ---
+    # --- sound check (alongside the tuner, while a session is open) ---
     #
-    # From the moment auto-detect commits to an (analog) instrument until
-    # Play opens its session (or Re-identify starts over), its input level
-    # is watched (audio/sound_check.py) and reported in "sound_check_status"
+    # From the moment a session opens on an (analog) instrument until it
+    # ends, its input level is watched (audio/sound_check.py) and reported in "sound_check_status"
     # events: {"active", "input_label", "state" ("listening"/"ok"/"low"/
     # "very_low"/"hot"/"clipping"), "severity" ("", "ok", "check", "bad"),
     # "peak_db", "change_db" (how far to turn the gain: + up, - down),
@@ -1168,8 +1167,8 @@ class Backend(ABC):
 
     @abstractmethod
     def start_auto_gain(self) -> None:
-        """Run the audio interface's own Auto Gain on the identified
-        instrument's input (audio/scarlett2_gain.py: a Scarlett 4i4's
+        """Run the audio interface's own Auto Gain on the session's
+        instrument's input, between songs (audio/scarlett2_gain.py: a Scarlett 4i4's
         input 1 or 2), in the background: it listens for about ten seconds
         while the performer plays, then sets the gain. Progress and the
         result arrive as "sound_check_status" events. Called again while
@@ -5534,10 +5533,12 @@ class LocalBackend(Backend):
         orphaned, take-less session behind. Called with self._record_lock
         held."""
         self._active_session = None
+        self._stop_sound_check()
         if session.level_watch is not None:
             session.level_watch.stop()
         session.engine.set_on_song_end(None)
         session.engine.set_stream_sink(None)
+        session.engine.set_instrument_sink(None)
         session.engine.stop()
         if session.midi_input is not None:
             session.midi_input.close()
@@ -6083,25 +6084,20 @@ class LocalBackend(Backend):
         })
 
     def _attach_tuner_sink(self, engine, input_label: str, tuning: list[str]) -> None:
-        """Feed the tuner from `engine`'s realtime instrument-channel
-        audio (see audio/engine.py's AudioEngine.set_instrument_sink)
-        rather than a dedicated scanning stream — used once start_auto_
-        detect_instrument's own TunerTracker-instrumented scan streams
-        have already torn down (see on_channel_detected there) but the
-        deck's identify_state is still "ready", not yet "idle": ambient
-        monitoring just reopened this exact channel anyway so the
-        performer can hear themselves, so tapping a TunerTracker onto
-        that same already-flowing audio keeps tuning live right up until
-        Play actually opens a session (which tears this engine down via
-        _close_active_monitor(), same as any other ambient-monitor
-        teardown) or Re-identify starts a fresh scan (start_auto_detect_
-        instrument's own _close_active_monitor() call does the same —
-        see that method). Caller must hold self._record_lock."""
+        """Feed the tuner ("tuner_status" events) from `engine`'s realtime
+        instrument-channel audio (AudioEngine.set_instrument_sink): a
+        session's, while it's open. Readings are only sent while no song is
+        playing (the session's "waiting" phase), the time to tune: never
+        over a take. Caller must hold self._record_lock."""
         from .audio.instrument_classifier import TunerTracker
-        tuner = TunerTracker(
-            engine.sample_rate,
-            lambda freq_hz: self._emit_tuner_reading(input_label, freq_hz, tuning),
-        )
+
+        def reading(freq_hz: float) -> None:
+            session = self._active_session
+            if session is not None and session.playing:
+                return
+            self._emit_tuner_reading(input_label, freq_hz, tuning)
+
+        tuner = TunerTracker(engine.sample_rate, reading)
         engine.set_instrument_sink(tuner.process_block)
 
     # --- Detect-all (this machine's hardware) ---
@@ -6514,8 +6510,8 @@ class LocalBackend(Backend):
         self._emit("sound_check_status", dict(self._sound_check_status))
 
     def _start_sound_check(self, engine, config: StudioConfig, inst) -> None:
-        """Watch `inst`'s input level on `engine` (its ambient monitor,
-        just opened) until that monitor closes. Caller holds
+        """Watch `inst`'s input level on `engine` (its session's, just
+        opened) until the session ends. Caller holds
         self._record_lock. The interface's gain is read off the record
         lock (USB can take a moment)."""
         from .audio.scarlett2_gain import has_gain_control
@@ -6567,7 +6563,9 @@ class LocalBackend(Backend):
         with self._record_lock:
             check = self._sound_check
             if check is None:
-                raise BackendError("No sound check is running: identify an instrument first.")
+                raise BackendError("No sound check is running: start a session first.")
+            if self._active_session is not None and self._active_session.playing:
+                raise BackendError("Auto Gain is for between songs, not during a take.")
             if self._auto_gain_cancel is not None:
                 self._auto_gain_cancel.set()  # pressed again: cancel it
                 return
@@ -7157,6 +7155,13 @@ class LocalBackend(Backend):
                 midi_input.close()
             raise
         latency_frames, latency_source = self._session_latency(config, inst, input_info, engine)
+        # The tuner and the sound check, from the moment the session opens:
+        # its "waiting" phase, before each song is started, is the time to
+        # tune up and set the gain. (Nothing to tune on a keyboard.)
+        if not inst.is_midi:
+            from .audio.pitch import effective_tuning
+            self._attach_tuner_sink(engine, inst.input_label, effective_tuning(inst))
+            self._start_sound_check(engine, config, inst)
 
         session_name = wall_timestamp().replace(":", "-").replace(" ", "_")
         from .vault import vault_session_dir
@@ -7394,6 +7399,7 @@ class LocalBackend(Backend):
             self._commit_instrument_pitch_locked(session, self.get_config())
             self._log_session_event("session_end", frame=session.engine.session_frames)
             self._active_session = None
+            self._stop_sound_check()
             if session.level_watch is not None:
                 session.level_watch.stop()
 

@@ -19,6 +19,7 @@ from tkinter import messagebox, ttk
 
 from ..audio.synth import DEFAULT_SYNTH_VOICE, SYNTH_VOICES
 from ..backend import SESSION_OPEN_CANCELLED, BackendError, StartRecordingRequest
+from ..audio.pitch import TunerSmoother
 from ..streamdeck_controller import INSTRUMENT_KEY_PREFIX, STOP_SESSION_KEY
 from ..config import StudioConfig
 from ..project import SESSION_SETLIST, Setlist, TrackEntry
@@ -28,6 +29,7 @@ from .app_state import AppState
 from .instrument_colors import color_for_label
 from .level_meter import LevelMeter
 from .setlist_row import SetlistRow
+from .tuner_meter import TunerMeter
 from .streamdeck_emulator import StreamDeckEmulator
 from .video_check_dialog import VideoCheckDialog
 
@@ -94,6 +96,12 @@ class RecordFrame(ttk.Frame):
         # Which idle button ("Start Local"=False, "Start Streaming"=True)
         # was pressed — read back once an instrument key is.
         self._pending_streaming = False
+        # Tk equivalent of RecordingDeckDriver.tuner_note/tuner_cents: the
+        # tuner meter built in _build_left, fed by _handle_tuner_status
+        # while a session is "waiting" (between songs).
+        self._tuner_note: str | None = None
+        self._tuner_cents = 0.0
+        self._tuner_smoother = TunerSmoother()
         self._monitoring_mode = "production"  # "production" | "recording" — refreshed in _on_loaded
         self._preview_sub = None
         # camera_device -> {"frame", "image", "caption", "imgtk", "width"}: one
@@ -425,6 +433,25 @@ class RecordFrame(ttk.Frame):
         self.synth_voice_combo.pack(side="left")
         self.synth_voice_combo.bind("<<ComboboxSelected>>", self._on_synth_voice_changed)
         self.synth_voice_row.grid_remove()
+        row += 1
+
+        # The tuner and the sound check (backend.py's "tuner_status"/
+        # "sound_check_status"): shown while a session is "waiting", between
+        # songs — the time to tune up and set the gain — with the audio
+        # interface's own Auto Gain where it has one (a Scarlett 4i4's
+        # inputs 1 and 2). See _show_tuning/_handle_sound_check_status.
+        self.tuner_meter = TunerMeter(left)
+        self.tuner_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        self.tuner_meter.grid_remove()
+        row += 1
+        self.sound_check_row = ttk.Frame(left)
+        self.sound_check_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        self.sound_check_var = tk.StringVar(value="")
+        self.sound_check_label = ttk.Label(self.sound_check_row, textvariable=self.sound_check_var, wraplength=300)
+        self.sound_check_label.pack(side="left", fill="x", expand=True)
+        self.auto_gain_button = ttk.Button(self.sound_check_row, text="Auto Gain", command=self._auto_gain)
+        self.sound_check_row.grid_remove()
+        self._sound_check: dict | None = None
         row += 1
 
         # Never picked here: every session plays Up next, which the vault
@@ -1143,6 +1170,73 @@ class RecordFrame(ttk.Frame):
             # setlist), not the keyboard's: show the new voice's.
             self._prepare_up_next(self._detected_instrument)
 
+    _SOUND_CHECK_COLORS = {"ok": "#1e9e5a", "check": "#c98a00", "bad": "#c62828", "": "#666666"}
+
+    def _show_tuning(self) -> None:
+        """Show the tuner and sound check while the session waits between
+        songs; hide them otherwise (idle, or a song playing)."""
+        if self._phase == "waiting":
+            self.tuner_meter.grid()
+            if self._tuner_note is None:
+                self.tuner_meter.clear()
+            self._render_sound_check()
+        else:
+            self._tuner_note = None
+            self._tuner_smoother.reset()
+            self.tuner_meter.grid_remove()
+            self.sound_check_row.grid_remove()
+
+    def _handle_sound_check_status(self, data: dict) -> None:
+        self._sound_check = dict(data) if data.get("active") else None
+        self._render_sound_check()
+
+    def _render_sound_check(self) -> None:
+        data = self._sound_check
+        if data is None or self._phase != "waiting":
+            self.sound_check_row.grid_remove()
+            return
+        auto = data.get("auto_gain") or {}
+        running = auto.get("phase") == "running"
+        peak = data.get("peak_db")
+        parts = []
+        if peak is not None and not running:
+            parts.append(f"Level {peak:.0f} dBFS")
+        if data.get("gain_db") is not None:
+            parts.append(f"gain {data['gain_db']:.0f} dB")
+        head = (", ".join(parts) + ": ") if parts else ""
+        if running:
+            text, color = f"{auto.get('message')}… {int(auto.get('elapsed_s') or 0)}s", "#c98a00"
+        elif auto.get("phase") == "done" and data.get("state") == "listening":
+            text, color = auto.get("message") or "", "#1e9e5a" if auto.get("ok") else "#c62828"
+        else:
+            text = data.get("text") or ""
+            color = self._SOUND_CHECK_COLORS.get(data.get("severity") or "", "#666666")
+        self.sound_check_var.set(f"Sound check: {head}{text}")
+        self.sound_check_label.configure(foreground=color)
+        if data.get("auto_gain_available"):
+            self.auto_gain_button.configure(text="Cancel Auto Gain" if running else "Auto Gain")
+            self.auto_gain_button.pack(side="right")
+        else:
+            self.auto_gain_button.pack_forget()
+        self.sound_check_row.grid()
+
+    def _auto_gain(self) -> None:
+        backend = self.app_state.backend
+
+        def done(_result, error: str | None) -> None:
+            if error and self.winfo_exists():
+                self.sound_check_var.set(f"Sound check: {error}")
+        self._run_backend(lambda: backend.start_auto_gain(), done)
+
+    def _handle_tuner_status(self, data: dict) -> None:
+        # The backend only sends readings while no song is playing.
+        note = data.get("note")
+        if note is None or self._phase != "waiting":
+            return
+        self._tuner_note = note
+        self._tuner_cents = self._tuner_smoother.update(note, float(data.get("cents", 0.0)))
+        self.tuner_meter.set_reading(self._tuner_note, self._tuner_cents)
+
     def _select_row(self, index: int) -> None:
         if not self._setlist or index >= len(self._setlist.tracks):
             return
@@ -1527,6 +1621,7 @@ class RecordFrame(ttk.Frame):
                 self._session_open_at_attach = False  # the session's own phase from here on
                 self._update_recording_active()
                 self._set_now_playing_visible(self._phase != "idle")
+                self._show_tuning()
                 if self._phase == "idle":
                     self._refresh_setlist_from_server()
                     # Reset for the *next* recording — a session just
@@ -1548,6 +1643,10 @@ class RecordFrame(ttk.Frame):
                 self._update_start_button_state()
         elif event == "instrument_selected":
             self._handle_instrument_selected(data)
+        elif event == "tuner_status":
+            self._handle_tuner_status(data)
+        elif event == "sound_check_status":
+            self._handle_sound_check_status(data)
         elif event == "video_check_status":
             if "status" in data:
                 self.status_var.set(data["status"])
