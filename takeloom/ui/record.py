@@ -104,7 +104,7 @@ class RecordFrame(ttk.Frame):
         self._tuner_smoother = TunerSmoother()
         self._monitoring_mode = "production"  # "production" | "recording" — refreshed in _on_loaded
         self._preview_sub = None
-        # camera_device -> {"frame", "image", "caption", "imgtk", "width"}: one
+        # camera_device -> {"frame", "image", "imgtk", "width", "height"}: one
         # tile per backend.session_cameras() entry, all the same size (the
         # cameras are a set; none is the main one) — see _rebuild_preview_tiles.
         self._preview_tiles: dict[str, dict] = {}
@@ -263,7 +263,7 @@ class RecordFrame(ttk.Frame):
         self._monitoring_mode = monitoring_mode
 
         left = ttk.Frame(self)
-        left.grid(row=0, column=0, sticky="new", padx=(0, 10))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         right = ttk.Frame(self)
         right.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
         self.columnconfigure(0, weight=1, uniform="record_halves")
@@ -395,23 +395,34 @@ class RecordFrame(ttk.Frame):
     # --- left column: instrument/project/preview/controls ---
 
     def _build_left(self, left: ttk.Frame) -> None:
+        # Everything here has to fit the window without scrolling, Stream
+        # Deck emulator included: the camera preview is the one stretchy
+        # row (it fits itself to whatever height is left — see
+        # _render_preview_frame), and every other row is kept to one line.
         row = 0
-        ttk.Label(left, text="Record", font=("TkDefaultFont", 14, "bold")).grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(0, 12)
-        )
-        row += 1
-
         row = self._build_connected_devices_panel(left, row)
 
         # Start Local/Start Streaming (on the on-screen Stream Deck emulator
         # below) shows one key per instrument that can be recorded right
         # now; pressing one opens the session with it (_begin_choosing/
-        # _choose_instrument).
+        # _choose_instrument). One row: the two buttons, then what's
+        # happening with the instrument choice.
+        detect_row = ttk.Frame(left)
+        detect_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.detected_instrument_var = tk.StringVar(value="")
-        self.instrument_status_var = tk.StringVar(value="")
-        ttk.Label(left, textvariable=self.instrument_status_var, foreground="#666666", wraplength=360).grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(0, 12)
+        self.refresh_devices_button = ttk.Button(
+            detect_row, text="↻ Refresh Devices", command=self._on_refresh_devices,
         )
+        self.refresh_devices_button.pack(side="left")
+        self.video_check_button = ttk.Button(
+            detect_row, text="Video Check", command=self._on_toggle_video_check,
+        )
+        self.video_check_button.pack(side="left", padx=(6, 0))
+        if not self.config_obj.instruments or not self._project_names:
+            self.video_check_button.state(["disabled"])
+        self.instrument_status_var = tk.StringVar(value="")
+        ttk.Label(detect_row, textvariable=self.instrument_status_var, foreground="#666666").pack(
+            side="left", padx=(10, 0))
         row += 1
 
         # Only shown once a MIDI-driven instrument is chosen
@@ -423,7 +434,7 @@ class RecordFrame(ttk.Frame):
         # value calls backend.set_synth_voice immediately (see _on_synth_
         # voice_changed); there's no separate "apply" step.
         self.synth_voice_row = ttk.Frame(left)
-        self.synth_voice_row.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        self.synth_voice_row.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
         ttk.Label(self.synth_voice_row, text="Sound").pack(side="left", padx=(0, 8))
         self.synth_voice_var = tk.StringVar(value=DEFAULT_SYNTH_VOICE)
         self.synth_voice_combo = ttk.Combobox(
@@ -441,13 +452,13 @@ class RecordFrame(ttk.Frame):
         # interface's own Auto Gain where it has one (a Scarlett 4i4's
         # inputs 1 and 2). See _show_tuning/_handle_sound_check_status.
         self.tuner_meter = TunerMeter(left)
-        self.tuner_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        self.tuner_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.tuner_meter.grid_remove()
         row += 1
         self.sound_check_row = ttk.Frame(left)
-        self.sound_check_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        self.sound_check_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.sound_check_var = tk.StringVar(value="")
-        self.sound_check_label = ttk.Label(self.sound_check_row, textvariable=self.sound_check_var, wraplength=300)
+        self.sound_check_label = ttk.Label(self.sound_check_row, textvariable=self.sound_check_var, wraplength=420)
         self.sound_check_label.pack(side="left", fill="x", expand=True)
         self.auto_gain_button = ttk.Button(self.sound_check_row, text="Auto Gain", command=self._auto_gain)
         self.sound_check_row.grid_remove()
@@ -457,31 +468,30 @@ class RecordFrame(ttk.Frame):
         # Never picked here: every session plays Up next, which the vault
         # makes for the identified instrument (its requested takes, then
         # its overflow setlist — set on the vault's Setlists page).
-        ttk.Label(left, text="Setlist").grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=4)
         self.project_var = tk.StringVar(value=SESSION_SETLIST)
-        self.up_next_var = tk.StringVar(
-            value="Up next: from the vault once the instrument's chosen — its requested takes, then its "
-                  "overflow setlist (the vault's Setlists page).")
-        ttk.Label(left, textvariable=self.up_next_var, wraplength=320, foreground="#444444").grid(
-            row=row, column=1, sticky="w", pady=4)
+        self.up_next_var = tk.StringVar(value="Up next: from the vault, once the instrument's chosen.")
+        ttk.Label(left, textvariable=self.up_next_var, wraplength=480, foreground="#444444").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
         row += 1
 
         if not self.config_obj.instruments:
             ttk.Label(
                 left, text="No instruments configured. Set them up on the Studio Setup tab first.",
                 foreground="#b00020",
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
             row += 1
 
         left.columnconfigure(1, weight=1)
-        self.refresh_devices_button = ttk.Button(
-            left, text="↻ Refresh Devices", command=self._on_refresh_devices,
-        )
-        self.refresh_devices_button.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
-        row += 1
 
-        self.preview_area = ttk.Frame(left)
-        self.preview_area.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        # The one row that stretches: it gets whatever height the rest
+        # leaves, and never asks for more (grid_propagate(False)). Being
+        # the only weighted row, it's also the only one grid shrinks when
+        # the window's short, so the meters and the emulator below stay
+        # on screen.
+        self.preview_area = ttk.Frame(left, height=0)
+        self.preview_area.grid(row=row, column=0, columnspan=2, sticky="nsew", pady=(0, 6))
+        self.preview_area.grid_propagate(False)
+        left.rowconfigure(row, weight=1)
         self.preview_area.columnconfigure(0, weight=1, uniform="preview_tiles")
         self.preview_area.columnconfigure(1, weight=1, uniform="preview_tiles")
         self._preview_tiles = {}
@@ -489,47 +499,29 @@ class RecordFrame(ttk.Frame):
         self._preview_placeholder = tk.Label(
             self.preview_area, background="#1a1a1a", foreground="white", text="No camera preview",
         )
-        self._preview_placeholder.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self._preview_placeholder.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        self.preview_area.rowconfigure(0, weight=1)
         row += 1
 
-        ttk.Label(left, text="Instrument", foreground="#666666").grid(
-            row=row, column=0, columnspan=2, sticky="w"
-        )
-        row += 1
+        ttk.Label(left, text="Instrument", foreground="#666666").grid(row=row, column=0, sticky="w", padx=(0, 8))
         self.instrument_meter = LevelMeter(left)
-        self.instrument_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.instrument_meter.grid(row=row, column=1, sticky="ew", pady=(0, 3))
         row += 1
-
-        ttk.Label(left, text="Backing Track", foreground="#666666").grid(
-            row=row, column=0, columnspan=2, sticky="w"
-        )
-        row += 1
+        ttk.Label(left, text="Backing", foreground="#666666").grid(row=row, column=0, sticky="w", padx=(0, 8))
         self.backing_meter = LevelMeter(left)
-        self.backing_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 12))
-        row += 1
-
-        self.selection_var = tk.StringVar(value="No track selected")
-        ttk.Label(left, textvariable=self.selection_var).grid(row=row, column=0, columnspan=2, sticky="w")
+        self.backing_meter.grid(row=row, column=1, sticky="ew")
         row += 1
 
         self.status_var = tk.StringVar(value="")
-        ttk.Label(left, textvariable=self.status_var, foreground="#2a7d2a", wraplength=360).grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        ttk.Label(left, textvariable=self.status_var, foreground="#2a7d2a", wraplength=480).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
         row += 1
 
         self.streamdeck_emulator = StreamDeckEmulator(left, on_key=self._on_emulator_key)
-        self.streamdeck_emulator.grid(row=row, column=0, columnspan=2, pady=(8, 0))
+        self.streamdeck_emulator.grid(row=row, column=0, columnspan=2, pady=(4, 0))
         self._update_emulator()
         self.streamdeck_emulator.update_monitoring_mode(self._monitoring_mode)
-        row += 1
-
-        self.video_check_button = ttk.Button(
-            left, text="Video Check", command=self._on_toggle_video_check,
-        )
-        self.video_check_button.grid(row=row, column=0, columnspan=2, pady=(4, 0))
-        if not self.config_obj.instruments or not self._project_names:
-            self.video_check_button.state(["disabled"])
 
     # --- connected instruments panel (top of left column) ---
     #
@@ -553,15 +545,11 @@ class RecordFrame(ttk.Frame):
     # from the moment it appeared.
 
     def _build_connected_devices_panel(self, left: ttk.Frame, row: int) -> int:
-        ttk.Label(left, text="Connected Instruments", foreground="#666666").grid(
-            row=row, column=0, columnspan=2, sticky="w"
-        )
-        row += 1
         self.connected_devices_frame = ttk.Frame(left)
-        self.connected_devices_frame.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(2, 12))
+        self.connected_devices_frame.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         row += 1
         self.no_devices_label = ttk.Label(
-            self.connected_devices_frame, text="No configured instrument is currently connected.",
+            self.connected_devices_frame, text="No instrument connected.",
             foreground="#999999",
         )
         # Instrument full_name -> {"frame", "label", "name_label"}
@@ -660,21 +648,21 @@ class RecordFrame(ttk.Frame):
         for key in wanted:
             if self._identified_full_name and key != self._identified_full_name:
                 continue
-            self._device_boxes[key]["frame"].pack(side="top", fill="x", pady=(0, 4))
+            self._device_boxes[key]["frame"].pack(side="top", fill="x", pady=(0, 2))
 
     def _make_device_box(self, full_name: str) -> dict:
         inst = self.config_obj.get_instrument(full_name) if self.config_obj else None
         label = inst.label if inst is not None else ""
         frame = tk.Frame(
             self.connected_devices_frame, relief="solid", borderwidth=1,
-            highlightthickness=0, highlightbackground=color_for_label(label), padx=8, pady=4,
+            highlightthickness=0, highlightbackground=color_for_label(label), padx=8, pady=2,
         )
         if label:
             ttk.Label(frame, text=label, font=("TkDefaultFont", 8), foreground=color_for_label(label)).pack(
-                anchor="w"
+                side="left", padx=(0, 8)
             )
         name_label = tk.Label(frame, text=full_name, font=_BOX_NAME_FONT_NORMAL)
-        name_label.pack(anchor="w")
+        name_label.pack(side="left")
         return {"frame": frame, "label": label, "name_label": name_label}
 
     def _mark_device_identified(self, full_name: str) -> None:
@@ -690,7 +678,7 @@ class RecordFrame(ttk.Frame):
             if key == full_name:
                 box["frame"].configure(highlightthickness=_BOX_HIGHLIGHT_THICKNESS)
                 box["name_label"].configure(font=_BOX_NAME_FONT_IDENTIFIED)
-                box["frame"].pack(side="top", fill="x", pady=(0, 4))
+                box["frame"].pack(side="top", fill="x", pady=(0, 2))
             else:
                 box["frame"].pack_forget()
 
@@ -707,7 +695,7 @@ class RecordFrame(ttk.Frame):
         for box in self._device_boxes.values():
             box["frame"].configure(highlightthickness=0)
             box["name_label"].configure(font=_BOX_NAME_FONT_NORMAL)
-            box["frame"].pack(side="top", fill="x", pady=(0, 4))
+            box["frame"].pack(side="top", fill="x", pady=(0, 2))
 
     # --- right column: Setlist ---
 
@@ -893,8 +881,6 @@ class RecordFrame(ttk.Frame):
     def _clear_selection(self) -> None:
         self._selected_track = None
         self._selected_track_index = None
-        if hasattr(self, "selection_var"):
-            self.selection_var.set("No track selected")
         for row in self._setlist_rows:
             row.set_selected(False)
         self._update_start_button_state()
@@ -922,7 +908,7 @@ class RecordFrame(ttk.Frame):
 
     def _on_setlist_loaded(self, data: dict | None, error: str | None) -> None:
         if error or data is None:
-            self.selection_var.set(f"Could not load setlist: {error}")
+            self.status_var.set(f"Could not load setlist: {error}")
             self._hide_loading_overlay()
             self._after_setlist_loaded = None
             return
@@ -1242,7 +1228,6 @@ class RecordFrame(ttk.Frame):
             return
         self._selected_track = self._setlist.tracks[index]
         self._selected_track_index = index
-        self.selection_var.set(f"Selected: {self._selected_track.name}")
         for row in self._setlist_rows:
             row.set_selected(row.index == index)
         self._update_start_button_state()
@@ -1330,31 +1315,39 @@ class RecordFrame(ttk.Frame):
             return
         self._preview_placeholder.grid_remove()
         many = len(self._preview_cameras) > 1
+        rows = (len(self._preview_cameras) + 1) // 2 if many else 1
+        for r in range(max(rows, 8)):
+            # Equal rows sharing the area's height (and any left over from
+            # a bigger set of cameras collapse to nothing).
+            self.preview_area.rowconfigure(r, weight=1 if r < rows else 0,
+                                           uniform="preview_rows" if r < rows else "")
         for i, (device, label) in enumerate(self._preview_cameras):
             frame = ttk.Frame(self.preview_area)
             if not many:
-                frame.grid(row=0, column=0, columnspan=2, sticky="ew")
+                frame.grid(row=0, column=0, columnspan=2, sticky="nsew")
             else:
                 # An equal grid, two across: no camera bigger than another.
-                frame.grid(row=i // 2, column=i % 2, sticky="ew",
-                           padx=(0, 2) if i % 2 == 0 else (2, 0), pady=(0, 4))
+                frame.grid(row=i // 2, column=i % 2, sticky="nsew",
+                           padx=(0, 2) if i % 2 == 0 else (2, 0), pady=(0, 2))
+            frame.pack_propagate(False)  # the cell sizes the tile, never the picture
             image = tk.Label(frame, background="#1a1a1a", foreground="white",
                              text="Waiting for camera preview...", wraplength=280)
-            image.pack(fill="x")
-            tile = {"frame": frame, "image": image, "imgtk": None, "width": 0}
+            tile = {"frame": frame, "image": image, "imgtk": None, "width": 0, "height": 0}
             caption = label
             version = self._camera_versions.get(device)
+            outdated = bool(version and version.get("outdated"))
             if version and version.get("version"):
                 caption += f" · app {version['version']}"
+            if outdated:
+                caption += f" — update to {version['latest']}"
             if many or version:
-                ttk.Label(frame, text=caption, foreground="#666666").pack(anchor="w")
-            if version and version.get("outdated"):
-                ttk.Label(
-                    frame, foreground="#b00020", wraplength=280 if many else 520, justify="left",
-                    text=f"This phone's Takeloom Camera is out of date: {version['latest']} is available. "
-                         "Update the app on the phone.",
-                ).pack(anchor="w")
-            image.bind("<Configure>", lambda e, t=tile: t.__setitem__("width", e.width))
+                # One line, so it takes as little as possible from the picture.
+                ttk.Label(frame, text=caption, foreground="#b00020" if outdated else "#666666").pack(
+                    side="bottom", anchor="w")
+            # Packed last so the captions keep their line and the picture
+            # gets the rest of the cell.
+            image.pack(side="top", fill="both", expand=True)
+            image.bind("<Configure>", lambda e, t=tile: t.update(width=e.width, height=e.height))
             self._preview_tiles[device] = tile
             if device in self._preview_errors:
                 image.configure(text=self._preview_errors[device])
@@ -1382,12 +1375,16 @@ class RecordFrame(ttk.Frame):
         except Exception:
             return
         # Camera frames come in at a fixed, deliberately small capture size (see
-        # backend.py) to keep local/remote streaming cheap. Scale to fill the
-        # width Tk has actually given the tile, preserving aspect ratio.
-        target_width = tile["width"]
-        if target_width and target_width != image.width:
-            new_height = max(1, round(image.height * target_width / image.width))
-            image = image.resize((target_width, new_height), Image.LANCZOS)
+        # backend.py) to keep local/remote streaming cheap. Scale to fit the
+        # cell Tk has actually given the tile — width and height both, so
+        # the preview never pushes the rest of the column off screen —
+        # preserving aspect ratio.
+        box_w, box_h = tile["width"], tile["height"]
+        if box_w > 1 and box_h > 1:
+            scale = min(box_w / image.width, box_h / image.height)
+            size = (max(1, int(image.width * scale)), max(1, int(image.height * scale)))
+            if size != image.size:
+                image = image.resize(size, Image.LANCZOS)
         tile["imgtk"] = ImageTk.PhotoImage(image)
         tile["image"].configure(image=tile["imgtk"], text="")
 
