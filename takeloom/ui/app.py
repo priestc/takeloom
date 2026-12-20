@@ -175,9 +175,22 @@ def run() -> None:
     # open straight to Record, the tab actually used session to session.
     initial_title = "Studio Setup" if not config.studio_name else "Record"
 
+    upload_retries_started = False
+
     def build_ui(select_title: str = initial_title) -> None:
+        nonlocal upload_retries_started
         _build_tabs(root, app_state, select_title=select_title)
         app_state.start_local_monitoring()
+        # A session that didn't get to the vault (the network dropped, the
+        # app closed mid-upload) is sent now and every 10 minutes while no
+        # session is open, as takeloom server does. Only now: a session left
+        # unprocessed was finished above first.
+        if not upload_retries_started:
+            upload_retries_started = True
+            app_state.local_backend.on_event(
+                lambda event, data: print(f"takeloom: {data['status']}", flush=True)
+                if event == "vault_status" and "status" in data else None)
+            app_state.local_backend.start_session_upload_retries()
 
     def gate_then_build_ui() -> None:
         # No UI until the configured audio device is seen (audio_gate.py):

@@ -7456,10 +7456,14 @@ class LocalBackend(Backend):
             })
 
         # Non-daemon deliberately: if the app quits right after stopping, the
-        # process lingers (headless) until the takes are safely spliced
-        # rather than losing them. CLI/server exits join it explicitly — see
-        # join_session_processing().
-        self._processing_thread = threading.Thread(target=self._process_session, args=(session,))
+        # process lingers (headless) until the takes are safely spliced and
+        # the session is on the vault, rather than losing them. CLI/server
+        # exits join it explicitly — see join_session_processing(). Said
+        # outright: a thread is a daemon by default when the thread starting
+        # it is, and Stop comes from one (the Stream Deck's, the UI's
+        # backend calls) — a session's processing was killed by closing the
+        # app that way, before it got to the vault.
+        self._processing_thread = threading.Thread(target=self._process_session, args=(session,), daemon=False)
         self._processing_thread.start()
 
     def join_session_processing(self, timeout: float | None = None) -> None:
@@ -7522,7 +7526,7 @@ class LocalBackend(Backend):
             finally:
                 self._emit("recording_status", {"processing": False})
 
-        self._processing_thread = threading.Thread(target=run, name="leftover-session")
+        self._processing_thread = threading.Thread(target=run, name="leftover-session", daemon=False)
         self._processing_thread.start()
 
     def _processing_status(self, msg: str) -> None:
