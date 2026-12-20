@@ -141,6 +141,12 @@ class CameraEngine(context: Context) {
     @Volatile var lenses: List<Lens> = emptyList()
         private set
     private var openId: String? = null
+    /** Bumped by every open and close: a camera callback that arrives for
+     *  an older one (the lens was switched again meanwhile; Camera2 still
+     *  delivers a closed camera's onConfigured, onDisconnected...) is
+     *  dropped instead of acting on a closed device, which threw and
+     *  crashed the app when 0.5x/1x were switched quickly. */
+    private var openGen = 0
     /** The framing guide's on: the camera runs the widest lens, whatever
      *  [framing] says, until it's turned off (or a recording starts). */
     @Volatile var guide = false
@@ -252,18 +258,27 @@ class CameraEngine(context: Context) {
         useBootTime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
             CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
         openId = id
+        val gen = ++openGen
         cameraState = "opening"
         try {
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
-                    if (openId != id) return camera.close()  // switched again meanwhile
+                    if (gen != openGen) return camera.close()  // switched again meanwhile
                     device = camera
                     cameraState = "open"
-                    createSession(camera, preview)
+                    try {
+                        createSession(camera, preview, gen)
+                    } catch (e: Exception) {  // closed or taken away under us
+                        runCatching { camera.close() }
+                        if (device === camera) device = null
+                        cameraState = "couldn't start: ${e.message ?: e.javaClass.simpleName}"
+                        reopenLater(id)
+                    }
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
+                    if (gen != openGen) return  // an old lens's: nothing to do
                     if (device === camera) device = null
                     // Android took it away (the app left the foreground, the
                     // screen went off, a system service wanted a camera).
@@ -276,6 +291,7 @@ class CameraEngine(context: Context) {
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
+                    if (gen != openGen) return  // an old lens's: nothing to do
                     if (device === camera) device = null
                     cameraState = "camera error $error"
                     onError("Camera error $error.")
@@ -291,13 +307,15 @@ class CameraEngine(context: Context) {
     /** On the camera thread: try [id] again in a few seconds, for as long as
      *  the engine's still running with it and it isn't open. */
     private fun reopenLater(id: String) {
+        val gen = openGen
         handler.postDelayed({
-            if (device == null && openId == id && previewSurface != null) openCamera(id)
+            if (gen == openGen && device == null && openId == id && previewSurface != null) openCamera(id)
         }, REOPEN_DELAY_MS)
     }
 
     /** On the camera thread: close the open camera, open [id] in its place. */
     private fun switchCamera(id: String) {
+        openGen++
         runCatching { session?.close() }
         session = null
         request = null
@@ -386,23 +404,35 @@ class CameraEngine(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun createSession(camera: CameraDevice, preview: Surface) {
+    private fun createSession(camera: CameraDevice, preview: Surface, gen: Int) {
         val encoderInput = rotator?.inputSurface ?: return
         val targets = listOf(preview, encoderInput)
         camera.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(s: CameraCaptureSession) {
-                session = s
-                val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                    targets.forEach { addTarget(it) }
-                    set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
-                    set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                // The lens was switched (this camera closed) while the
+                // session was being set up.
+                if (gen != openGen || device !== camera) {
+                    runCatching { s.close() }
+                    return
                 }
+                val request = try {
+                    camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                        targets.forEach { addTarget(it) }
+                        set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
+                        set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                    }
+                } catch (e: Exception) {  // closed under us after all
+                    runCatching { s.close() }
+                    return
+                }
+                session = s
                 this@CameraEngine.request = request
                 framingPlan = null  // a new request: everything gets set
                 applyFraming()
             }
 
             override fun onConfigureFailed(s: CameraCaptureSession) {
+                if (gen != openGen) return  // an old lens's
                 onError("Couldn't configure the camera at ${width}x$height.")
             }
         }, handler)
@@ -598,6 +628,7 @@ class CameraEngine(context: Context) {
         runCatching { device?.close() }
         device = null
         openId = null
+        openGen++
         rotator?.release()  // before the encoder surfaces it draws into go
         rotator = null
         synchronized(previewLock) {
