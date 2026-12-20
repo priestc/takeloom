@@ -1162,6 +1162,18 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
         f"<h1>{escape(_format_date(events[0]['wall_time']) if events else name)}</h1>",
         f"<p class='muted'>{meta}<br><span class='small'>{escape(name)}</span></p>",
     ]
+    # Two mics on the instrument, merged into stereo after the session
+    # (takeloom's audio/stereo_pair.py): every take of it is stereo.
+    stereo = data.get("stereo")
+    if isinstance(stereo, dict) and stereo.get("left") and stereo.get("right"):
+        corr = stereo.get("correlation")
+        tip = (f"The second mic heard the same performance (correlation {corr:.2f})"
+               if isinstance(corr, (int, float)) else "")
+        parts.append(
+            f"<p title='{escape(tip)}'><span class='pill'>Stereo</span> Two mics: "
+            f"{escape(str(stereo['left']))} left, {escape(str(stereo['right']))} right. "
+            "Every take of this session is stereo.</p>"
+        )
 
     from .cameras import is_sources, session_audio, session_cameras
     sources = is_sources(data)
