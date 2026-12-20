@@ -520,6 +520,8 @@ class RecordFrame(ttk.Frame):
         row += 1
 
         self.status_var = tk.StringVar(value="")
+        self.status_var.trace_add("write", lambda *_: self._sound_check_status.configure(text=self.status_var.get())
+                                  if hasattr(self, "_sound_check_status") else None)
         ttk.Label(left, textvariable=self.status_var, foreground="#2a7d2a", wraplength=480).grid(
             row=row, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
@@ -552,25 +554,56 @@ class RecordFrame(ttk.Frame):
     # from the moment it appeared.
 
     def _build_sound_check_panel(self, left: ttk.Frame, row: int) -> None:
-        panel = self.sound_check_panel = ttk.LabelFrame(left, text="Sound check", padding=(8, 4))
-        panel.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        """The sound check covers the whole window, as the audio interface
+        gate does (audio_gate.py): nothing else is to be touched until it's
+        passed, or backed out of. Shown and hidden by _render_sound_check."""
+        overlay = self.sound_check_overlay = tk.Frame(self.winfo_toplevel(), bg="#8a8a8a")
+        card = ttk.Frame(overlay, padding=(28, 20), relief="solid", borderwidth=1)
+        card.place(relx=0.5, rely=0.45, anchor="center")
+        card.columnconfigure(0, weight=1)
+        self.sound_check_title_var = tk.StringVar(value="Sound check")
+        ttk.Label(card, textvariable=self.sound_check_title_var, font=("TkDefaultFont", 20, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(card, text="Play through it before the session opens: it checks the gain, the background noise "
+                             "and the mics, so nothing's recorded wrong.", foreground="#666666", wraplength=640,
+                  justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
+        panel = self.sound_check_panel = ttk.Frame(card)
+        panel.grid(row=2, column=0, sticky="nsew")
         panel.columnconfigure(0, weight=1)
         self.sound_check_image = tk.Label(panel, bg="black", borderwidth=0)
         self.sound_check_image.grid(row=0, column=0, sticky="w")
         self._sound_check_photo = None
         self.sound_check_list = ttk.Frame(panel)
-        self.sound_check_list.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        buttons = ttk.Frame(panel)
-        buttons.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.sound_check_list.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        # Hearing yourself: the deck emulator's knob is under the overlay.
+        from .streamdeck_emulator import _VolumeKnob
+        from ..config import MAX_INSTRUMENT_VOLUME_PERCENT
+        self.sound_check_knob = _VolumeKnob(card, "Instrument volume", "#00a05a", MAX_INSTRUMENT_VOLUME_PERCENT,
+                                            lambda step: self._on_emulator_key("." if step > 0 else ","))
+        self.sound_check_knob.grid(row=2, column=1, sticky="n", padx=(16, 0))
+        buttons = ttk.Frame(card)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         self.sound_check_record_button = ttk.Button(buttons, text="Record", command=self._record_after_sound_check)
         self.sound_check_record_button.pack(side="left")
         ttk.Button(buttons, text="Run again", command=self._restart_sound_check).pack(side="left", padx=(6, 0))
         self.auto_gain_button = ttk.Button(buttons, text="Auto Gain", command=self._auto_gain)
+        self._sound_check_cancel = ttk.Button(buttons, text="Cancel", command=self._cancel_sound_check)
+        self._sound_check_cancel.pack(side="right")
         self.sound_check_message_var = tk.StringVar(value="")
-        self._sound_check_message = ttk.Label(buttons, textvariable=self.sound_check_message_var, foreground="#c62828")
-        self._sound_check_message.pack(side="left", padx=(10, 0))
-        panel.grid_remove()
+        self._sound_check_message = ttk.Label(card, textvariable=self.sound_check_message_var, foreground="#c62828",
+                                              wraplength=640, justify="left")
+        self._sound_check_message.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        # The session's downloads, going on meanwhile (backend._SessionPrep).
+        self._sound_check_status = ttk.Label(card, foreground="#2a7d2a", wraplength=640, justify="left")
+        self._sound_check_status.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self._sound_check_list_key: tuple | None = None
+        # The window's, not this tab's: goes with the tab.
+        self.bind("<Destroy>", lambda e: overlay.destroy() if e.widget is self and overlay.winfo_exists() else None,
+                  add="+")
+
+    def _cancel_sound_check(self) -> None:
+        """Back out: no session, the instrument unchosen (Stop Session)."""
+        self._streamdeck_driver.stop_session(on_done=lambda: self.after(0, self._after_stop_session))
 
     def _build_connected_devices_panel(self, left: ttk.Frame, row: int) -> int:
         self.connected_devices_frame = ttk.Frame(left)
@@ -1214,8 +1247,13 @@ class RecordFrame(ttk.Frame):
         thread: it waits on the session lock)."""
         backend = self.app_state.backend
         self._run_backend(backend.get_volume_levels,
-                          lambda levels, _error: self.streamdeck_emulator.update_volumes(levels)
+                          lambda levels, _error: self._show_volumes(levels)
                           if levels is not None and self.winfo_exists() else None)
+
+    def _show_volumes(self, levels: dict) -> None:
+        self.streamdeck_emulator.update_volumes(levels)
+        if hasattr(self, "sound_check_knob"):
+            self.sound_check_knob.set_value(levels.get("instrument"))
 
     def _handle_sound_check_status(self, data: dict) -> None:
         was_active = self._sound_check is not None
@@ -1228,18 +1266,18 @@ class RecordFrame(ttk.Frame):
     def _render_sound_check(self) -> None:
         data = self._sound_check
         if data is None or self._phase != "idle":
-            self.sound_check_panel.grid_remove()
+            self.sound_check_overlay.place_forget()
             self._sound_check_list_key = None
             return
-        self.sound_check_panel.configure(text=f"Sound check — {data.get('instrument') or ''} "
-                                             f"({data.get('input_label') or ''})")
+        self.sound_check_title_var.set(f"Sound check — {data.get('instrument') or ''} "
+                                       f"({data.get('input_label') or ''})")
         # The deck's touchscreen page, as is (streamdeck_controller.py).
         from PIL import Image, ImageDraw, ImageTk
         from ..streamdeck_controller import _draw_sound_check_page
         img = Image.new("RGB", (800, 100), "black")
         _draw_sound_check_page(ImageDraw.Draw(img), 800, 100, data)
-        # As wide as the column it's in allows (half the window), 400-800 px.
-        width = max(400, min(800, self.sound_check_panel.master.winfo_width() - 40))
+        # As wide as the window allows, 400-800 px.
+        width = max(400, min(800, self.winfo_toplevel().winfo_width() - 160))
         if width != 800:
             img = img.resize((width, int(100 * width / 800)), Image.LANCZOS)
         self._sound_check_photo = ImageTk.PhotoImage(img)
@@ -1268,10 +1306,13 @@ class RecordFrame(ttk.Frame):
         auto = data.get("auto_gain") or {}
         if data.get("auto_gain_available"):
             self.auto_gain_button.configure(text="Cancel Auto Gain" if auto.get("phase") == "running" else "Auto Gain")
-            self.auto_gain_button.pack(side="left", padx=(6, 0), before=self._sound_check_message)
+            self.auto_gain_button.pack(side="left", padx=(6, 0))
         else:
             self.auto_gain_button.pack_forget()
-        self.sound_check_panel.grid()
+        if not self.sound_check_overlay.winfo_ismapped():
+            self.sound_check_overlay.place(x=0, y=0, relwidth=1, relheight=1)
+            self.sound_check_overlay.lift()
+            self._refresh_volumes()
 
     def _sound_check_streaming(self) -> bool:
         """Local or streaming, as chosen before the instrument: this tab's
@@ -1741,7 +1782,7 @@ class RecordFrame(ttk.Frame):
         elif event == "sound_check_status":
             self._handle_sound_check_status(data)
         elif event == "volume_levels":
-            self.streamdeck_emulator.update_volumes(data)
+            self._show_volumes(data)
         elif event == "video_check_status":
             if "status" in data:
                 self.status_var.set(data["status"])
