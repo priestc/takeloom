@@ -8,12 +8,15 @@ start_recording).
 A run has two stages:
 
 1. Quiet (QUIET_S): nothing played, to hear the background: hum, hiss,
-   the room. Anything loud (a block over QUIET_LOUD_DB) starts it over,
-   for up to QUIET_GIVE_UP_S: a constant noise that loud is the noise.
-2. Play (PLAY_S from the first note, at most PLAY_TIMEOUT_S): the loudest
-   part of what's about to be recorded, which is what a gain is set for.
-   Said live: the level, and which way to turn the gain and by how much.
-   Clipping ends it at once.
+   the room — its level the quiet end (NOISE_PERCENTILE) of what's heard,
+   as the vault measures it. Anything played (a block over QUIET_LOUD_DB,
+   or QUIET_JUMP_DB over the background so far) starts it over, for up to
+   QUIET_GIVE_UP_S: a constant noise that loud is the noise.
+2. Play (PLAY_S from the first note, at most PLAY_TIMEOUT_S with none):
+   the loudest part of what's about to be recorded, which is what a gain
+   is set for. Said live: the level, and which way to turn the gain and
+   by how much. Clipping ends it at once; so does its time running out,
+   whatever was heard by then.
 
 Then each check gets its verdict:
 
@@ -52,7 +55,9 @@ from .engine import CLIP_LEVEL
 from .level_watch import LOW_PEAK_DB, PRESENT_DB
 
 QUIET_S = 3.0
-QUIET_LOUD_DB = -30.0        # a block this loud (RMS) while quiet: someone played
+QUIET_LOUD_DB = -40.0        # a block this loud (RMS) while quiet: someone played
+QUIET_JUMP_DB = 20.0         # or this far over the background so far
+NOISE_PERCENTILE = 10
 QUIET_GIVE_UP_S = 10.0
 PLAY_S = 12.0                # from the first note
 MIN_PLAYED_S = 2.0           # of it actually sounding, or nothing was heard
@@ -252,7 +257,12 @@ class SoundCheck:
         frames, peaks, powers, _clips = self._arrays()
         heard = frames.sum() / sr
         given_up = time.monotonic() - self._quiet_started >= QUIET_GIVE_UP_S
-        if len(powers) and powers[:, 0].max() > 10 ** (QUIET_LOUD_DB / 10) and not given_up:
+        own = powers[:, 0] if len(powers) else np.zeros(0)
+        background = float(np.percentile(own, NOISE_PERCENTILE)) if len(own) else 0.0
+        loudest = float(own.max()) if len(own) else 0.0
+        played = (loudest > 10 ** (QUIET_LOUD_DB / 10)
+                  or (loudest > 10 ** (PRESENT_DB / 10) and loudest > background * 10 ** (QUIET_JUMP_DB / 10)))
+        if played and not given_up:
             self._blocks = []
             self._emit({**self.status, "text": "Too loud: stay quiet for a few seconds", "severity": "check",
                         "progress": 0.0})
@@ -260,7 +270,7 @@ class SoundCheck:
         if heard < QUIET_S:
             self._emit_throttled({**self.status, "progress": round(heard / QUIET_S, 2)})
             return
-        self._noise_db = round(_db(float(np.median(powers[:, 0]))), 1)
+        self._noise_db = round(_db(background), 1)
         self._stage = "play"
         self._blocks = []
         self._play_started = time.monotonic()
@@ -280,7 +290,7 @@ class SoundCheck:
         span = float(frames[int(np.argmax(present)):].sum()) / sr if present.any() else 0.0
         clipped = bool(len(clips) and clips[:, 0].sum() > 0)
         timed_out = time.monotonic() - self._play_started >= PLAY_TIMEOUT_S
-        if clipped or (span >= PLAY_S and played >= MIN_PLAYED_S) or timed_out:
+        if clipped or span >= PLAY_S or timed_out:
             self._finish(frames, peaks, powers, clips, present, played)
             return
         # Live: the last WINDOW_S of it.
@@ -321,9 +331,10 @@ class SoundCheck:
             gain = check("gain", "Gain", "skipped", "The background is too loud to hear the playing over.")
             state, change = "silent", 0.0
         elif played < MIN_PLAYED_S and not own_clipped:
-            heard = f"{played:.0f} s" if played >= 1 else "almost nothing"
-            gain = check("gain", "Gain", "fail", f"Heard {heard} of playing on {self.input_label} in a minute.",
-                         f"Is the instrument plugged into {self.input_label}, and its gain up? Then run it again.")
+            heard = f"only {played:.0f} s of playing" if played >= 1 else "almost no playing"
+            gain = check("gain", "Gain", "fail", f"Heard {heard} on {self.input_label}.",
+                         f"Is the instrument plugged into {self.input_label}, and its gain up? Then run it again, "
+                         "playing all the way through.")
             state, change = "silent", 0.0
         else:
             state, change, text = gain_advice(peak_db, own_clipped)
