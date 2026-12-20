@@ -625,7 +625,8 @@ def _stage_player(rel: str, videos: list[tuple[str, str, str]], shifts: list[flo
     )
 
 
-def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None) -> str:
+def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = None,
+                    clean_url: str | None = None) -> str:
     """The player for a session whose cameras are sources (cameras.py): the
     session's own sound (its mix reference) is the clock, and every
     camera's own file follows it, placed by its alignment — file time
@@ -646,7 +647,10 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
     button. Atmospheric plays the phones' own recordings (their own mics)
     instead of the mix. Same STAGE interface as _stage_player, for the editor.
     `urls`: each camera's video, if they're not all in `rel` (a song's
-    cameras come from several sessions: song_video.py)."""
+    cameras come from several sessions: song_video.py). `clean_url`: the
+    session's mix without the backing track (same timeline), played by
+    default when there is one; the Backing track box switches the clock to
+    the full mix (`mix_url`) and back, at the same moment."""
     import json as _json
     buttons = "".join(
         f"<button class='cam{' on' if i == 0 else ''}' onclick='STAGE.manual({i})'>{escape(cam.title)}</button>"
@@ -663,11 +667,15 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
     return (
         f"<p>{buttons if len(cameras) > 1 else ''}</p>"
         f"<div id='stage' style='position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:6px;overflow:hidden'>{angles}</div>"
-        f"<audio id='st-clock' src='{mix_url}' preload='auto'></audio>"
-        "<div style='display:flex;gap:.6em;align-items:center;margin:.4em 0'>"
+        f"<audio id='st-clock' src='{mix_url}' preload='{'metadata' if clean_url else 'auto'}'></audio>"
+        + (f"<audio id='st-clean' src='{clean_url}' preload='auto'></audio>" if clean_url else "")
+        + "<div style='display:flex;gap:.6em;align-items:center;margin:.4em 0'>"
         "<button id='st-play' onclick='STAGE.toggle()' style='min-width:3em'>▶</button>"
         "<input id='st-seek' type='range' min='0' max='1000' value='0' style='flex:1'>"
         "<span id='st-time' class='small muted'>0:00</span>"
+        + ("<label class='small' title='Play the backing track along with the session'>"
+           "<input id='st-backing' type='checkbox' onchange='STAGE.setBacking(this.checked)'> Backing track</label>"
+           if clean_url else "")
         + ("<label class='small'><input id='st-follow' type='checkbox' checked> Preview edit</label>" if len(cameras) > 1 else
            "<input id='st-follow' type='checkbox' checked hidden>")
         + "</div>"
@@ -676,7 +684,7 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
             "<label><input type='radio' name='st-audio' value='atmospheric' onchange='STAGE.setAudio(this.value)'> "
             f"Atmospheric ({mics} phone mic{'s' if mics != 1 else ''})</label></p>") if mics else "")
         + f"<script>var STAGE=(function(P){{"
-        "var V=[].slice.call(document.querySelectorAll('#stage video')),C=document.getElementById('st-clock');"
+        "var V=[].slice.call(document.querySelectorAll('#stage video')),M=document.getElementById('st-clock'),K=document.getElementById('st-clean'),C=K||M;"
         "var shown=0,manual=0,camAt=null,playing=false,drag=false,mode='processed',LEAD=3;"
         "var seekEl=document.getElementById('st-seek'),follow=document.getElementById('st-follow');"
         "function fmt(t){t=Math.max(0,Math.round(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}"
@@ -703,9 +711,12 @@ def _sources_player(rel: str, cameras, mix_url: str, urls: list[str] | None = No
         "document.getElementById('st-time').textContent=fmt(T)+' / '+fmt(dur());if(playing)align();requestAnimationFrame(frame);}"
         "seekEl.addEventListener('input',function(){drag=true;seek(seekEl.value/1000*dur());});"
         "seekEl.addEventListener('change',function(){drag=false;});"
-        "C.addEventListener('ended',pause);setAudio('processed');requestAnimationFrame(frame);"
+        "function setBacking(on){var n=on||!K?M:K;if(n===C)return;var T=C.currentTime;C.pause();n.muted=C.muted;C=n;"
+        "C.currentTime=T;if(playing)C.play().catch(function(){});}"
+        "[M,K].forEach(function(a){if(a)a.addEventListener('ended',function(){if(a===C)pause();});});"
+        "setAudio('processed');requestAnimationFrame(frame);"
         "return{duration:dur,seek:seek,play:play,pause:pause,toggle:function(){playing?pause():play();},"
-        "setCamAt:function(f){camAt=f;},setAudio:setAudio,audio:function(){return mode;},"
+        "setCamAt:function(f){camAt=f;},setAudio:setAudio,setBacking:setBacking,audio:function(){return mode;},"
         "manual:function(i){follow.checked=false;manual=i;show(i);},following:function(){return follow.checked;},"
         "ready:function(cb){if(C.readyState>=1)cb();else C.addEventListener('loadedmetadata',function f(){C.removeEventListener('loadedmetadata',f);cb();});},"
         "element:function(){return document.getElementById('stage');}};"
@@ -1194,7 +1205,9 @@ def session_page(vault: Vault, name: str, data: dict, editor=None, publisher=Non
     if has_video and sources:
         audio = session_audio(directory, data)
         if audio["mix"] is not None:
-            parts.append(_sources_player(rel, cameras, _media_url(f"{rel}/{audio['mix'].name}")))
+            clean = audio["clean"]
+            parts.append(_sources_player(rel, cameras, _media_url(f"{rel}/{audio['mix'].name}"),
+                                         clean_url=_media_url(f"{rel}/{clean.name}") if clean is not None else None))
             if editor is not None and len(cameras) > 1:
                 parts.append(_edit_editor(name, rel, videos, editor, publisher, data))
         else:
