@@ -1578,6 +1578,31 @@ class _MixSpec:
         )
 
 
+class _SessionPrep:
+    """A session's network work, started the moment its instrument is
+    chosen (LocalBackend._start_session_prep) so it's done during the
+    sound check rather than after Record: Up next from the vault, the
+    vault's web UI changes and settings, the setlist's files, its song set
+    draws and backing downloads. The session opening takes the results
+    (_take_session_prep). Decoding the songs is left to the opening: it
+    takes every core, which would make the sound check's monitoring
+    choppy."""
+
+    # Older than this when the session opens: done again there (the vault's
+    # setlists may have changed).
+    MAX_AGE_S = 15 * 60
+
+    def __init__(self, instrument_name: str) -> None:
+        self.instrument_name = instrument_name
+        self.cancel = threading.Event()
+        self.filled = threading.Event()   # Up next made (summary / fill_error set)
+        self.done = threading.Event()     # all of it (or given up)
+        self.summary: dict | None = None
+        self.fill_error: BackendError | None = None
+        self.picks: tuple | None = None   # _prefetch_setlist_locked's result
+        self.finished_at: float | None = None
+
+
 @dataclass
 class _ActiveSession:
     """The recording: one continuous audio stream (session.flac) and, with a
@@ -1941,6 +1966,9 @@ class LocalBackend(Backend):
         # at its next step (_check_open_cancelled) instead of opening.
         self._session_opening = False
         self._cancel_session_open = threading.Event()
+        # The chosen instrument's session, being prepared (_SessionPrep).
+        self._session_prep: _SessionPrep | None = None
+        self._session_prep_lock = threading.Lock()
         self._active_latency_test: _ActiveLatencyTest | None = None
         self._active_video_check: _ActiveVideoCheck | None = None
         self._active_instrument_test: _ActiveInstrumentTest | None = None
@@ -2599,6 +2627,15 @@ class LocalBackend(Backend):
         session is open. Returns _fill_session_setlist's summary."""
         if self._busy_with_a_session():
             raise BackendError("A session is open.")
+        with self._session_prep_lock:
+            prep = self._session_prep
+        if prep is not None and not prep.cancel.is_set() and prep.instrument_name.lower() == instrument_name.lower():
+            # Being made already, as the instrument was chosen.
+            prep.filled.wait(120)
+            if prep.fill_error is not None:
+                raise prep.fill_error
+            if prep.summary is not None:
+                return prep.summary
         return self._fill_session_setlist(self.get_config(), instrument_name,
                                           lambda msg: self._emit("recording_status", {"status": msg}))
 
@@ -5360,7 +5397,7 @@ class LocalBackend(Backend):
         return plan
 
     def _prefetch_setlist_locked(
-        self, project: Project, inst: Instrument, config: StudioConfig,
+        self, project: Project, inst: Instrument, config: StudioConfig, should_stop=None,
     ) -> tuple[dict[int, TrackEntry], dict[int, list[TrackEntry]], list[tuple[int, TrackEntry]]]:
         """Do all the network/heavy-disk work for a session's whole setlist
         up front, at session open — *before* the audio/camera capture is
@@ -5417,7 +5454,11 @@ class LocalBackend(Backend):
             "status": f"Preparing session — resolving and downloading {len(fetches)} track(s) up front…",
         })
         for n, (index, slot) in enumerate(fetches, start=1):
-            self._check_open_cancelled()
+            if should_stop is not None:
+                if should_stop():
+                    raise SessionOpenCancelled(SESSION_OPEN_CANCELLED)
+            else:
+                self._check_open_cancelled()
             to_fetch = [slot]
             if slot.is_inspiration_filter and index < shuffle_from:
                 draws: list[TrackEntry] = []
@@ -5803,11 +5844,114 @@ class LocalBackend(Backend):
         else:
             with self._record_lock:
                 if self._active_session is None:
-                    # Backing out before a session: the sound check too.
+                    # Backing out before a session: the sound check too, and
+                    # the session's preparing.
                     self._sound_check_for = None
                     self._sound_check_passed_for = None
                     self._stop_sound_check()
+                    self._cancel_session_prep()
         self._end_session(missing_ok=True)
+
+    def _catch_up_with_vault(self, log) -> None:
+        """Changes made on the vault's web UI (a song's preferred take, its
+        trim; the compressor settings, the streaming settings) into the
+        setlists/config before a session reads them, and this node's
+        inspiration server shared with it. Best-effort: each reloads the
+        config just before, so a setting changed meanwhile here (an
+        Instrument Volume turned during the sound check) isn't saved over."""
+        from .vault import remote_vault
+        if remote_vault(self.get_config()) is None:
+            return
+        for step, what in ((self._apply_vault_setlist_edits, "catch up on the vault's web UI changes"),
+                           (self._pull_vault_compressor_settings, "get the compressor settings from the vault"),
+                           (self._share_inspiration_settings, "share the inspiration server with the vault"),
+                           (self._pull_vault_streaming_settings, "get the streaming settings from the vault")):
+            try:
+                config = self.get_config()
+                step(config, remote_vault(config), log)
+            except Exception as e:  # noqa: BLE001
+                print(f"takeloom: couldn't {what}: {type(e).__name__}: {e}")
+
+    def _start_session_prep(self, instrument_name: str) -> None:
+        """Start preparing a session on `instrument_name` (_SessionPrep), in
+        the background, calling off any other being prepared."""
+        prep = _SessionPrep(instrument_name)
+        with self._session_prep_lock:
+            if self._session_prep is not None:
+                self._session_prep.cancel.set()
+            self._session_prep = prep
+        threading.Thread(target=self._run_session_prep, args=(prep,), daemon=True,
+                         name=f"session-prep {instrument_name}").start()
+
+    def _cancel_session_prep(self) -> None:
+        with self._session_prep_lock:
+            if self._session_prep is not None:
+                self._session_prep.cancel.set()
+            self._session_prep = None
+
+    def _run_session_prep(self, prep: "_SessionPrep") -> None:
+        def log(msg: str) -> None:
+            if not prep.cancel.is_set():
+                self._emit("recording_status", {"status": msg})
+        started = time.monotonic()
+        try:
+            try:
+                prep.summary = self._fill_session_setlist(self.get_config(), prep.instrument_name, log)
+            except BackendError as e:
+                prep.fill_error = e
+                return
+            finally:
+                prep.filled.set()
+            if prep.cancel.is_set():
+                return
+            self._catch_up_with_vault(log)
+            if prep.cancel.is_set():
+                return
+            config = self.get_config()
+            project = self._open_project(SESSION_SETLIST)
+            from .vault import ensure_setlist_files_local
+            ensure_setlist_files_local(config, project, log=log, should_stop=prep.cancel.is_set)
+            inst = config.get_instrument(prep.instrument_name)
+            if inst is None or prep.cancel.is_set():
+                return
+            prep.picks = self._prefetch_setlist_locked(project, inst, config, should_stop=prep.cancel.is_set)
+            prep.finished_at = time.monotonic()
+            print(f"takeloom: session on {prep.instrument_name} prepared during the sound check "
+                  f"({prep.finished_at - started:.0f}s: Up next, the vault's changes, downloads)", flush=True)
+        except SessionOpenCancelled:
+            pass
+        except Exception as e:  # noqa: BLE001 — the session opening does it all again
+            print(f"takeloom: preparing the session on {prep.instrument_name} failed "
+                  f"({type(e).__name__}: {e}); it'll be done as it opens", flush=True)
+        finally:
+            prep.done.set()
+
+    def _take_session_prep(self, instrument_name: str) -> "_SessionPrep | None":
+        """At session open: the prep for `instrument_name`, waited for (Stop
+        still calls the opening off), and used up; None if there isn't a
+        usable one (none started, another instrument's, failed, too old),
+        and the opening does that work itself. A failure to make Up next is
+        raised, as the opening's own would be."""
+        with self._session_prep_lock:
+            prep = self._session_prep
+            self._session_prep = None
+        if prep is None or prep.cancel.is_set() or prep.instrument_name.lower() != instrument_name.lower():
+            if prep is not None:
+                prep.cancel.set()
+            return None
+        if not prep.done.is_set():
+            self._emit("recording_status", {"status": "Preparing session — finishing the downloads…"})
+        while not prep.done.wait(0.2):
+            if self._cancel_session_open.is_set():
+                prep.cancel.set()
+                self._check_open_cancelled()
+        if prep.fill_error is not None:
+            raise prep.fill_error
+        if prep.picks is None or prep.finished_at is None:
+            return None
+        if time.monotonic() - prep.finished_at > _SessionPrep.MAX_AGE_S:
+            return None  # the vault's setlists may have changed since
+        return prep
 
     def _check_open_cancelled(self) -> None:
         """Raise SessionOpenCancelled if Stop was pressed while the session
@@ -6565,6 +6709,8 @@ class LocalBackend(Backend):
             self._monitor_all_inputs = False
             self._close_active_monitor()
             self._start_monitoring_locked()
+        # The session's downloads, during the sound check.
+        self._start_session_prep(inst.full_name)
         self._emit("instrument_selected", {
             "instrument": inst.full_name, "full_name": inst.full_name, "label": inst.label,
             "is_midi": inst.is_midi,
@@ -7174,52 +7320,33 @@ class LocalBackend(Backend):
             # Used up. If opening fails from here, the instrument's monitoring
             # reopens and its sound check runs again (_sound_check_for).
             self._sound_check_passed_for = None
-        # Filled before anything's torn down, so "nothing to play" leaves
-        # monitoring as it was.
-        self._fill_session_setlist(self.get_config(), instrument_name,
-                                   lambda msg: self._emit("recording_status", {"status": msg}))
-        self._check_open_cancelled()
+        # Most of the network work was started as the instrument was chosen,
+        # and done during the sound check: what's left of it is waited for.
+        prep = self._take_session_prep(instrument_name)
+        if prep is None:
+            # Filled before anything's torn down, so "nothing to play" leaves
+            # monitoring as it was.
+            self._fill_session_setlist(self.get_config(), instrument_name,
+                                       lambda msg: self._emit("recording_status", {"status": msg}))
+            self._check_open_cancelled()
         self._close_active_monitor()  # always opens its own engine, never reuses the ambient one
 
+        if prep is None:
+            self._catch_up_with_vault(lambda msg: self._emit("recording_status", {"status": msg}))
         config = self.get_config()
-        # Changes made on the vault's web UI (a song's preferred take, its
-        # trim; the compressor settings) into the setlists/config before this session reads them — part of
-        # the session-open prefetch, never mid-session. Best-effort.
-        from .vault import remote_vault
-        client = remote_vault(config)
-        if client is not None:
-            try:
-                self._apply_vault_setlist_edits(
-                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
-            except Exception as e:  # noqa: BLE001
-                print(f"takeloom: couldn't catch up on the vault's web UI changes: {type(e).__name__}: {e}")
-            try:
-                self._pull_vault_compressor_settings(
-                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
-            except Exception as e:  # noqa: BLE001
-                print(f"takeloom: couldn't get the compressor settings from the vault: {type(e).__name__}: {e}")
-            try:
-                self._share_inspiration_settings(
-                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
-            except Exception as e:  # noqa: BLE001
-                print(f"takeloom: couldn't share the inspiration server with the vault: {type(e).__name__}: {e}")
-            try:
-                self._pull_vault_streaming_settings(
-                    config, client, lambda msg: self._emit("recording_status", {"status": msg}))
-            except Exception as e:  # noqa: BLE001
-                print(f"takeloom: couldn't get the streaming settings from the vault: {type(e).__name__}: {e}")
         project = self._open_project(project_name)
         # Best-effort: pulls back anything "remote" vault mode pruned
         # locally after an earlier session — see vault.py. A no-op in
         # "local"/"both" modes, where nothing's ever missing, and never
         # blocks the session from starting if a download fails.
         self._check_open_cancelled()
-        from .vault import ensure_setlist_files_local
-        ensure_setlist_files_local(
-            config, project, log=lambda msg: self._emit("recording_status", {"status": msg}),
-            should_stop=self._cancel_session_open.is_set,
-        )
-        self._check_open_cancelled()
+        if prep is None:
+            from .vault import ensure_setlist_files_local
+            ensure_setlist_files_local(
+                config, project, log=lambda msg: self._emit("recording_status", {"status": msg}),
+                should_stop=self._cancel_session_open.is_set,
+            )
+            self._check_open_cancelled()
         inst = config.get_instrument(instrument_name)
         if inst is None:
             raise BackendError(f"Instrument '{instrument_name}' not found.")
@@ -7232,7 +7359,10 @@ class LocalBackend(Backend):
         # touched — so nothing mid-session hits the inspiration server or
         # writes a big file while audio/video is live. See _prefetch_
         # setlist_locked; best-effort, never blocks the session start.
-        prefetched_picks, queued_picks, shuffle_plan = self._prefetch_setlist_locked(project, inst, config)
+        if prep is not None:
+            prefetched_picks, queued_picks, shuffle_plan = prep.picks
+        else:
+            prefetched_picks, queued_picks, shuffle_plan = self._prefetch_setlist_locked(project, inst, config)
         self._check_open_cancelled()
         shuffle_from = min(project.setlist.shuffle_from, len(project.setlist.tracks)) \
             if project.setlist.shuffle_minutes else len(project.setlist.tracks)
