@@ -619,6 +619,9 @@ class StudioSetupFrame(ttk.Frame):
         ttk.Label(header, text="Instruments", font=("TkDefaultFont", 11, "bold")).pack(side="left")
         row += 1
 
+        if self._instruments_from_vault():
+            return self._build_vault_instruments(row)
+
         input_label_names = self._current_input_label_names()
         # A MIDI-only rig is a perfectly good setup — a MIDI keyboard is
         # its own source and needs no InputLabel (see _InstrumentRow) —
@@ -678,6 +681,59 @@ class StudioSetupFrame(ttk.Frame):
         row += 1
         return row
 
+    def _instruments_from_vault(self) -> bool:
+        """With a vault, the studio's instruments are set up on its
+        Instruments page, for every node (backend._pull_vault_instruments):
+        only listed here."""
+        return bool(self.config_obj.vault_server.strip())
+
+    def _build_vault_instruments(self, row: int) -> int:
+        url = self.config_obj.vault_server.strip().rstrip("/") + "/instruments"
+        ttk.Label(
+            self.content,
+            text="The studio's instruments are set up on the vault, for every recording node: add or change "
+                 "them on its Instruments page. This machine gets the list as it starts and before it shows "
+                 "its instrument buttons. Which input each is on follows from its type.",
+            foreground="#666666", wraplength=760, justify="left",
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 6))
+        row += 1
+        table = ttk.Frame(self.content)
+        table.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        row += 1
+        for col, text in enumerate(["Name", "Type", "Recorded with", "Musician", "Tuning"]):
+            ttk.Label(table, text=text, foreground="#666666").grid(row=0, column=col, sticky="w", padx=(0, 14))
+        for r, inst in enumerate(self.config_obj.instruments, start=1):
+            how = f"MIDI: {inst.midi_device}" if inst.is_midi else (inst.input_label or "")
+            cells = [inst.full_name, inst.label, how, inst.musician, format_tuning(inst.tuning) if inst.tuning else ""]
+            for col, text in enumerate(cells):
+                ttk.Label(table, text=text).grid(row=r, column=col, sticky="w", padx=(0, 14))
+        if not self.config_obj.instruments:
+            ttk.Label(table, text="None yet.", foreground="#666666").grid(row=1, column=0, sticky="w")
+        buttons = ttk.Frame(self.content)
+        buttons.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 10))
+        row += 1
+        import webbrowser
+        ttk.Button(buttons, text="Open the vault's Instruments page",
+                   command=lambda: webbrowser.open(url)).pack(side="left")
+        ttk.Button(buttons, text="Get them from the vault now", command=self._on_refresh_instruments).pack(
+            side="left", padx=(6, 0))
+        return row
+
+    def _on_refresh_instruments(self) -> None:
+        backend = self.app_state.backend
+
+        def done(changed, error) -> None:
+            if not self.winfo_exists():
+                return
+            if error:
+                messagebox.showerror("Couldn't get the instruments", error)
+            elif changed:
+                self._load()
+            else:
+                self.status_var.set("The instruments are as the vault has them.")
+
+        self._run_in_background(lambda: backend.refresh_instruments_from_vault(timeout=10.0), done)
+
     def _current_input_label_names(self) -> list[str]:
         return [_AUDIO_INPUT_CHOICE]
 
@@ -729,7 +785,9 @@ class StudioSetupFrame(ttk.Frame):
             if label == self.vault_mode_var.get():
                 self.config_obj.session_vault_mode = value
                 break
-        self.config_obj.instruments = [inst for row in self._instrument_rows if (inst := row.to_instrument())]
+        from_vault = self._instruments_from_vault()
+        if not from_vault:
+            self.config_obj.instruments = [inst for row in self._instrument_rows if (inst := row.to_instrument())]
 
         errors = self.config_obj.validate()
         if errors:
@@ -749,6 +807,8 @@ class StudioSetupFrame(ttk.Frame):
                 # The vault's web UI owns these now (pulled in by the backend's
                 # _pull_vault_compressor_settings): as they are, not as loaded.
                 config.compressor_settings = current.compressor_settings
+                if from_vault:
+                    config.instruments = current.instruments  # the vault's: as they are
                 backend.save_config(config)
                 error = None
             except BackendError as e:

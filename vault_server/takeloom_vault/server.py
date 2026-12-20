@@ -22,6 +22,9 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
                                          the songs a new take's been asked for on that instrument (the
                                          Completed Takes mixer's "Request new take"), for a node's
                                          "Requested takes" setlist
+    GET    /api/instruments             -> {"instruments": [...], "configured"}: the studio's instruments,
+                                           set up on the Instruments page (instruments.py), for every node
+    PUT    /api/instruments             {"instruments"} -> the same: a node's own, kept only if none set yet
     GET    /api/compressor-settings     -> {"settings": {label: {...}}, "configured"}: each instrument
                                            label's compressor, set on the Completed Takes page (compressor.py)
     PUT    /api/compressor-settings     {"settings"} -> the same: a node's own, kept only if none set yet
@@ -91,6 +94,8 @@ Browser UI:
                                  GET /song/prepare-status|edit-status|publish-status|preview-status|frame?song=,
                                  POST /song/prepare|download|publish, /song/edit|preview|fill|plan|camera-copies?song=
     GET  /clients                paired devices
+    GET  /instruments            the studio's instruments (instruments.py; web.py's instruments_page), with
+                                 GET /instruments/data, POST /instruments/save|delete|merge
     POST /nodes/<id>/rpc         {"op", "args"}: run an operation on a recording node (BROWSER_NODE_OPS;
                                  camera_hub.py's node_rpc)
     GET  /setlists               the setlists, edited here and only here (setlists.py; web.py's projects_page;
@@ -269,6 +274,8 @@ class VaultHTTPServer(ThreadingHTTPServer):
         self.levels = Levels(vault, log)  # each session's loudness and normalization (levels.py)
         self.library = Library(vault, take_videos.dir.parent / "backing-playback", take_videos, log)
         self.library.levels = self.levels
+        from .instruments import InstrumentStore
+        self.instruments = InstrumentStore(vault.root)  # the studio's instruments (instruments.py)
         from .setlists import Setlists
         self.setlists = Setlists(vault, log)  # the setlists: edited here only (setlists.py)
         from .song_video import Songs
@@ -518,6 +525,8 @@ class _Handler(BaseHTTPRequestHandler):
                     raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
                 log(f"Streaming settings saved via web UI from {self.ip}")
                 return self._json(self._streaming_data())
+            if path.startswith("/instruments/"):
+                return self._instruments_post(path[len("/instruments/"):])
             if path.startswith("/completed/"):
                 return self._completed_post(path[len("/completed/"):])
             if path.startswith("/setlists/"):
@@ -539,6 +548,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._html(web.sessions_page(vault, vault.all_session_logs(), auth.pending_requests(), self.server.levels))
         if path == "/clients":
             return self._html(web.clients_page(list(auth.clients), auth.pending_requests()))
+        if path == "/instruments":
+            return self._html(web.instruments_page(auth.pending_requests()))
+        if path == "/instruments/data":
+            return self._json(self._instruments_data())
         if path == "/cameras":
             return self._html(web.cameras_page(auth.pending_requests()))
         if path == "/setlists":
@@ -675,6 +688,18 @@ class _Handler(BaseHTTPRequestHandler):
             if removed:
                 log(f"{label} ({self.ip}) applied {removed} queued setlist edit(s)")
             return self._json({"removed": removed})
+        if path == "/instruments" and method in ("GET", "PUT"):
+            from .instruments import InstrumentError
+            store = self.server.instruments
+            if method == "PUT":
+                # A node's own list from before the vault had one: kept only
+                # if there's none here yet. Returns what's in force.
+                try:
+                    if store.seed(self._read_json().get("instruments") or []):
+                        log(f"{label} ({self.ip}) seeded the instruments with its own")
+                except InstrumentError as e:
+                    raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+            return self._json({"instruments": store.all(), "configured": store.configured()})
         if path == "/compressor-settings" and method == "GET":
             store = self.server.library.compressors
             return self._json({"settings": store.all(), "configured": store.configured()})
@@ -804,6 +829,44 @@ class _Handler(BaseHTTPRequestHandler):
                 "visibility": list(streaming.VISIBILITY), "max_insets": streaming.MAX_INSETS,
                 "youtube_connected": youtube.credentials() is not None, "insets_available": available(),
                 "instruments": self.server.camera_hub.configured_instruments(refresh=False)}
+
+    # --- the Instruments page (instruments.py) ---
+
+    def _instruments_data(self) -> dict:
+        from . import instruments
+        from .compressor import LABELS
+        from .completed import MIDI_LABEL, MIDI_VOICES
+        store = self.server.instruments
+        items = store.all()
+        return {"instruments": items, "unlisted": instruments.unlisted(self.server.vault.root, items),
+                "labels": LABELS, "midi_label": MIDI_LABEL, "voices": list(MIDI_VOICES)}
+
+    def _instruments_post(self, what: str) -> None:
+        from . import instruments
+        store = self.server.instruments
+        body = self._read_json()
+        try:
+            if what == "save":
+                original = str(body.get("original") or "")
+                item = store.save(body.get("instrument") or {}, original)
+                log(f"Instrument {item['full_name']} {'saved' if original else 'added'} via web UI from {self.ip}"
+                    + (f" (was {original})" if original and original != item["full_name"] else ""))
+            elif what == "delete":
+                name = str(body.get("full_name") or "")
+                if not store.delete(name):
+                    raise _HTTPError(HTTPStatus.NOT_FOUND, f"No instrument called {name!r}")
+                log(f"Instrument {name} removed via web UI from {self.ip}")
+            elif what == "merge":
+                old, new = str(body.get("from") or ""), str(body.get("into") or "")
+                if not any(i["full_name"] == new for i in store.all()):
+                    raise _HTTPError(HTTPStatus.BAD_REQUEST, f"No instrument called {new!r} to merge into")
+                changed = instruments.merge(self.server.vault.root, old, new)
+                log(f"Sessions recorded as {old} merged into {new} via web UI from {self.ip}: {', '.join(changed)}")
+            else:
+                raise _HTTPError(HTTPStatus.NOT_FOUND, "Not found")
+        except instruments.InstrumentError as e:
+            raise _HTTPError(HTTPStatus.BAD_REQUEST, str(e)) from e
+        return self._json(self._instruments_data())
 
     # --- the Setlists page (setlists.py) ---
 

@@ -1861,6 +1861,10 @@ _playback_cache: dict[Path, tuple] = {}
 # One vault sync (vault.sync_vault_files) at a time: a post-session one and
 # a Completed Takes tab one must never prune/upload the same files at once.
 _vault_sync_lock = threading.Lock()
+# One pull of the vault's instruments into the config at a time (backend.
+# _pull_vault_instruments: at launch, before the instrument buttons, as a
+# session's prepared).
+_instruments_pull_lock = threading.Lock()
 # One session upload at a time: the background retry (retry_session_uploads)
 # and a just-processed session's own upload never send the same files at once.
 _session_upload_lock = threading.Lock()
@@ -3641,6 +3645,72 @@ class LocalBackend(Backend):
             self._applying_vault_edits = False
         atomic_write_text(path, json.dumps(sorted(applied & queued), indent=2))
         return sorted(applied & queued)
+
+    def _pull_vault_instruments(self, config: StudioConfig, client, log, timeout: float | None = None) -> bool:
+        """The studio's instruments from the vault (its Instruments page: the
+        vault's to set up, for every node) into this machine's config, and
+        `config`. What this machine keeps of its own for each, matched by
+        name: its monitor volume, and a keyboard's current voice (turned
+        live on the keyboard). The first time, when the vault has none yet,
+        this machine's own go up to it instead. Returns whether the list
+        changed here. Best-effort: unchanged if the vault can't be reached."""
+        from dataclasses import asdict
+        from .audio.devices import instrument_input
+        from .config import input_name
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        result = client.instruments(**kwargs)
+        if result is None:
+            return False
+        if not result.get("configured") and config.instruments:
+            seed = [{k: v for k, v in asdict(i).items() if k not in ("input_label", "instrument_volume")}
+                    for i in config.instruments]
+            result = client.instruments(seed=seed, **kwargs) or result
+            if not result.get("configured"):
+                return False
+        with _instruments_pull_lock:
+            current = self.get_config()
+            mine = {i.full_name.lower(): i for i in current.instruments}
+            fields = Instrument.__dataclass_fields__
+            interface = current.recording_device
+            pulled = []
+            for entry in result["instruments"]:
+                if not isinstance(entry, dict) or not entry.get("full_name"):
+                    continue
+                inst = Instrument(**{k: v for k, v in entry.items() if k in fields and k not in
+                                     ("input_label", "instrument_volume")})
+                own = mine.get(inst.full_name.lower())
+                if own is not None:
+                    inst.instrument_volume = own.instrument_volume
+                    if inst.is_midi and own.synth_voice:
+                        inst.synth_voice = own.synth_voice
+                inst.input_label = "" if inst.is_midi else input_name(instrument_input(interface, inst.label))
+                pulled.append(inst)
+            if [asdict(i) for i in pulled] == [asdict(i) for i in current.instruments]:
+                config.instruments = current.instruments
+                return False
+            added = sorted({i.full_name for i in pulled} - {i.full_name for i in current.instruments})
+            gone = sorted({i.full_name for i in current.instruments} - {i.full_name for i in pulled})
+            current.instruments = pulled
+            current.save(self._config_path)
+            config.instruments = pulled
+        print("takeloom: instruments updated from the vault"
+              + (f"; new: {', '.join(added)}" if added else "") + (f"; gone: {', '.join(gone)}" if gone else ""),
+              flush=True)
+        log("Instruments updated from the vault.")
+        return True
+
+    def refresh_instruments_from_vault(self, timeout: float = 4.0) -> bool:
+        """_pull_vault_instruments now, if there's a vault; never raises."""
+        from .vault import remote_vault
+        config = self.get_config()
+        client = remote_vault(config)
+        if client is None:
+            return False
+        try:
+            return self._pull_vault_instruments(config, client, lambda _msg: None, timeout=timeout)
+        except Exception as e:  # noqa: BLE001
+            print(f"takeloom: couldn't get the instruments from the vault: {type(e).__name__}: {e}", flush=True)
+            return False
 
     def _pull_vault_compressor_settings(self, config: StudioConfig, client, log) -> None:
         """Each instrument label's compressor settings from the vault (set on
@@ -5862,7 +5932,8 @@ class LocalBackend(Backend):
         from .vault import remote_vault
         if remote_vault(self.get_config()) is None:
             return
-        for step, what in ((self._apply_vault_setlist_edits, "catch up on the vault's web UI changes"),
+        for step, what in ((self._pull_vault_instruments, "get the instruments from the vault"),
+                           (self._apply_vault_setlist_edits, "catch up on the vault's web UI changes"),
                            (self._pull_vault_compressor_settings, "get the compressor settings from the vault"),
                            (self._share_inspiration_settings, "share the inspiration server with the vault"),
                            (self._pull_vault_streaming_settings, "get the streaming settings from the vault")):
@@ -6660,6 +6731,9 @@ class LocalBackend(Backend):
     def selectable_instruments(self) -> list[dict]:
         from .audio.devices import instrument_input_kind
         from .audio.midi_input import list_midi_devices, match_port
+        # The vault's list as it is now: an instrument added there is one
+        # to offer here. Quick, and the last list if the vault's out of reach.
+        self.refresh_instruments_from_vault(timeout=3.0)
         config = self.get_config()
         try:
             ports = list_midi_devices()

@@ -34,6 +34,9 @@ class AppState:
         # Camera phones on the vault are its cameras too (the laptop
         # recording drums). Nothing if there's no remote vault with them.
         threading.Thread(target=self.local_backend.connect_vault_cameras, daemon=True).start()
+        # The studio's instruments are the vault's (its Instruments page).
+        threading.Thread(target=self.local_backend.refresh_instruments_from_vault, daemon=True,
+                         name="vault-instruments").start()
 
     @property
     def recording_active(self) -> bool:

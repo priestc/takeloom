@@ -630,7 +630,13 @@ class CameraHub:
                           json.dumps(known, indent=2, sort_keys=True).encode())
 
     def configured_instruments(self, refresh: bool = True) -> list[str]:
-        """Every instrument label configured on any node (as each last said)."""
+        """Every label the studio's instruments' takes are filed under: the
+        Instruments page's (instruments.py), once it has a list; before
+        that, every one configured on any node (as each last said)."""
+        from .instruments import InstrumentStore
+        store = InstrumentStore(self.vault.root)
+        if store.configured():
+            return store.labels()
         if refresh:
             with self._lock:
                 nodes = list(self._nodes)

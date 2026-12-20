@@ -135,7 +135,7 @@ def page(title: str, body: str) -> str:
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         f"<title>{escape(title)} · Takeloom Vault</title><style>{_CSS}</style></head><body>"
         "<header><a class='brand' href='/'>Takeloom Vault</a><a href='/'>Stats</a><a href='/sessions'>Sessions</a>"
-        "<a href='/completed'>Completed takes</a><a href='/setlists'>Setlists</a><a href='/cameras'>Cameras</a><a href='/streaming'>Streaming</a><a href='/clients'>Paired devices</a></header>"
+        "<a href='/completed'>Completed takes</a><a href='/setlists'>Setlists</a><a href='/cameras'>Cameras</a><a href='/streaming'>Streaming</a><a href='/instruments'>Instruments</a><a href='/clients'>Paired devices</a></header>"
         f"{body}</body></html>"
     )
 
@@ -1483,6 +1483,26 @@ def cameras_page(pending: list[PairingRequest]) -> str:
         f"<script>{_CAMERAS_JS.read_text()}</script>"
     )
     return page("Cameras", body)
+
+
+_INSTRUMENTS_JS = Path(__file__).with_name("instruments_page.js")
+
+
+def instruments_page(pending: list[PairingRequest]) -> str:
+    """The studio's instruments (instruments.py), set up here for every
+    recording node, and the names sessions were recorded under that aren't
+    on the list, to merge into one that is. Its workings are
+    instruments_page.js."""
+    body = (
+        _pairing_banner(pending)
+        + "<h1>Instruments</h1>"
+        "<p class='muted small'>Every recording node records these: each gets this list as it starts, before it "
+        "shows its instrument buttons, and as a session opens. Which input an instrument is on follows from its "
+        "type; a node keeps only its own monitor volume for each. <span id='in-status'></span></p>"
+        "<div id='in-table'></div><p id='in-form'></p><div id='in-unlisted'></div>"
+        f"<script>{_INSTRUMENTS_JS.read_text()}</script>"
+    )
+    return page("Instruments", body)
 
 
 _STREAMING_JS = Path(__file__).with_name("streaming_page.js")

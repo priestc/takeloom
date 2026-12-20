@@ -407,6 +407,8 @@ def server_command(disable_color: bool) -> None:
     the vault's web UI: the node keeps a connection to the vault
     (phone_camera/vault_hub.py), which carries the phones and the web UI's
     operations on this machine (node_rpc.py)."""
+    import threading
+
     from .backend import BackendError, LocalBackend, StartRecordingRequest
     from .recording_driver import RecordingDeckDriver
     from .rig_watcher import RigWatcher
@@ -467,6 +469,8 @@ def server_command(disable_color: bool) -> None:
     if not backend.connect_vault_cameras(log=log):
         log("No Takeloom Camera phones: they connect to the remote vault, and there isn't one set up "
             "(or it's older than takeloom-vault 0.18). Pair with it in Studio Setup.")
+    # The studio's instruments are the vault's (its Instruments page).
+    threading.Thread(target=backend.refresh_instruments_from_vault, daemon=True, name="vault-instruments").start()
 
     # Same startup check as ui/app.py's _process_latest_session_if_pending:
     # if the most recent session hasn't been through process_session yet
@@ -675,6 +679,13 @@ def setup_instruments() -> None:
     click.echo("=== Instrument Setup ===\n")
 
     existing = StudioConfig.load()
+    if existing.vault_server.strip():
+        # The vault's to set up, for every node (its Instruments page).
+        click.echo("The studio's instruments are set up on the vault, for every recording node: "
+                   f"{existing.vault_server.strip().rstrip('/')}/instruments")
+        for inst in existing.instruments:
+            click.echo(f"  - {inst.full_name} ({inst.label})")
+        return
 
     if existing.instruments:
         click.echo("Existing instruments:")

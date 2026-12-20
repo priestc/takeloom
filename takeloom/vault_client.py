@@ -178,12 +178,12 @@ class VaultClient:
             req.add_header("Authorization", f"Bearer {self.token}")
         return _opener.open(req, timeout=timeout)
 
-    def _json(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def _json(self, method: str, path: str, payload: dict | None = None, timeout: float = _TIMEOUT) -> dict:
         """Raises VaultError (with the URL in it) on any failure."""
         body = json.dumps(payload).encode() if payload is not None else None
         headers = {"Content-Type": "application/json"} if body is not None else {}
         try:
-            with self._request(method, path, body, headers=headers) as resp:
+            with self._request(method, path, body, timeout=timeout, headers=headers) as resp:
                 return json.loads(resp.read() or b"{}")
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise VaultError(_describe(e, self.url + path)) from e
@@ -288,6 +288,22 @@ class VaultClient:
             return True
         except VaultError:
             return False
+
+    def instruments(self, seed: list | None = None, timeout: float = _TIMEOUT) -> dict | None:
+        """{"instruments": [{"full_name", "label", "musician", "tuning",
+        "midi_device", "synth_voice"}], "configured": bool}: the studio's
+        instruments, set up on the vault's Instruments page (its
+        instruments.py). With `seed`, this machine's own go up first, kept
+        there only if the vault has none yet. None if the vault couldn't be
+        reached, or predates them (takeloom-vault < 0.54)."""
+        try:
+            if seed is not None:
+                data = self._json("PUT", "/api/instruments", {"instruments": seed}, timeout=timeout)
+            else:
+                data = self._json("GET", "/api/instruments", timeout=timeout)
+        except VaultError:
+            return None
+        return data if isinstance(data, dict) and isinstance(data.get("instruments"), list) else None
 
     def compressor_settings(self, seed: dict | None = None) -> dict | None:
         """{"settings": {label: {...}}, "configured": bool}: each instrument
