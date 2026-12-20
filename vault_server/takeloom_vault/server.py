@@ -34,6 +34,8 @@ API — every route except /api/pair* needs `Authorization: Bearer <token>`:
     GET    /api/deleted-sessions        -> {"deleted": [{"session", "takes", "deleted_at"}]}: sessions
                                            deleted from the web UI, for takeloom to drop too
     GET    /api/sessions/<name>/log     -> session_log.json
+    GET    /api/instruments/<label>/usual-levels -> {"usual_peak_db", "usual_lufs", "sessions"}: how that
+                                       instrument is usually recorded (levels.py), for a node's sound check
     GET    /api/sessions/<name>/levels  -> {"levels": how loud it was recorded, its normalization and any
                                        problems with it (levels.py), measured first if it hasn't been}
     PUT    /api/sessions/<name>/log     <- session_log.json (existing session only)
@@ -719,6 +721,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _HTTPError(HTTPStatus.NOT_FOUND, f"No session named {name!r}")
             self.server.levels.analyze(name, only_if_stale=True)
             return self._json({"levels": self.server.levels.report(name)})
+        if (m := re.fullmatch(r"/instruments/([^/]+)/usual-levels", path)) and method == "GET":
+            # How this instrument (a label) is usually recorded: a node's
+            # sound check compares against it before a session (levels.py).
+            from urllib.parse import unquote
+            return self._json(self.server.levels.usual_levels(unquote(m.group(1))))
         if m := re.fullmatch(r"/sessions/([^/]+)/log", path):
             name = m.group(1)
             if method == "GET":

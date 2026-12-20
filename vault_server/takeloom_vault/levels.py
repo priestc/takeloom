@@ -734,6 +734,22 @@ class Levels:
                 "quality": quality(levels, usual), "peers": peers,
                 "problems": assess(levels, usual, len(others), instrument or "this instrument")}
 
+    def usual_levels(self, instrument: str) -> dict:
+        """How `instrument` (a label, e.g. "drums") is usually recorded, for
+        a node's sound check before a session (takeloom's audio/
+        sound_check.py): {"usual_peak_db", "usual_lufs", "sessions"} over
+        its sessions recorded right (not too quiet, hot or clipped, as
+        report's "usual"), the medians None with fewer than MIN_OTHERS."""
+        right = [v for v in self._all().values()
+                 if v.get("instrument") == instrument and v.get("lufs") is not None
+                 and QUIET_LUFS <= v["lufs"] <= LOUD_LUFS
+                 and not any(seg.get("clip_places") for seg in (v.get("segments") or {}).values())]
+        enough = len(right) >= MIN_OTHERS
+        peaks = [q["peak_db"] for q in (quality(v, None) for v in right) if q["peak_db"] is not None]
+        return {"usual_peak_db": _median(peaks) if enough else None,
+                "usual_lufs": _median([v["lufs"] for v in right]) if enough else None,
+                "sessions": len(right)}
+
     def reports(self) -> dict[str, dict]:
         everything = self._all()
         return {name: self.report(name, everything) for name in everything}

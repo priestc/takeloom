@@ -1080,6 +1080,50 @@ def listen(project_name: str | None) -> None:
     click.echo("Done.")
 
 
+def _cli_sound_check(backend, instrument_name: str) -> bool:
+    """The sound check (audio/sound_check.py) a session needs before it
+    opens, in the terminal: what to do as it goes, each check's verdict,
+    and on a failure [a]gain or [q]uit. Whether it passed."""
+    import queue
+    from .backend import BackendError
+    events: "queue.Queue[dict]" = queue.Queue()
+    backend.on_event(lambda event, data: events.put(data) if event == "sound_check_status" else None)
+    try:
+        backend.select_instrument(instrument_name)
+    except BackendError as e:
+        click.echo(f"Error: {e}", err=True)
+        return False
+    click.echo("Sound check: required before recording.")
+    last_text = None
+    while True:
+        try:
+            data = events.get(timeout=90)
+        except queue.Empty:
+            click.echo("Sound check: nothing heard from it.", err=True)
+            return False
+        if not data.get("active"):
+            continue
+        if data.get("text") != last_text:
+            last_text = data.get("text")
+            click.echo(f"  {last_text}")
+        if data.get("stage") != "done":
+            continue
+        for c in data.get("checks") or []:
+            click.echo(f"    {c.get('state', ''):8} {c.get('title')}: {c.get('detail') or ''}")
+            if c.get("state") == "fail" and c.get("advice"):
+                click.echo(f"             {c['advice']}")
+        if data.get("passed"):
+            return True
+        if click.prompt("  [a]gain or [q]uit", default="a").strip().lower().startswith("q"):
+            return False
+        last_text = None
+        try:
+            backend.restart_sound_check()
+        except BackendError as e:
+            click.echo(f"Error: {e}", err=True)
+            return False
+
+
 @main.command()
 @click.argument("instrument")
 def start_session(instrument: str) -> None:
@@ -1119,6 +1163,9 @@ def start_session(instrument: str) -> None:
     click.echo("Controls: [r] record/unpause/stop  [c] video check  [n]ext track  [b] restart take")
     click.echo("          [l]ower volume  [u]p volume  [[]lower takes  []]raise takes")
     click.echo("          [q]uit\n")
+
+    if not inst.is_midi and not _cli_sound_check(backend, inst.full_name):
+        raise SystemExit(1)
 
     try:
         backend.begin_session(SESSION_SETLIST, inst.full_name)

@@ -199,16 +199,36 @@ _RECORDING_START_STREAMING: tuple = (1, "record", "Start Streaming", "s", None, 
 RECORDING_VOICE_KEY_INDEX = 3
 _RECORDING_VOICE: tuple = (RECORDING_VOICE_KEY_INDEX, None, None, "v", None, None, None)
 VOICE_KEY_COLOR = (200, 120, 0)
-# Shown in the session layout while it's "waiting" (between songs) and the
-# sound check (backend.py's "sound_check_status") says the instrument's
-# input has a gain the audio interface can set itself (a Scarlett 4i4's
-# input 1 or 2): runs its Auto Gain, and pressed again while that runs,
-# cancels it. Painted by update_recording_page (auto_gain_key_visual). Key
-# 11, past Redraw; 5 on a dial deck (its volume is on the dials).
-_RECORDING_AUTO_GAIN: tuple = (11, None, None, "g", None, None, None)
-_RECORDING_AUTO_GAIN_DIAL: tuple = (5, None, None, "g", None, None, None)
+# The sound check's page (backend.py's "sound_check_status"), between
+# choosing an instrument (anything but a MIDI keyboard) and its session
+# opening: Record (key 0: lit only once the check has passed — before that,
+# pressed, it says what's still wrong), Again (start the check over, once
+# something's fixed), and Auto Gain where the instrument's input has a gain
+# the audio interface can set itself (a Scarlett 4i4's input 1 or 2): runs
+# it, and pressed again while it runs, cancels it. The touchscreen shows
+# the check itself (_draw_sound_check_page). Keys 0 and 2 painted by
+# update_recording_page (sound_check_record_visual, auto_gain_key_visual).
+_SOUND_CHECK_RECORD: tuple = (0, None, None, "r", None, None, None)
+_SOUND_CHECK_AGAIN: tuple = (1, "refresh", "Again", "a", None, (0, 140, 220), (0, 140, 220))
+_SOUND_CHECK_AUTO_GAIN: tuple = (2, None, None, "g", None, None, None)
 AUTO_GAIN_KEY_COLOR = (0, 150, 150)
 AUTO_GAIN_RUNNING_COLOR = (230, 120, 0)
+
+
+def sound_check_buttons(sound_check: dict | None) -> list[tuple]:
+    """The sound check page's keys (Stop Session aside): Record, Again, and
+    Auto Gain where its input has it."""
+    gain = bool((sound_check or {}).get("auto_gain_available"))
+    return [_SOUND_CHECK_RECORD, _SOUND_CHECK_AGAIN] + ([_SOUND_CHECK_AUTO_GAIN] if gain else [])
+
+
+def sound_check_key_faces(sound_check: dict | None) -> dict[int, tuple[str, str, tuple]]:
+    """{key index: (icon, label, color)} for the sound check page's keys
+    painted by state (Record, Auto Gain)."""
+    faces = {_SOUND_CHECK_RECORD[0]: sound_check_record_visual(sound_check)}
+    if (sound_check or {}).get("auto_gain_available"):
+        faces[_SOUND_CHECK_AUTO_GAIN[0]] = auto_gain_key_visual(sound_check)
+    return faces
 # Stop Session: on every recording layout, always — idle, choosing,
 # while a session opens (pressed then, the session is called off before
 # anything's recorded) and all through one — on the deck's last key
@@ -500,6 +520,82 @@ def _draw_sound_check(draw: "ImageDraw.ImageDraw", canvas_w: int, cy: int, sc: d
     draw.text((scale_right + 14, cy), _fit_text(draw, text, font, room), anchor="lm", font=font, fill=text_color)
 
 
+_CHECK_COLORS = {"pass": _TUNER_GREEN, "info": (120, 180, 230), "skipped": (130, 130, 130),
+                 "fail": _TUNER_RED, "pending": (110, 110, 110)}
+_CHECK_SHORT = {"gain": "Gain", "noise": "Noise", "usual": "Usual level", "second_mic": "2nd mic"}
+
+
+def _draw_sound_check_page(draw: "ImageDraw.ImageDraw", w: int, h: int, sc: dict) -> None:
+    """The sound check on the whole touchscreen (it runs before a session:
+    no song or dials to show). Top: what to do now, in its colour, with a
+    bar through the stage while it runs. Middle: the live level meter
+    (_draw_sound_check) while playing or during Auto Gain; once it's done,
+    what's wrong and what to do about it (or that it passed). Bottom: each
+    check's mark."""
+    auto = sc.get("auto_gain") or {}
+    running = auto.get("phase") == "running"
+    stage = sc.get("stage")
+    color = _SOUND_CHECK_COLORS.get(sc.get("severity") or "", (220, 220, 220))
+    title = {"quiet": "SOUND CHECK 1/2: quiet", "play": "SOUND CHECK 2/2: play"}.get(stage, "SOUND CHECK")
+    draw.text((14, int(h * 0.15)), title, anchor="lm", font=_load_font(13), fill=(150, 150, 150))
+    headline = sc.get("text") or ""
+    font = _load_font(20)
+    draw.text((w // 2 + 60, int(h * 0.15)), _fit_text(draw, headline, font, w - 260), anchor="mm", font=font,
+              fill=color if sc.get("severity") else (235, 235, 235))
+    if stage in ("quiet", "play") and not running:
+        progress = max(0.0, min(1.0, float(sc.get("progress") or 0.0)))
+        draw.rectangle([0, int(h * 0.30), w, int(h * 0.30) + 3], fill=(40, 40, 40))
+        draw.rectangle([0, int(h * 0.30), int(w * progress), int(h * 0.30) + 3], fill=(0, 140, 220))
+    mid = int(h * 0.53)
+    if running or stage == "play":
+        _draw_sound_check(draw, w, mid, {**sc, "text": "" if not running else sc.get("text")})
+    elif stage == "done":
+        failing = [c for c in sc.get("checks") or [] if c.get("state") == "fail"]
+        if failing:
+            line = failing[0].get("advice") or failing[0].get("detail") or ""
+            fill = _TUNER_RED
+        else:
+            mic = next((c for c in sc.get("checks") or [] if c.get("id") == "second_mic"), None)
+            line = "Press Record to start the session." + (f" {mic['detail']}" if mic else "")
+            fill = _TUNER_GREEN
+        f = _load_font(14)
+        draw.text((w // 2, mid), _fit_text(draw, line, f, w - 24), anchor="mm", font=f, fill=fill)
+    elif stage == "quiet":
+        f = _load_font(14)
+        draw.text((w // 2, mid), "Don't play for a few seconds: measuring the background noise.", anchor="mm",
+                  font=f, fill=(170, 170, 170))
+    checks = sc.get("checks") or []
+    if checks:
+        slot = w // len(checks)
+        f = _load_font(15)
+        y = int(h * 0.85)
+        for i, c in enumerate(checks):
+            state = c.get("state") or "pending"
+            fill = _CHECK_COLORS.get(state, (150, 150, 150))
+            label = _CHECK_SHORT.get(c.get("id"), c.get("title") or "")
+            width = draw.textlength(label, font=f)
+            x = slot * i + slot // 2 - int(width) // 2 + 10
+            draw.text((x, y), label, anchor="lm", font=f, fill=fill)
+            _draw_check_mark(draw, state, x - 12, y, fill)
+
+
+def _draw_check_mark(draw: "ImageDraw.ImageDraw", state: str, cx: int, cy: int, fill: tuple) -> None:
+    """A check's mark, drawn (the deck's fonts have no ✓/✗): a tick, a
+    cross, a dot (info), a dash (skipped), three dots (pending)."""
+    if state == "pass":
+        draw.line([(cx - 6, cy), (cx - 2, cy + 5), (cx + 6, cy - 6)], fill=fill, width=3)
+    elif state == "fail":
+        draw.line([(cx - 5, cy - 5), (cx + 5, cy + 5)], fill=fill, width=3)
+        draw.line([(cx - 5, cy + 5), (cx + 5, cy - 5)], fill=fill, width=3)
+    elif state == "info":
+        draw.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=fill)
+    elif state == "skipped":
+        draw.line([(cx - 5, cy), (cx + 5, cy)], fill=fill, width=2)
+    else:
+        for dx in (-5, 0, 5):
+            draw.ellipse([cx + dx - 1, cy - 1, cx + dx + 1, cy + 1], fill=fill)
+
+
 def _draw_icon(draw: "ImageDraw.ImageDraw", icon: str, cx: int, cy: int, size: int) -> None:
     """Draw a white icon centered at (cx, cy) within a size×size bounding box."""
     r = size // 2
@@ -694,6 +790,17 @@ def recording_toggle_visual(phase: str, video_check_phase: str) -> tuple[str, st
     return icon, label, color
 
 
+def sound_check_record_visual(sound_check: dict | None) -> tuple[str, str, tuple]:
+    """(icon, label, color) for Record on the sound check's page: green
+    once it's passed, dimmed (red once it's failed) before that."""
+    sc = sound_check or {}
+    if sc.get("passed") is True:
+        return "record", "Record", (0, 200, 0)
+    if sc.get("passed") is False:
+        return "record", "Not passed", (90, 25, 25)
+    return "record", "Checking…", (45, 45, 45)
+
+
 def auto_gain_key_visual(sound_check: dict | None) -> tuple[str, str, tuple]:
     running = ((sound_check or {}).get("auto_gain") or {}).get("phase") == "running"
     if running:
@@ -776,6 +883,10 @@ class StreamDeckController:
         # The sound check (see update_recording_page's sound_check), in the
         # title row: there's no song loaded while it runs.
         self._touchscreen_sound_check: dict | None = None
+        # The sound check page's state-painted keys as last painted
+        # (sound_check_key_faces): repainted only when they change, not on
+        # every level report.
+        self._sound_check_faces: dict | None = None
         # The previous session's post-processing progress (phone videos
         # arriving, takes being cut, the vault upload) — see set_status_
         # line. Only drawn while no track is loaded, i.e. between sessions,
@@ -1067,9 +1178,9 @@ class StreamDeckController:
         `voice`, while idle, is the synth voice the Voice key (see
         _RECORDING_VOICE) shows — None hides that key; ignored once a
         session is open. `sound_check`: the sound check's last
-        "sound_check_status" (backend.py), drawn in the touchscreen's top
-        row (see _draw_sound_check) and deciding whether "ready" shows the
-        Auto Gain key; None or inactive outside the identify cycle."""
+        "sound_check_status" (backend.py): while it's active and no session
+        is open, the deck is its page (_SOUND_CHECK_RECORD's comment; the
+        touchscreen _draw_sound_check_page); None or inactive otherwise."""
         if sound_check is not None and not sound_check.get("active"):
             sound_check = None
         if not self.connected:
@@ -1086,21 +1197,26 @@ class StreamDeckController:
         self._touchscreen_instrument_text = instrument_text
         self._touchscreen_tuner_note = tuner_note
         self._touchscreen_tuner_cents = tuner_cents
-        self._touchscreen_sound_check = sound_check if phase == "waiting" else None
         is_idle = phase == "idle"
-        if is_idle and identify_state == "choosing":
+        self._touchscreen_sound_check = sound_check if is_idle else None
+        if is_idle and sound_check is not None:
+            desired_state = "sound_check"
+        elif is_idle and identify_state == "choosing":
             desired_state = "choosing"
         elif is_idle:
             desired_state = "idle"
         else:
             desired_state = "active"
         show_voice = desired_state == "idle" and voice is not None
-        show_gain = phase == "waiting" and bool(sound_check and sound_check.get("auto_gain_available"))
+        show_gain = desired_state == "sound_check" and bool(sound_check.get("auto_gain_available"))
         choices = tuple((i.get("full_name"), i.get("label"), bool(i.get("is_midi")))
                         for i in (instruments or [])) if desired_state == "choosing" else ()
         if (desired_state, show_voice, choices, show_gain) != self._layout_state:
             self._layout_state = (desired_state, show_voice, choices, show_gain)
-            if desired_state == "choosing":
+            self._sound_check_faces = None
+            if desired_state == "sound_check":
+                self._apply_layout(sound_check_buttons(sound_check), skip_indices=frozenset())
+            elif desired_state == "choosing":
                 key_count = getattr(self._deck, "KEY_COUNT", 15) or 15
                 self._apply_layout(instrument_buttons(list(instruments or []), key_count), skip_indices=frozenset())
             elif desired_state == "idle":
@@ -1110,12 +1226,20 @@ class StreamDeckController:
                 self._apply_layout(buttons, skip_indices=frozenset())
             else:
                 buttons = self._active_recording_buttons()
-                if show_gain:
-                    buttons.append(_RECORDING_AUTO_GAIN_DIAL if self._has_dials else _RECORDING_AUTO_GAIN)
                 self._apply_layout(
                     buttons,
                     skip_indices=frozenset({0, RECORDING_MONITOR_TOGGLE_KEY_INDEX}),
                 )
+        if desired_state == "sound_check":
+            with self._lock:
+                faces = sound_check_key_faces(sound_check)
+                if faces != self._sound_check_faces:
+                    self._sound_check_faces = faces
+                    for idx, face in faces.items():
+                        self._paint_key(idx, *face)
+                if self._has_dials:
+                    self._update_touchscreen()
+            return
         if is_idle:
             with self._lock:
                 if show_voice and any(btn[0] == RECORDING_VOICE_KEY_INDEX for btn in self._buttons):
@@ -1132,9 +1256,6 @@ class StreamDeckController:
                     continue
                 icon, label, color = button_visual(btn, phase)
                 self._paint_key(idx, icon, label, color)
-            gain_key = next((btn[0] for btn in self._buttons if btn[3] == "g"), None)
-            if gain_key is not None:
-                self._paint_key(gain_key, *auto_gain_key_visual(sound_check))
             if self._has_dials:
                 self._update_touchscreen()
 
@@ -1329,7 +1450,10 @@ class StreamDeckController:
                 draw.text((w // 2, int(h * 0.20)), _fit_text(draw, alert[0], font, w - 20),
                           anchor="mm", font=font, fill="white")
             elif self._touchscreen_sound_check is not None:
-                _draw_sound_check(draw, w, int(h * 0.18), self._touchscreen_sound_check)
+                _draw_sound_check_page(draw, w, h, self._touchscreen_sound_check)
+                img_bytes = PILHelper.to_native_touchscreen_format(self._deck, img)
+                self._deck.set_touchscreen_image(img_bytes, x_pos=0, y_pos=0, width=w, height=h)
+                return
             elif self._touchscreen_track_name:
                 draw.text((w // 2, int(h * 0.20)), self._touchscreen_track_name, anchor="mm",
                           font=_load_font(22), fill="white")

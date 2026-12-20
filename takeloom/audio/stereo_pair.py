@@ -72,16 +72,18 @@ def _envelope_db(path: Path) -> tuple[np.ndarray, int]:
     return 20 * np.log10(np.maximum(rms, 1e-6)), rate
 
 
-def pairing(main_db: np.ndarray, side_db: np.ndarray) -> dict:
+def pairing(main_db: np.ndarray, side_db: np.ndarray, min_active_s: float = MIN_ACTIVE_S) -> dict:
     """Whether the side input heard the instrument: {"paired", "correlation",
-    "why"}. Both are level envelopes (dBFS per frame) on the same timeline."""
+    "why"}. Both are level envelopes (dBFS per FRAME_S frame) on the same
+    timeline. `min_active_s`: playing needed to decide (the sound check's
+    run is shorter than a session)."""
     n = min(len(main_db), len(side_db))
     main_db, side_db = main_db[:n], side_db[:n]
     if n == 0:
         return {"paired": False, "correlation": 0.0, "why": "nothing recorded"}
     main_floor = float(np.percentile(main_db, 10))
     active = main_db > max(main_floor + 15.0, -60.0)
-    if active.sum() * FRAME_S < MIN_ACTIVE_S:
+    if active.sum() * FRAME_S < min_active_s:
         return {"paired": False, "correlation": 0.0, "why": "too little playing to tell"}
     side_floor = float(np.percentile(side_db, 10))
     lift = float(np.median(side_db[active])) - side_floor

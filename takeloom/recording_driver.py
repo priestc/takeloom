@@ -92,10 +92,13 @@ class RecordingDeckDriver:
         self.tuner_note: str | None = None
         self.tuner_cents: float = 0.0
         self._tuner_smoother = TunerSmoother()
-        # The sound check (backend.py's "sound_check_status"): the input's
-        # level and which way to turn the gain, shown while "waiting" — and
-        # whether the Auto Gain key ("g") shows.
+        # The sound check (backend.py's "sound_check_status"), run between
+        # choosing an instrument and opening its session: while one is
+        # active (and no session open) the deck shows its page — its
+        # progress and verdict on the touchscreen, Record (only once it's
+        # passed), Again, Auto Gain where the interface has it.
         self.sound_check: dict | None = None
+        self._logged_verdict: tuple | None = None
         # The synth voice the pre-session Voice key shows (see
         # streamdeck_controller.py's _RECORDING_VOICE) — Backend.get_voice_
         # switch()'s answer, or None to hide the key. Re-asked whenever
@@ -239,7 +242,7 @@ class RecordingDeckDriver:
             self.phase, self.video_check_phase, self.track_name, self.detected_instrument,
             self.identify_state, self.tuner_note if self.phase == "waiting" else None, self.tuner_cents,
             voice=self.voice if self.phase == "idle" else None,
-            sound_check=self.sound_check if self.phase == "waiting" else None,
+            sound_check=self.sound_check if self.phase == "idle" else None,
             instruments=self.choices,
         )
 
@@ -324,7 +327,9 @@ class RecordingDeckDriver:
         try:
             if key == "r":
                 if self.phase == "idle":
-                    if self.identify_state == "idle":
+                    if self._in_sound_check():
+                        self._record_after_sound_check()
+                    elif self.identify_state == "idle":
                         self._begin_choosing(streaming=False)
                 elif self.phase == "waiting":
                     self._backend.unpause_recording()
@@ -336,11 +341,17 @@ class RecordingDeckDriver:
                     self._begin_choosing(streaming=True)
             elif key == "g":
                 # The audio interface's own Auto Gain (backend.py's
-                # start_auto_gain), between songs: runs in the background,
-                # its progress arriving as sound_check_status; pressed
-                # again, cancels.
-                if self.phase == "waiting" and (self.sound_check or {}).get("auto_gain_available"):
+                # start_auto_gain), in the sound check: runs in the
+                # background, its progress arriving as sound_check_status,
+                # and starts the check over when it's done; pressed again,
+                # cancels.
+                if self._in_sound_check() and (self.sound_check or {}).get("auto_gain_available"):
                     self._backend.start_auto_gain()
+            elif key == "a":
+                # Again: the sound check from the start, once what it
+                # found is fixed.
+                if self._in_sound_check():
+                    self._backend.restart_sound_check()
             elif key.startswith(INSTRUMENT_KEY_PREFIX):
                 if self.phase == "idle" and self.identify_state == "choosing":
                     self._choose(key[len(INSTRUMENT_KEY_PREFIX):])
@@ -431,14 +442,34 @@ class RecordingDeckDriver:
         self._update_page()
 
     def _choose(self, name: str) -> None:
-        """An instrument key: select it (Backend.select_instrument) and open
-        the session at once. Deliberately leaves identify_state alone:
-        _on_backend_event's "recording_status" handling resets it once phase
-        actually leaves "idle", so if opening fails the keys stay up for
-        another try."""
+        """An instrument key: select it (Backend.select_instrument). A MIDI
+        keyboard's session opens at once; anything else's sound check
+        starts (the backend's doing), and its page takes over the deck
+        until Record, once it's passed. Deliberately leaves identify_state
+        alone: _on_backend_event's "recording_status" handling resets it
+        once phase actually leaves "idle", so if opening fails the keys
+        stay up for another try."""
         self._backend.select_instrument(name)
         self.selected_instrument = name
-        self._start_recording(self._pending_streaming)
+        choice = next((c for c in self.choices if c.get("full_name") == name), {})
+        if choice.get("is_midi"):
+            self._start_recording(self._pending_streaming)
+
+    def _in_sound_check(self) -> bool:
+        return self.phase == "idle" and bool(self.sound_check and self.sound_check.get("active"))
+
+    def _record_after_sound_check(self) -> None:
+        """Record on the sound check's page: opens the session once it's
+        passed; before that, says what's still wrong."""
+        sc = self.sound_check or {}
+        if sc.get("passed") is True:
+            self._start_recording(self._pending_streaming)
+            return
+        failing = [c for c in sc.get("checks") or [] if c.get("state") == "fail"]
+        if failing:
+            self.streamdeck.notify(f"Not yet: {failing[0].get('advice') or failing[0].get('detail')}", revert_after=6.0)
+        else:
+            self.streamdeck.notify(f"Not yet: {sc.get('text') or 'the sound check is still going'}", revert_after=4.0)
 
     def _start_recording(self, streaming: bool) -> None:
         """Start a session, forcing config.streaming_enabled to match which
@@ -573,8 +604,7 @@ class RecordingDeckDriver:
             # A selected guitar hides the Voice key, a keyboard keeps it.
             self._refresh_voice()
         elif event == "sound_check_status":
-            # Runs all through a session (from when it opens until it
-            # ends); shown while it's "waiting", between songs.
+            # From choosing an instrument until its session opens (or Stop).
             if not data.get("active"):
                 if self.sound_check is not None:
                     self.sound_check = None
@@ -585,7 +615,17 @@ class RecordingDeckDriver:
             done = data.get("auto_gain") or {}
             if done.get("phase") == "done" and (before or {}).get("phase") == "running":
                 self._log(f"StreamDeck: {done.get('message')}")
-            if self.phase == "waiting":
+            if data.get("stage") == "done":
+                verdict = (data.get("passed"), tuple((c.get("id"), c.get("state")) for c in data.get("checks") or []))
+                if verdict != self._logged_verdict:
+                    self._logged_verdict = verdict
+                    self._log(f"Sound check: {data.get('text')}")
+                    for c in data.get("checks") or []:
+                        if c.get("state") in ("fail", "info", "pass"):
+                            self._log(f"  {c.get('title')}: {c.get('state')}: {c.get('detail')} {c.get('advice') or ''}".rstrip())
+            else:
+                self._logged_verdict = None
+            if self.phase == "idle":
                 self._update_page()
         elif event == "tuner_status":
             note = data.get("note")

@@ -27,6 +27,8 @@ from ..streamdeck_controller import (
     monitor_toggle_visual,
     recording_toggle_visual,
     render_button_image,
+    sound_check_buttons,
+    sound_check_key_faces,
     stop_session_button,
 )
 from .platform_style import scaled_px
@@ -64,6 +66,11 @@ class StreamDeckEmulator(ttk.Frame):
         self._video_check_phase = "idle"
         self._identify_state = "idle"
         self._instruments: list[dict] = []
+        # The sound check's last "sound_check_status" while one's active
+        # before a session: its page (sound_check_buttons) replaces the idle
+        # layouts, as on the real deck.
+        self._sound_check: dict | None = None
+        self._drawn: tuple | None = None
         self._monitoring_mode = "production"
         self._images: dict[int, ImageTk.PhotoImage] = {}
         self._buttons: dict[int, tk.Button] = {}
@@ -113,6 +120,8 @@ class StreamDeckEmulator(ttk.Frame):
     def _current_buttons(self) -> list[tuple]:
         if self._phase != "idle":
             return [*_ALL_BUTTONS, _STOP_BUTTON]
+        if self._sound_check is not None:
+            return [*sound_check_buttons(self._sound_check), _STOP_BUTTON]
         if self._identify_state == "choosing":
             return [*instrument_buttons(self._instruments, 15), _STOP_BUTTON]
         return [*RECORDING_IDLE_BUTTONS, _STOP_BUTTON]
@@ -132,8 +141,11 @@ class StreamDeckEmulator(ttk.Frame):
                 button.grid_remove()
 
         if self._phase == "idle":
+            faces = sound_check_key_faces(self._sound_check) if self._sound_check is not None else {}
             for btn in buttons:
                 idx, icon, label, _key, _active_state, color, _dim_color = btn
+                if idx in faces:
+                    icon, label, color = faces[idx]
                 self._set_face(idx, icon, label, color)
             return
 
@@ -150,16 +162,27 @@ class StreamDeckEmulator(ttk.Frame):
 
     def update_recording_page(
         self, phase: str, video_check_phase: str = "idle", identify_state: str = "idle",
-        instruments: list[dict] | None = None,
+        instruments: list[dict] | None = None, sound_check: dict | None = None,
     ) -> None:
         self._phase = phase
         self._video_check_phase = video_check_phase
         self._identify_state = identify_state
         self._instruments = list(instruments or [])
+        self._sound_check = sound_check if (sound_check or {}).get("active") else None
+        # Level reports come several times a second: redraw only when what
+        # the keys show changes.
+        drawn = (phase, video_check_phase, identify_state,
+                 tuple((i.get("full_name"), i.get("label"), bool(i.get("is_midi"))) for i in self._instruments),
+                 tuple(sorted(sound_check_key_faces(self._sound_check).items())) if self._sound_check else None,
+                 self._monitoring_mode)
+        if drawn == self._drawn:
+            return
+        self._drawn = drawn
         self._redraw()
 
     def update_monitoring_mode(self, mode: str) -> None:
         self._monitoring_mode = mode
+        self._drawn = None
         self._redraw()
 
     def set_key_enabled(self, idx: int, enabled: bool) -> None:

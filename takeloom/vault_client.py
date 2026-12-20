@@ -334,6 +334,20 @@ class VaultClient:
             return None
         return data if isinstance(data, dict) and "server" in data else None
 
+    def usual_levels(self, instrument_label: str, timeout: float = 5.0) -> dict | None:
+        """How `instrument_label` (e.g. "drums") is usually recorded, from
+        the vault's measurements of its past sessions (its levels.py):
+        {"usual_peak_db", "usual_lufs", "sessions"}, the medians None when
+        it has too few sessions. None if it couldn't say (an older vault,
+        unreachable)."""
+        path = f"/api/instruments/{quote(instrument_label, safe='')}/usual-levels"
+        try:
+            with self._request("GET", path, timeout=timeout) as resp:
+                data = json.loads(resp.read() or b"{}")
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
     def session_levels(self, session_dir_name: str, timeout: float = 300.0) -> dict | None:
         """How loud a session was recorded, its normalization in the vault's
         mixer and any problems with it, with advice (the vault's levels.py:

@@ -93,6 +93,9 @@ class RecordFrame(ttk.Frame):
         # shown) or "choosing" (one key per instrument in self._choices).
         self._identify_state = "idle"
         self._choices: list[dict] = []
+        # The sound check's last "sound_check_status" while one is active
+        # (between choosing an instrument and its session opening), else None.
+        self._sound_check: dict | None = None
         # Which idle button ("Start Local"=False, "Start Streaming"=True)
         # was pressed — read back once an instrument key is.
         self._pending_streaming = False
@@ -206,6 +209,12 @@ class RecordFrame(ttk.Frame):
             self.instrument_status_var.set("")
         self._current_backend = self.app_state.backend
         self._current_backend.on_event(self._on_backend_event)
+        self._sound_check = None
+        # One may already be going (the physical deck chose an instrument).
+        status = getattr(self._current_backend, "get_sound_check_status", None)
+        if status is not None:
+            self._run_backend(status, lambda result, _error: self._handle_sound_check_status(result)
+                              if result and hasattr(self, "sound_check_panel") else None)
         self._streamdeck_driver.rebind_backend(self._current_backend)
         self._clear_selection()
         self._load()
@@ -446,23 +455,19 @@ class RecordFrame(ttk.Frame):
         self.synth_voice_row.grid_remove()
         row += 1
 
-        # The tuner and the sound check (backend.py's "tuner_status"/
-        # "sound_check_status"): shown while a session is "waiting", between
-        # songs — the time to tune up and set the gain — with the audio
-        # interface's own Auto Gain where it has one (a Scarlett 4i4's
-        # inputs 1 and 2). See _show_tuning/_handle_sound_check_status.
+        # The tuner (backend.py's "tuner_status"): shown while a session is
+        # "waiting", between songs — the time to tune up. See _show_tuning.
         self.tuner_meter = TunerMeter(left)
         self.tuner_meter.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.tuner_meter.grid_remove()
         row += 1
-        self.sound_check_row = ttk.Frame(left)
-        self.sound_check_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        self.sound_check_var = tk.StringVar(value="")
-        self.sound_check_label = ttk.Label(self.sound_check_row, textvariable=self.sound_check_var, wraplength=420)
-        self.sound_check_label.pack(side="left", fill="x", expand=True)
-        self.auto_gain_button = ttk.Button(self.sound_check_row, text="Auto Gain", command=self._auto_gain)
-        self.sound_check_row.grid_remove()
-        self._sound_check: dict | None = None
+        # The sound check (backend.py's "sound_check_status", audio/
+        # sound_check.py): between choosing an instrument (anything but a
+        # MIDI keyboard) and its session opening, which it has to pass
+        # first. The same picture as the Stream Deck's touchscreen, each
+        # check's verdict and what to do about it, and its buttons. See
+        # _render_sound_check.
+        self._build_sound_check_panel(left, row)
         row += 1
 
         # Never picked here: every session plays Up next, which the vault
@@ -543,6 +548,27 @@ class RecordFrame(ttk.Frame):
     # _mark_device_identified/_reset_device_identifications), not
     # relabeled, since every box already shows its own instrument's name
     # from the moment it appeared.
+
+    def _build_sound_check_panel(self, left: ttk.Frame, row: int) -> None:
+        panel = self.sound_check_panel = ttk.LabelFrame(left, text="Sound check", padding=(8, 4))
+        panel.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        panel.columnconfigure(0, weight=1)
+        self.sound_check_image = tk.Label(panel, bg="black", borderwidth=0)
+        self.sound_check_image.grid(row=0, column=0, sticky="w")
+        self._sound_check_photo = None
+        self.sound_check_list = ttk.Frame(panel)
+        self.sound_check_list.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        buttons = ttk.Frame(panel)
+        buttons.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.sound_check_record_button = ttk.Button(buttons, text="Record", command=self._record_after_sound_check)
+        self.sound_check_record_button.pack(side="left")
+        ttk.Button(buttons, text="Run again", command=self._restart_sound_check).pack(side="left", padx=(6, 0))
+        self.auto_gain_button = ttk.Button(buttons, text="Auto Gain", command=self._auto_gain)
+        self.sound_check_message_var = tk.StringVar(value="")
+        self._sound_check_message = ttk.Label(buttons, textvariable=self.sound_check_message_var, foreground="#c62828")
+        self._sound_check_message.pack(side="left", padx=(10, 0))
+        panel.grid_remove()
+        self._sound_check_list_key: tuple | None = None
 
     def _build_connected_devices_panel(self, left: ttk.Frame, row: int) -> int:
         self.connected_devices_frame = ttk.Frame(left)
@@ -1051,6 +1077,7 @@ class RecordFrame(ttk.Frame):
         self.streamdeck_emulator.update_recording_page(
             self._phase, self._video_check_phase, self._identify_state,
             instruments=self._choices if self._identify_state == "choosing" else None,
+            sound_check=self._sound_check if self._phase == "idle" else None,
         )
 
     def _reset_identify(self) -> None:
@@ -1091,9 +1118,11 @@ class RecordFrame(ttk.Frame):
         self._run_backend(backend.selectable_instruments, done)
 
     def _choose_instrument(self, name: str) -> None:
-        """An instrument key: select it (backend.select_instrument), make its
-        Up next, and open the session. If opening fails, the keys stay up
-        for another try (_on_start_result)."""
+        """An instrument key: select it (backend.select_instrument) and make
+        its Up next; a MIDI keyboard's session then opens at once, anything
+        else's sound check starts (the backend's doing: its panel shows,
+        and Record opens the session once it's passed). If opening fails,
+        the keys stay up for another try (_on_start_result)."""
         for idx in range(len(self._choices)):
             self.streamdeck_emulator.set_key_enabled(idx, False)
         self.instrument_status_var.set(f"Starting with {name}…")
@@ -1106,7 +1135,12 @@ class RecordFrame(ttk.Frame):
                 self._enable_choice_keys()
                 self.instrument_status_var.set(error)
                 return
-            self._prepare_up_next(name, lambda: self._start_recording(streaming=self._pending_streaming))
+            choice = next((c for c in self._choices if c.get("full_name") == name), {})
+            if choice.get("is_midi"):
+                self._prepare_up_next(name, lambda: self._start_recording(streaming=self._pending_streaming))
+            else:
+                self._prepare_up_next(name)
+                self.instrument_status_var.set(f"{name}: sound check before recording.")
 
         self._run_backend(lambda: backend.select_instrument(name), done)
 
@@ -1157,61 +1191,107 @@ class RecordFrame(ttk.Frame):
             self._prepare_up_next(self._detected_instrument)
 
     _SOUND_CHECK_COLORS = {"ok": "#1e9e5a", "check": "#c98a00", "bad": "#c62828", "": "#666666"}
+    _CHECK_MARKS = {"pass": ("✓", "#1e9e5a"), "fail": ("✗", "#c62828"), "info": ("•", "#2a7ab8"),
+                    "skipped": ("–", "#888888"), "pending": ("…", "#888888")}
 
     def _show_tuning(self) -> None:
-        """Show the tuner and sound check while the session waits between
-        songs; hide them otherwise (idle, or a song playing)."""
+        """Show the tuner while the session waits between songs; hide it
+        otherwise (idle, or a song playing)."""
         if self._phase == "waiting":
             self.tuner_meter.grid()
             if self._tuner_note is None:
                 self.tuner_meter.clear()
-            self._render_sound_check()
         else:
             self._tuner_note = None
             self._tuner_smoother.reset()
             self.tuner_meter.grid_remove()
-            self.sound_check_row.grid_remove()
+        self._render_sound_check()
 
     def _handle_sound_check_status(self, data: dict) -> None:
         self._sound_check = dict(data) if data.get("active") else None
         self._render_sound_check()
+        self._update_emulator()
 
     def _render_sound_check(self) -> None:
         data = self._sound_check
-        if data is None or self._phase != "waiting":
-            self.sound_check_row.grid_remove()
+        if data is None or self._phase != "idle":
+            self.sound_check_panel.grid_remove()
+            self._sound_check_list_key = None
             return
+        self.sound_check_panel.configure(text=f"Sound check — {data.get('instrument') or ''} "
+                                             f"({data.get('input_label') or ''})")
+        # The deck's touchscreen page, as is (streamdeck_controller.py).
+        from PIL import Image, ImageDraw, ImageTk
+        from ..streamdeck_controller import _draw_sound_check_page
+        img = Image.new("RGB", (800, 100), "black")
+        _draw_sound_check_page(ImageDraw.Draw(img), 800, 100, data)
+        # As wide as the column it's in allows (half the window), 400-800 px.
+        width = max(400, min(800, self.sound_check_panel.master.winfo_width() - 40))
+        if width != 800:
+            img = img.resize((width, int(100 * width / 800)), Image.LANCZOS)
+        self._sound_check_photo = ImageTk.PhotoImage(img)
+        self.sound_check_image.configure(image=self._sound_check_photo)
+
+        checks = data.get("checks") or []
+        key = tuple((c.get("id"), c.get("state"), c.get("detail"), c.get("advice")) for c in checks)
+        if key != self._sound_check_list_key:
+            self._sound_check_list_key = key
+            for child in self.sound_check_list.winfo_children():
+                child.destroy()
+            for i, c in enumerate(checks):
+                if c.get("state") == "pending":
+                    continue
+                mark, color = self._CHECK_MARKS.get(c.get("state"), ("", "#666666"))
+                ttk.Label(self.sound_check_list, text=mark, foreground=color, width=2).grid(row=i, column=0, sticky="nw")
+                text = f"{c.get('title')}: {c.get('detail') or ''}"
+                if c.get("state") == "fail" and c.get("advice"):
+                    text += f"\n{c['advice']}"
+                ttk.Label(self.sound_check_list, text=text, foreground=color if c.get("state") == "fail" else "",
+                          wraplength=560, justify="left").grid(row=i, column=1, sticky="w")
+        passed = data.get("passed") is True
+        self.sound_check_record_button.state(["!disabled"] if passed else ["disabled"])
+        if passed:
+            self.sound_check_message_var.set("")
         auto = data.get("auto_gain") or {}
-        running = auto.get("phase") == "running"
-        peak = data.get("peak_db")
-        parts = []
-        if peak is not None and not running:
-            parts.append(f"Level {peak:.0f} dBFS")
-        if data.get("gain_db") is not None:
-            parts.append(f"gain {data['gain_db']:.0f} dB")
-        head = (", ".join(parts) + ": ") if parts else ""
-        if running:
-            text, color = f"{auto.get('message')}… {int(auto.get('elapsed_s') or 0)}s", "#c98a00"
-        elif auto.get("phase") == "done" and data.get("state") == "listening":
-            text, color = auto.get("message") or "", "#1e9e5a" if auto.get("ok") else "#c62828"
-        else:
-            text = data.get("text") or ""
-            color = self._SOUND_CHECK_COLORS.get(data.get("severity") or "", "#666666")
-        self.sound_check_var.set(f"Sound check: {head}{text}")
-        self.sound_check_label.configure(foreground=color)
         if data.get("auto_gain_available"):
-            self.auto_gain_button.configure(text="Cancel Auto Gain" if running else "Auto Gain")
-            self.auto_gain_button.pack(side="right")
+            self.auto_gain_button.configure(text="Cancel Auto Gain" if auto.get("phase") == "running" else "Auto Gain")
+            self.auto_gain_button.pack(side="left", padx=(6, 0), before=self._sound_check_message)
         else:
             self.auto_gain_button.pack_forget()
-        self.sound_check_row.grid()
+        self.sound_check_panel.grid()
+
+    def _sound_check_streaming(self) -> bool:
+        """Local or streaming, as chosen before the instrument: this tab's
+        own choice if it chose it, else the physical deck's."""
+        if self._identify_state == "choosing":
+            return self._pending_streaming
+        return self._streamdeck_driver._pending_streaming
+
+    def _record_after_sound_check(self) -> None:
+        data = self._sound_check or {}
+        if data.get("passed") is True:
+            self._start_recording(streaming=self._sound_check_streaming())
+            return
+        failing = [c for c in data.get("checks") or [] if c.get("state") == "fail"]
+        self.sound_check_message_var.set(
+            f"Not yet: {failing[0].get('advice') or failing[0].get('detail')}" if failing
+            else "Not yet: the sound check is still going.")
+
+    def _restart_sound_check(self) -> None:
+        backend = self.app_state.backend
+        self.sound_check_message_var.set("")
+
+        def done(_result, error: str | None) -> None:
+            if error and self.winfo_exists():
+                self.sound_check_message_var.set(error)
+        self._run_backend(lambda: backend.restart_sound_check(), done)
 
     def _auto_gain(self) -> None:
         backend = self.app_state.backend
 
         def done(_result, error: str | None) -> None:
             if error and self.winfo_exists():
-                self.sound_check_var.set(f"Sound check: {error}")
+                self.sound_check_message_var.set(error)
         self._run_backend(lambda: backend.start_auto_gain(), done)
 
     def _handle_tuner_status(self, data: dict) -> None:
@@ -1439,7 +1519,9 @@ class RecordFrame(ttk.Frame):
 
     def _on_toggle_recording(self, streaming: bool = False) -> None:
         if self._phase == "idle":
-            if self._identify_state == "idle":
+            if self._sound_check is not None:
+                self._record_after_sound_check()
+            elif self._identify_state == "idle":
                 self._begin_choosing(streaming=streaming)
         elif self._phase == "waiting":
             self._unpause_recording()
