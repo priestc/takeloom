@@ -476,8 +476,7 @@ def _draw_sound_check(draw: "ImageDraw.ImageDraw", canvas_w: int, cy: int, sc: d
     low amber, good green, hot amber, clipping red), the peak's value at
     the left, and what to do at the right — or, while the interface's Auto
     Gain runs, that instead."""
-    from .audio.level_watch import LOW_PEAK_DB
-    from .audio.sound_check import HOT_PEAK_DB, VERY_LOW_PEAK_DB
+    from .audio.sound_check import HOT_PEAK_DB, MIN_PEAK_DB as LOW_PEAK_DB, VERY_LOW_PEAK_DB
     auto = sc.get("auto_gain") or {}
     running = auto.get("phase") == "running"
     color = _SOUND_CHECK_COLORS.get(sc.get("severity") or "", (150, 150, 150))

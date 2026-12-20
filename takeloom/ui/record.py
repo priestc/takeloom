@@ -216,6 +216,8 @@ class RecordFrame(ttk.Frame):
             self._run_backend(status, lambda result, _error: self._handle_sound_check_status(result)
                               if result and hasattr(self, "sound_check_panel") else None)
         self._streamdeck_driver.rebind_backend(self._current_backend)
+        if hasattr(self, "streamdeck_emulator"):
+            self._refresh_volumes()
         self._clear_selection()
         self._load()
         self._check_session_open()
@@ -1207,8 +1209,19 @@ class RecordFrame(ttk.Frame):
             self.tuner_meter.grid_remove()
         self._render_sound_check()
 
+    def _refresh_volumes(self) -> None:
+        """The emulator's knobs to what the backend has now (off the Tk
+        thread: it waits on the session lock)."""
+        backend = self.app_state.backend
+        self._run_backend(backend.get_volume_levels,
+                          lambda levels, _error: self.streamdeck_emulator.update_volumes(levels)
+                          if levels is not None and self.winfo_exists() else None)
+
     def _handle_sound_check_status(self, data: dict) -> None:
+        was_active = self._sound_check is not None
         self._sound_check = dict(data) if data.get("active") else None
+        if was_active != (self._sound_check is not None):
+            self._refresh_volumes()  # a monitor opened or closed: an instrument to set, or not
         self._render_sound_check()
         self._update_emulator()
 
@@ -1700,6 +1713,7 @@ class RecordFrame(ttk.Frame):
                 self._session_open_at_attach = False  # the session's own phase from here on
                 self._update_recording_active()
                 self._set_now_playing_visible(self._phase != "idle")
+                self._refresh_volumes()
                 self._show_tuning()
                 if self._phase == "idle":
                     self._refresh_setlist_from_server()
@@ -1726,6 +1740,8 @@ class RecordFrame(ttk.Frame):
             self._handle_tuner_status(data)
         elif event == "sound_check_status":
             self._handle_sound_check_status(data)
+        elif event == "volume_levels":
+            self.streamdeck_emulator.update_volumes(data)
         elif event == "video_check_status":
             if "status" in data:
                 self.status_var.set(data["status"])

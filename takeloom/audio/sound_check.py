@@ -20,10 +20,13 @@ A run has two stages:
 
 Then each check gets its verdict:
 
-- gain: the play stage's peak between LOW_PEAK_DB (level_watch's: under
-  it, a session's "Volume too low" cue would go off) and HOT_PEAK_DB, and
+- gain: the play stage's peak between MIN_PEAK_DB and HOT_PEAK_DB, and
   nothing at full scale; with how far to turn the gain (to TARGET_PEAK_DB)
-  when it isn't. Hearing too little playing at all fails it too: the
+  when it isn't. MIN_PEAK_DB is well over level_watch's LOW_PEAK_DB (a
+  session's "Volume too low" cue: 30 s of playing never reaching it): the
+  loudest part played here is louder than most of a song, and a sound
+  check passed right at that line had the cue going off all through the
+  session (and the guitar too quiet to hear in the headphones). Hearing too little playing at all fails it too: the
   wrong input, an unplugged cable, the gain all the way down.
 - noise: the playing's level at least MIN_SNR_DB over the quiet stage's
   (the vault's bar for a noisy session).
@@ -67,6 +70,7 @@ PLAYING_OVER_NOISE_DB = 10.0
 DROWNING_NOISE_DB = -45.0     # a background this loud can hide the playing itself
 WINDOW_S = 8.0               # the live advice goes by the last this-many seconds
 HOT_PEAK_DB = -3.0
+MIN_PEAK_DB = LOW_PEAK_DB + 6.0      # -14 dBFS
 VERY_LOW_PEAK_DB = -30.0
 TARGET_PEAK_DB = -10.0
 MIN_SNR_DB = 25.0
@@ -101,7 +105,7 @@ def gain_advice(peak_db: float | None, clipped: bool) -> tuple[str, float, str]:
         return "hot", change, f"Too hot: turn the gain down ~{-change:.0f} dB"
     if peak_db < VERY_LOW_PEAK_DB:
         return "very_low", change, f"Far too low: turn the gain up ~{change:.0f} dB"
-    if peak_db < LOW_PEAK_DB:
+    if peak_db < MIN_PEAK_DB:
         return "low", change, f"Too low: turn the gain up ~{change:.0f} dB"
     return "ok", 0.0, "Gain is good"
 

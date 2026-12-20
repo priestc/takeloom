@@ -31,6 +31,7 @@ from ..streamdeck_controller import (
     sound_check_key_faces,
     stop_session_button,
 )
+from ..config import MAX_INSTRUMENT_VOLUME_PERCENT
 from .platform_style import scaled_px
 
 # Rendered pixel size of each key image — outside ttk's styling system, so
@@ -49,6 +50,87 @@ _ALL_BUTTONS: list[tuple] = list(RECORDING_BUTTONS) + list(RECORDING_VOLUME_BUTT
 # "choosing" layout can take any of them. _redraw() shows/hides them per
 # key according to whichever layout is current.
 _ALL_KEY_INDICES: set[int] = set(range(15))
+
+
+_KNOB_SIZE = scaled_px(76)
+# One knob step: a key press, a dial detent, one wheel notch, or this many
+# pixels of dragging.
+_DRAG_PX_PER_STEP = scaled_px(8)
+
+
+class _VolumeKnob(tk.Frame):
+    """A Stream Deck + dial on screen: turned with the mouse wheel, by
+    dragging up/down, or by clicking its - / + halves; each step is the
+    same key press a dial detent sends (`down_key`/`up_key`, through the
+    emulator's on_key). Shows the level it's at (set_value), or "—" when
+    there's nothing for it to turn (no session open, for the backing)."""
+
+    def __init__(self, master: tk.Misc, title: str, color: str, full_scale: int,
+                 on_step: Callable[[int], None]) -> None:
+        super().__init__(master, bg="black")
+        self._title = title
+        self._color = color
+        self._full_scale = full_scale
+        self._on_step = on_step
+        self._value: int | None = None
+        self._drag_y: int | None = None
+        self._canvas = tk.Canvas(self, width=round(_KNOB_SIZE * 2.4), height=_KNOB_SIZE + _LABEL_PX * 2 + scaled_px(8),
+                                 bg="black", highlightthickness=0, cursor="sb_v_double_arrow")
+        self._canvas.pack()
+        c = self._canvas
+        c.bind("<MouseWheel>", lambda e: self._on_step(1 if e.delta > 0 else -1))
+        c.bind("<Button-4>", lambda e: self._on_step(1))
+        c.bind("<Button-5>", lambda e: self._on_step(-1))
+        c.bind("<ButtonPress-1>", self._press)
+        c.bind("<B1-Motion>", self._drag)
+        c.bind("<ButtonRelease-1>", self._release)
+        self._draw()
+
+    def set_value(self, value: int | None) -> None:
+        if value != self._value:
+            self._value = value
+            self._draw()
+
+    def _press(self, event) -> None:
+        self._drag_y = event.y
+        self._dragged = False
+
+    def _drag(self, event) -> None:
+        if self._drag_y is None:
+            return
+        steps = int((self._drag_y - event.y) / _DRAG_PX_PER_STEP)
+        if steps:
+            self._dragged = True
+            self._drag_y -= steps * _DRAG_PX_PER_STEP
+            for _ in range(abs(steps)):
+                self._on_step(1 if steps > 0 else -1)
+
+    def _release(self, event) -> None:
+        if self._drag_y is not None and not self._dragged:
+            # A plain click: the left half turns it down, the right up.
+            self._on_step(1 if event.x > float(self._canvas["width"]) / 2 else -1)
+        self._drag_y = None
+
+    def _draw(self) -> None:
+        c = self._canvas
+        c.delete("all")
+        w = int(float(c["width"]))
+        cx, top, r = w / 2, scaled_px(4), _KNOB_SIZE / 2
+        box = (cx - r, top, cx + r, top + 2 * r)
+        width = max(3, scaled_px(6))
+        live = self._value is not None
+        # A 270° track from 7:30 round to 4:30, filled to the level.
+        c.create_arc(*box, start=225, extent=-270, style="arc", outline="#333", width=width)
+        if live:
+            frac = max(0.0, min(1.0, self._value / self._full_scale))
+            if frac > 0:
+                c.create_arc(*box, start=225, extent=-270 * frac, style="arc", outline=self._color, width=width)
+        c.create_text(cx - r - scaled_px(10), top + r, text="−", fill="#888", font=("TkDefaultFont", _LABEL_PX, "bold"))
+        c.create_text(cx + r + scaled_px(10), top + r, text="+", fill="#888", font=("TkDefaultFont", _LABEL_PX, "bold"))
+        c.create_text(cx, top + r, text=f"{self._value}%" if live else "—", fill="white" if live else "#666",
+                      font=("TkDefaultFont", round(_LABEL_PX * 0.85), "bold"))
+        c.create_text(cx, top + 2 * r + scaled_px(4), text=self._title, anchor="n", fill="white" if live else "#666",
+                      font=("TkDefaultFont", round(_LABEL_PX * 0.8)))
 
 
 class StreamDeckEmulator(ttk.Frame):
@@ -88,11 +170,24 @@ class StreamDeckEmulator(ttk.Frame):
             button.grid(row=row, column=col, padx=scaled_px(3), pady=scaled_px(3))
             self._buttons[idx] = button
 
+        # The Stream Deck +'s dials, the two that matter while playing: the
+        # instrument's own level in the headphones, and the backing track's.
+        knob_row = max(_ALL_KEY_INDICES) // _COLS + 1
+        knobs = tk.Frame(self, bg="black")
+        knobs.grid(row=knob_row, column=0, columnspan=_COLS, sticky="ew", pady=(scaled_px(4), 0))
+        knobs.columnconfigure((0, 1), weight=1)
+        self._instrument_knob = _VolumeKnob(knobs, "Instrument volume", "#00a05a", MAX_INSTRUMENT_VOLUME_PERCENT,
+                                            lambda step: self._on_key("." if step > 0 else ","))
+        self._backing_knob = _VolumeKnob(knobs, "Backing volume", "#0078c8", 150,
+                                         lambda step: self._on_key("u" if step > 0 else "l"))
+        self._instrument_knob.grid(row=0, column=0)
+        self._backing_knob.grid(row=0, column=1)
+
         # A level alert (audio/level_watch.py), as the real deck's
         # touchscreen shows it: under the keys, for a few seconds.
         self._alert = tk.Label(self, text="", bg="#b00020", fg="white", font=("TkDefaultFont", _LABEL_PX, "bold"),
                                padx=scaled_px(8), pady=scaled_px(4))
-        self._alert.grid(row=max(_ALL_KEY_INDICES) // _COLS + 1, column=0, columnspan=_COLS, sticky="ew",
+        self._alert.grid(row=knob_row + 1, column=0, columnspan=_COLS, sticky="ew",
                          pady=(scaled_px(4), 0))
         self._alert.grid_remove()
         self._alert_job: str | None = None
@@ -179,6 +274,12 @@ class StreamDeckEmulator(ttk.Frame):
             return
         self._drawn = drawn
         self._redraw()
+
+    def update_volumes(self, levels: dict) -> None:
+        """backend.get_volume_levels / a "volume_levels" event: what the
+        knobs show (None: nothing for that knob to turn right now)."""
+        self._instrument_knob.set_value(levels.get("instrument"))
+        self._backing_knob.set_value(levels.get("backing"))
 
     def update_monitoring_mode(self, mode: str) -> None:
         self._monitoring_mode = mode

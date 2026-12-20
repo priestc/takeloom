@@ -806,6 +806,11 @@ class Backend(ABC):
         with no session open or no song loaded."""
         return None
 
+    def get_volume_levels(self) -> dict:
+        """{"backing": %, "instrument": %}, each None when there's nothing
+        for it to set right now."""
+        return {"backing": None, "instrument": None}
+
     @abstractmethod
     def adjust_backing_volume(self, delta: int) -> None: ...
 
@@ -3992,6 +3997,30 @@ class LocalBackend(Backend):
         return {"track_name": track.name, "position": mixer.position_seconds,
                 "duration": mixer.duration_seconds or track.duration_seconds, "playing": session.playing}
 
+    def get_volume_levels(self) -> dict:
+        """{"backing": the backing track's volume (%), or None with no
+        session open; "instrument": the instrument being heard's own
+        Instrument Volume (%), or None with none} — what the Record tab's
+        knobs show. Also sent as a "volume_levels" event whenever either
+        changes (adjust_backing_volume/adjust_instrument_volume, from a
+        knob, a key or a deck's dial)."""
+        with self._record_lock:
+            return self._volume_levels_locked()
+
+    def _volume_levels_locked(self) -> dict:
+        session = self._active_session
+        _engine, inst = self._get_active_engine_and_inst()
+        level = None
+        if inst is not None:
+            current = self.get_config().get_instrument(inst.full_name)
+            level = current.instrument_volume if current is not None else None
+        backing = None
+        if session is not None and session.current_track is not None:
+            backing = session.current_track.volume
+        elif session is not None:
+            backing = self._backing_volume
+        return {"backing": backing, "instrument": level}
+
     def adjust_backing_volume(self, delta: int) -> None:
         with self._record_lock:
             session = self._active_session
@@ -4003,7 +4032,9 @@ class LocalBackend(Backend):
             session.engine.mixer.set_volume("backing", track.volume / 100.0)
             self._log_session_event("backing_volume", f"volume={track.volume}")
             self._save_last_volumes()
-            self._emit("recording_status", {"status": f"Backing volume: {track.volume}%"})
+            levels = self._volume_levels_locked()
+        self._emit("recording_status", {"status": f"Backing volume: {track.volume}%"})
+        self._emit("volume_levels", levels)
 
     def adjust_takes_volume(self, delta: int) -> None:
         with self._record_lock:
@@ -4058,7 +4089,9 @@ class LocalBackend(Backend):
             if self._monitoring_mode == "recording":
                 input_info = config.resolve_input(inst.input_label)
                 self._apply_hardware_direct_monitor(input_info, True, inst.instrument_volume)
-            self._emit("recording_status", {"status": f"Instrument volume: {inst.instrument_volume}%"})
+            levels = self._volume_levels_locked()
+        self._emit("recording_status", {"status": f"Instrument volume: {inst.instrument_volume}%"})
+        self._emit("volume_levels", levels)
 
     # --- audio filters (compressor now, more later) ---
 
@@ -4904,6 +4937,7 @@ class LocalBackend(Backend):
         engine.mixer.reset()
         session.current_track = track
         session.current_track_index = index
+        self._emit("volume_levels", self._volume_levels_locked())
         self._log_session_event(
             "track_loaded", frame=engine.session_frames, track_index=index, track_name=track.name,
         )
@@ -6573,6 +6607,12 @@ class LocalBackend(Backend):
             if check is not self._sound_check:
                 return
             self._sound_check_passed_for = inst.full_name if status.get("passed") is True else None
+            if status.get("stage") == "done" and self._sound_check_status.get("stage") != "done":
+                # In the log too (the node's journal, the server log): what it measured.
+                lines = [f"Sound check, {inst.full_name} ({inst.input_label}): {status.get('text')} "
+                         f"(peak {status.get('peak_db')} dBFS, background {status.get('noise_db')} dB)"]
+                lines += [f"  {c.get('title')}: {c.get('state')}: {c.get('detail')}" for c in status.get("checks") or []]
+                print("\n".join(f"takeloom: {line}" for line in lines), flush=True)
             self._emit_sound_check(**status)
 
         check = SoundCheck(engine, input_info.channel - 1, inst.input_label, sides, inst.label, usual, report)
