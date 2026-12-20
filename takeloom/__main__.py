@@ -195,7 +195,10 @@ def setup_recording_devices() -> None:
 def ui_command() -> None:
     """Launch the graphical Takeloom interface, on this machine's own
     hardware. (To control another machine, use the vault's web UI.)"""
-    from . import update_check
+    from . import single_instance, update_check
+    # Before the update check: a second launch shouldn't reinstall under
+    # the first, and the lock is held through its restart.
+    single_instance.acquire("ui")
     update_check.check_and_restart(StudioConfig.load(), log=click.echo)
 
     from .ui.app import run
