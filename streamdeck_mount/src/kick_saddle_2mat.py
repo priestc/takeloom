@@ -7,6 +7,12 @@ Two-material kick saddle for the Bambu H2D: a rigid PETG tray with TPU only wher
     on rubber, not plastic. The PETG floor between the pads is 1 mm lower, so the base rests only on
     TPU. Small TPU bumpers on the side walls make the pocket a snug 140 mm, so the deck can't rattle.
 
+TPU doesn't stick well to PETG (the first fit test's pad peeled right off), so every piece of TPU
+is locked in mechanically: dovetail keys of TPU run up into the PETG from the grip pads and down
+into it from the seat. The keys are wider inside the PETG than at its surface, so the TPU can't be
+pulled out even with no bond at all, and they stop short of the band's ends so it can't slide out.
+Printed on end, each key is the same dovetail shape on every layer, so they need no supports.
+
 All the TPU is in the front and back BAND mm of the tray (toward the heads). Printed on end, as
 the one-piece saddle is, the H2D only switches nozzles while printing those two bands; the middle
 of the print is PETG alone. Same outside shape and same no-support print as kick_saddle.py.
@@ -19,7 +25,9 @@ import os
 import zipfile
 
 import numpy as np
-from manifold3d import Manifold
+import math
+
+from manifold3d import CrossSection, Manifold
 
 import kick_saddle as k
 
@@ -28,8 +36,15 @@ PAD = 2.0            # TPU under the tray, against the shell
 SKIN = 1.5           # TPU over the pocket's floor, ramps and side walls
 SEAT_DROP = 1.0      # the PETG floor between the bands sits this much below the TPU seat
 BUMP = 0.5           # TPU bumpers on each side wall: 141 mm pocket -> 140 mm, the base's size
-CORE = 3.0           # PETG floor thickness at the crown, between pad and skin
+CORE = 6.0           # PETG floor thickness at the crown, between pad and skin (room for the keys)
 FLOOR = PAD + CORE + SKIN   # the seat's height at the crown (one-piece saddle: 3 mm)
+
+# dovetail keys that lock the TPU into the PETG
+KEY_NECK = 3.0       # key width where it leaves the TPU
+KEY_HEAD = 6.0       # key width at its far end, inside the PETG
+KEY_DEPTH = 2.5      # how far each key reaches into the PETG
+KEY_PITCH = 16.0     # spacing across the drum; seat keys sit halfway between the pad keys
+KEY_END = 2.0        # PETG left at each end of a key, so the key can't slide out along it
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,6 +56,46 @@ def _regions():
              k.box(-big, big, hi - BAND, hi + 1, -big, big))
     middle = k.box(-big, big, lo + BAND, hi - BAND, -big, big)
     return bands, middle
+
+
+def _key(y0, y1, up):
+    """One dovetail key along y, its neck at z = 0, reaching up (or down) into the PETG."""
+    d = KEY_DEPTH if up else -KEY_DEPTH
+    e = -0.2 if up else 0.2          # overlaps the pad/skin it grows from
+    pts = [(-KEY_NECK / 2, e), (KEY_NECK / 2, e), (KEY_HEAD / 2, d), (-KEY_HEAD / 2, d)]
+    if not up:
+        pts.reverse()
+    # extrude along z, then turn so the extrusion runs along y from y0 to y1
+    return CrossSection([pts]).extrude(y1 - y0).rotate([90, 0, 0]).translate([0, y1, 0])
+
+
+def _keys():
+    """Pad keys (up from the grip pads, following the curve) and seat keys (down from the seat)."""
+    lo, hi = -k.D / 2, k.D / 2
+    p = k.POCKET / 2
+    keys = []
+    pad_y = ((lo + KEY_END, lo + BAND - KEY_END), (hi - BAND + KEY_END, hi - KEY_END))
+    seat_y = ((-p + KEY_END, lo + BAND - KEY_END), (hi - BAND + KEY_END, p - KEY_END))
+    n = int((k.W / 2 - KEY_HEAD) // KEY_PITCH)
+    r = k.SHELL_R + PAD
+    for i in range(-n, n + 1):
+        x = i * KEY_PITCH
+        a = math.degrees(math.asin(x / r))
+        for y0, y1 in pad_y:
+            keys.append(_key(y0, y1, True).translate([0, 0, r]).rotate([0, a, 0]).translate([0, 0, -k.SHELL_R]))
+    m = int((p - KEY_HEAD) // KEY_PITCH)
+    for i in range(-m, m):
+        x = (i + 0.5) * KEY_PITCH
+        for y0, y1 in seat_y:
+            keys.append(_key(y0, y1, False).translate([x, 0, FLOOR - SKIN]))
+    return _union(keys)
+
+
+def _union(ms):
+    out = ms[0]
+    for m in ms[1:]:
+        out = out + m
+    return out
 
 
 def parts():
@@ -57,7 +112,7 @@ def parts():
     bumpers = (k.box(p - BUMP, p, -p, p, FLOOR, z_top) + k.box(-p, -p + BUMP, -p, p, FLOOR, z_top)) ^ bands
     tray = tray + bumpers
     skin = k.pocket_volume(FLOOR, grow=SKIN) + k.box(-p - SKIN, p + SKIN, -k.D, k.D, FLOOR, z_top + 1)
-    tpu = tray ^ bands ^ (near_shell + skin + bumpers)
+    tpu = tray ^ bands ^ (near_shell + skin + bumpers + _keys())
     return tray - tpu, tpu
 
 
