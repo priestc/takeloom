@@ -8,7 +8,7 @@ A TPU tray that sits on top of a bass drum and holds the Stream Deck +, so you c
 |---|---|
 | ![The saddle](images/saddle.png) | ![End view: the underside matches the shell](images/saddle_end_view.png) |
 
-**Status:** designed, not yet printed. Print the fit test first (see below).
+**Status:** a fit test confirmed that the arc matches the 23.75" shell and the pocket fits the Stream Deck +. The full tray isn't printed yet.
 
 ## How it works
 
