@@ -53,21 +53,33 @@ def box(x0, x1, y0, y1, z0, z1):
     return Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
 
 
-def saddle():
-    body = box(-W / 2, W / 2, -D / 2, D / 2, Z_BOT, Z_TOP)
-    # the shell: a cylinder along y whose top is at the origin
-    shell = (Manifold.cylinder(D + 20, SHELL_R, SHELL_R, SEG, True)
-             .rotate([90, 0, 0])
-             .translate([0, 0, -SHELL_R]))
-    body = body - shell
-    # the pocket: vertical sides in x, 45-degree ramps in y
-    p = POCKET / 2
-    floor = box(-p, p, -p, p, FLOOR, FLOOR + 0.01)
-    ramp_top = box(-p, p, -(p + LIP_END), p + LIP_END, FLOOR + LIP_END, Z_TOP + 1)
-    pocket = Manifold.batch_hull([floor, ramp_top])
+def shell_cylinder(r=None):
+    """The drum: a cylinder along y whose top is at the origin (or one `r - SHELL_R` bigger)."""
+    r = SHELL_R if r is None else r
+    return (Manifold.cylinder(D + 20, r, r, SEG, True)
+            .rotate([90, 0, 0])
+            .translate([0, 0, -SHELL_R]))
+
+
+def pocket_volume(floor=FLOOR, grow=0.0):
+    """The pocket: vertical sides in x, 45-degree ramps in y. `grow` pushes every face outward
+    (the floor down), for a skin of that thickness around the pocket."""
+    p = POCKET / 2 + grow
+    z0 = floor - grow
+    top = floor + LIP_SIDE + 1
+    base = box(-p, p, -p, p, z0, z0 + 0.01)
+    ramp_top = box(-p, p, -(p + top - z0), p + top - z0, top, top + 0.01)
+    return Manifold.batch_hull([base, ramp_top])
+
+
+def saddle(floor=FLOOR):
+    """The one-piece tray. `floor` is the floor thickness at the crown of the shell."""
+    z_top = floor + LIP_SIDE
+    body = box(-W / 2, W / 2, -D / 2, D / 2, Z_BOT, z_top) - shell_cylinder()
     # the front/back walls stop at the top of the ramp; only the side walls go higher
-    above_ends = box(-p, p, -D, D, FLOOR + LIP_END, Z_TOP + 1)
-    return body - pocket - above_ends
+    p = POCKET / 2
+    above_ends = box(-p, p, -D, D, floor + LIP_END, z_top + 1)
+    return body - pocket_volume(floor) - above_ends
 
 
 def fit_test(depth=22.0):
