@@ -37,21 +37,20 @@ If either is off, change the numbers at the top of `src/kick_saddle.py` and rege
 
 ## Two-material version (Bambu H2D)
 
-A rigid PETG tray with TPU only where it does a job. It uses less TPU, and it's stiffer.
+A rigid PETG tray with TPU only where it touches the drum. It uses far less TPU (about 23 cm³ instead of 158), and it's stiffer.
 
 | | |
 |---|---|
 | ![Two-material saddle from above](images/2mat_top.png) | ![From below: the TPU grip pads](images/2mat_below.png) |
 
-- **Grip pads.** 2 mm of TPU under the front and back of the tray: these are the only parts that touch the shell. They grip the finish and soak up the kick's vibration. The PETG between them is held 2 mm off the shell.
-- **A soft seat.** The pocket's floor, ramps and side walls are skinned in 1.5 mm of TPU at the front and back, and the PETG floor between them is 1 mm lower, so the stand base rests only on TPU. The pocket has 0.5 mm TPU bumpers on each side, so it's exactly 140 mm, snug on the base, and the deck can't rattle.
-- **Fewer nozzle switches.** All the TPU is in the front and back 30 mm. It prints on end like the one-piece saddle, with no supports, and the H2D only switches nozzles while it prints those two bands. The middle 97 mm is PETG alone.
+- **Grip pads.** 2 mm of TPU under the front and back 30 mm of the tray: these are the only parts that touch the shell. They grip the finish and soak up the kick's vibration. The PETG between them is held 2 mm off the shell.
+- **Plain PETG pocket.** The stand base sits in the same 141 mm pocket as the all-TPU saddle, now in rigid PETG. The deck's own rubber underside keeps it from sliding.
+- **Locked in, not glued.** TPU's bond to PETG hasn't been tested yet, and a bond between two materials is a weak point in any case. So each pad is also held mechanically: 18 dovetail keys of TPU run up from the pads into the PETG. Each one is wider inside the PETG than where it leaves the pad, so a pad can't be pulled off even with no bond at all. The keys stop 2 mm short of the band's ends, so a pad can't slide out lengthwise either. To make room for them, the PETG floor is 4 mm thick at the crown (the all-TPU saddle's is 3).
+- **Fewer nozzle switches.** It prints on end like the one-piece saddle, with no supports. The H2D only switches nozzles while it prints the two pad bands; the middle 97 mm is PETG alone.
 
-- **Locked in, not glued.** TPU's bond to PETG hasn't been tested yet, and a bond between two materials is a weak point in any case. So every piece of TPU is also held mechanically. 34 dovetail keys of TPU run into the PETG, up from the grip pads and down from the seat. Each one is wider inside the PETG than where it leaves the TPU, so the TPU can't be pulled out even with no bond at all. The keys stop 2 mm short of the band's ends, so they can't slide out lengthwise either. On end, each key is the same shape on every layer, so they still print without supports. To make room for them, the PETG floor is 6 mm thick at the crown (it was 3).
+![Cross-section through a pad band, showing the dovetail keys](images/2mat_keys_section.png)
 
-![Cross-section through a TPU band, showing the dovetail keys](images/2mat_keys_section.png)
-
-**Status:** the all-TPU fit test confirmed that the arc matches the shell and the pocket fits the Stream Deck (and it released easily from the textured plate). The two-material version isn't printed yet. Print `3mf/kick_saddle_2mat_fit_test.3mf` first: it's the first 22 mm, all TPU band. Pull hard on the pad. With the keys, it should tear before it lets go of the PETG.
+**Status:** the all-TPU fit test confirmed that the arc matches the shell and the pocket fits the Stream Deck (and it released easily from the textured plate). The two-material version isn't printed yet. Print `3mf/kick_saddle_2mat_fit_test.3mf` first: it's the first 22 mm, all pad band. Pull hard on the pad. With the keys, it should tear before it lets go of the PETG.
 
 ### Printing on the H2D
 
