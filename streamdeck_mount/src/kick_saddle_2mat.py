@@ -7,8 +7,8 @@ Two-material kick saddle for the Bambu H2D: a rigid PETG tray with TPU only wher
     on rubber, not plastic. The PETG floor between the pads is 1 mm lower, so the base rests only on
     TPU. Small TPU bumpers on the side walls make the pocket a snug 140 mm, so the deck can't rattle.
 
-TPU doesn't stick well to PETG (the first fit test's pad peeled right off), so every piece of TPU
-is locked in mechanically: dovetail keys of TPU run up into the PETG from the grip pads and down
+So the TPU doesn't depend on how well it bonds to PETG (untested), every piece of TPU is
+locked in mechanically: dovetail keys of TPU run up into the PETG from the grip pads and down
 into it from the seat. The keys are wider inside the PETG than at its surface, so the TPU can't be
 pulled out even with no bond at all, and they stop short of the band's ends so it can't slide out.
 Printed on end, each key is the same dovetail shape on every layer, so they need no supports.

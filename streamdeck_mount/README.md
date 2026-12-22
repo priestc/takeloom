@@ -47,11 +47,11 @@ A rigid PETG tray with TPU only where it does a job. It uses less TPU, and it's 
 - **A soft seat.** The pocket's floor, ramps and side walls are skinned in 1.5 mm of TPU at the front and back, and the PETG floor between them is 1 mm lower, so the stand base rests only on TPU. The pocket has 0.5 mm TPU bumpers on each side, so it's exactly 140 mm, snug on the base, and the deck can't rattle.
 - **Fewer nozzle switches.** All the TPU is in the front and back 30 mm. It prints on end like the one-piece saddle, with no supports, and the H2D only switches nozzles while it prints those two bands. The middle 97 mm is PETG alone.
 
-- **Locked in, not glued.** TPU barely sticks to PETG: on the first fit test the grip pad peeled right off. So every piece of TPU is now held mechanically. 34 dovetail keys of TPU run into the PETG, up from the grip pads and down from the seat. Each one is wider inside the PETG than where it leaves the TPU, so the TPU can't be pulled out even with no bond at all. The keys stop 2 mm short of the band's ends, so they can't slide out lengthwise either. On end, each key is the same shape on every layer, so they still print without supports. To make room for them, the PETG floor is 6 mm thick at the crown (it was 3).
+- **Locked in, not glued.** TPU's bond to PETG hasn't been tested yet, and a bond between two materials is a weak point in any case. So every piece of TPU is also held mechanically. 34 dovetail keys of TPU run into the PETG, up from the grip pads and down from the seat. Each one is wider inside the PETG than where it leaves the TPU, so the TPU can't be pulled out even with no bond at all. The keys stop 2 mm short of the band's ends, so they can't slide out lengthwise either. On end, each key is the same shape on every layer, so they still print without supports. To make room for them, the PETG floor is 6 mm thick at the crown (it was 3).
 
 ![Cross-section through a TPU band, showing the dovetail keys](images/2mat_keys_section.png)
 
-**Status:** the first fit test (without keys) confirmed that the arc matches the shell and the pocket fits the Stream Deck, but its pad peeled off. The keyed version isn't printed yet. Print `3mf/kick_saddle_2mat_fit_test.3mf` again: it's the first 22 mm, all TPU band. Pull hard on the pad. With the keys, it should tear before it lets go of the PETG.
+**Status:** the all-TPU fit test confirmed that the arc matches the shell and the pocket fits the Stream Deck (and it released easily from the textured plate). The two-material version isn't printed yet. Print `3mf/kick_saddle_2mat_fit_test.3mf` first: it's the first 22 mm, all TPU band. Pull hard on the pad. With the keys, it should tear before it lets go of the PETG.
 
 ### Printing on the H2D
 
