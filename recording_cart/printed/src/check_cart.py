@@ -1,5 +1,6 @@
 """Checks the printed cart: overlaps, loose bits, bed fit, pockets, pegs and overhangs."""
 import numpy as np
+from manifold3d import JoinType
 
 import printed_cart as pc
 import recording_cart as rc
@@ -12,6 +13,20 @@ def overhangs(m):
     t = rc.to_trimesh(pc.on_bed(m))
     down = (t.face_normals[:, 2] < -0.77) & (t.triangles_center[:, 2] > 0.3)
     return t.area_faces[down].sum() / 100
+
+
+def hanging(m, reach=20.5):
+    """Material that starts further than `reach` from anything in the layer below (mm2), or None.
+    A 40 mm rib cell is fine: every point of its roof is within reach of a rib."""
+    m = pc.on_bed(m)
+    below, out = m.slice(0.1), []
+    for z in np.arange(0.6, m.bounding_box()[5], 0.5):
+        now = m.slice(z)
+        far = (now - below.offset(reach, JoinType.Round, 2, 32)).area()
+        if far > 1:
+            out.append((float(z), round(far)))
+        below = now
+    return out
 
 
 def main():
@@ -56,7 +71,11 @@ def main():
             u = [(f"{hi - lo:.0f} mm", kind, round(lo), round(z)) for kind, lo, hi, z, _ in pc.unsupported(pc._open(wall), z0, z1)]
             check(not u, f"{wall} lattice from z = {z0:.0f} prints without supports " + str(u or ""))
 
-    for n, (m, q) in pc.print_parts().items():
+    parts_ = pc.print_parts()
+    for n in ("top_front_left", "top_front_right"):
+        h = hanging(parts_[n][0])
+        check(not h, f"{n} prints deck-up without supports " + str(h or ""))
+    for n, (m, q) in parts_.items():
         b = pc.on_bed(m).bounding_box()
         fits = all(b[i + 3] <= BED[i] for i in range(3))
         parts = len(m.decompose())

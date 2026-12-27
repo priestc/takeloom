@@ -11,12 +11,12 @@ The [plywood cart](../README.md) redesigned so everything except the casters is 
 
 ![Exploded view](images/exploded.png)
 
-- **Tiles.** The base, shelf and top are four ribbed tiles each. The walls are two tiers of four L-shaped corners, plus a panel above the speaker opening. All of them fit an H2D bed.
-- **Keys** (orange). One double-headed wedge, 64 of them, clamps every seam. The sides taper 5°, so tapping a key in pulls the seam shut. To take one out, hook it through its small hole.
+- **Tiles.** The base, shelf and top are four tiles each. The walls are two tiers of four L-shaped corners, plus a panel above the speaker opening. All of them fit an H2D bed.
+- **Keys** (orange). One double-headed wedge, 61 of them, clamps every seam. The sides taper 5°, so tapping a key in pulls the seam shut. To take one out, hook it through its small hole.
 - **Pegs.** 6 mm pegs line the tiles up before the keys go in.
 - **Staggered seams.** The lower tier's wall seams are 60 mm away from the upper tier's, like bricks, so no seam runs the full height.
 - **Lattice walls.** The walls are an open diamond mesh, solid only around the keys, pegs, hooks and shelf ledges, and in the posts beside the speaker opening. The bars are steep enough to print upright without supports, and the generator adds a small gusset wherever a solid patch would start in mid-air.
-- **Mesh shelf.** The cable shelf is a grid of 18 mm holes over its ribs, small enough that chargers and plugs stay on top.
+- **Mesh shelf.** The cable shelf is a thin grid of 20 mm holes on shallow ribs, 264 g in all. It is for cables and a USB hub, about 1 kg. By a rough calculation it sags 1 to 2 mm under that.
 - **Hang-on parts.** The headphone hook and power strip brackets hook through windows in the walls. The 4i4 rails slide into dovetails in the top.
 
 ![Underside of the top](images/top_underside.png)
@@ -33,11 +33,24 @@ Calculated with the laptop, gear and speakers on board, but without the boom arm
 
 | Blocks | Total weight | Centre of gravity | To tip it left | To tip it backward |
 |---|---|---|---|---|
-| 0 | 17.6 kg | 397 mm up | 3.6 kg at 1 m | 2.7 kg at 1 m |
-| 3 | 20.0 kg | 363 mm up | 4.2 kg at 1 m | 3.4 kg at 1 m |
-| 8 | 24.2 kg | 321 mm up | 4.9 kg at 1 m | 4.0 kg at 1 m |
+| 0 | 17.2 kg | 396 mm up | 3.5 kg at 1 m | 2.6 kg at 1 m |
+| 3 | 19.7 kg | 361 mm up | 4.1 kg at 1 m | 3.4 kg at 1 m |
+| 8 | 23.8 kg | 319 mm up | 4.8 kg at 1 m | 3.9 kg at 1 m |
 
 This assumes solid aluminium at 0.83 kg a block. Weigh yours: castings with bubbles in them are lighter. The speakers are counted as 6.34 kg for the pair; sources disagree on whether that is the pair or each one, and heavier speakers only make it steadier. "At 1 m" is measured out from the casters on that side.
+
+## Laptop recess
+
+![The top with its laptop recess](images/laptop_bay.png)
+
+The top is shaped for a **Framework Laptop 13**, using the numbers in [Framework's own CAD](https://github.com/FrameworkComputer/Framework-Laptop-13) (CC BY 4.0). The laptop's feet stand 8 mm below the surface, with 1 mm of room around the edge.
+
+- **Fan intake.** A 173 × 33 mm opening goes right through the top under the intake grille, so the fan draws cool air from the bay below.
+- **Exhaust.** The hot air leaves through the hinge gap. A 15 mm deep trough behind it ramps the air up and back. It has a solid floor on purpose: a hole there would feed hot air back to the intake.
+- **Laptop speakers.** Ramps at the front of both sides let the sound out.
+- **Ports.** Channels on both sides leave room for plugs. The cable dock's slots are 40.6 mm apart, to line up with both right-hand ports.
+
+The 13 Pro and the 16 have different undersides and won't match. The CAD is of the standard 13.
 
 ## Speakers
 
@@ -57,10 +70,10 @@ Sliced in Bambu Studio for the H2D: 0.20 mm layers, 12% gyroid, no supports, wit
 
 | | |
 |---|---|
-| Filament | about 7.0 kg PETG (buy 8 kg). The walls are 1.8 kg of it |
-| Print time, Generic PETG profile | about 230 h |
-| Print time, Bambu PETG HF profile | about 201 h |
-| Longest single print | the base tiles, up to 13.9 h each with Generic PETG |
+| Filament | about 6.7 kg PETG (buy 8 kg). The walls are 1.8 kg of it |
+| Print time, Generic PETG profile | about 221 h |
+| Print time, Bambu PETG HF profile | about 194 h |
+| Longest single print | the front top tiles, about 17 h each with Generic PETG |
 
 ## Buy
 
@@ -77,7 +90,7 @@ Constants are at the top of [`src/printed_cart.py`](src/printed_cart.py). The ge
 |---|---|---|
 | Caster height, floor to the shoulder under the stem | `CASTER_H` | 100 mm |
 | Ballast blocks, at their largest | `BLOCK`, `BLOCK_CLR` | 158.75 × 50.8 × 38.1 mm, plus 1.5 mm of room all round |
-| Speaker cabinet, without its feet | `SPK_W`, `SPK_H`, `SPK_D` | 152.4 × 222.3 × 184.2 mm, from the published size |
+| Speaker cabinet, without its feet | `SPK_W`, `SPK_H`, `SPK_D` | 155.6 × 222.3 × 184.2 mm, measured (6⅛ × 8¾ × 7¼ in) |
 | Speaker tilt, a matter of taste | `SPK_TILT` | 30° |
 | Caster stem | `STEM_D`, `STEM_L` | 11, 22 mm |
 | Power strip end tabs, and which face they're flush with | `strip_bracket()` | flush with the back |
@@ -91,13 +104,15 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 
 | Part | Qty | Settings |
 |---|---|---|
-| `base_*`, `shelf_*`, `top_*` | 4 each | 3 walls, 12% gyroid, deck down |
+| `base_*`, `shelf_*` | 4 each | 3 walls, 12% gyroid, deck down |
+| `top_front_*` | 2 | 3 walls, 12% gyroid, **deck up**: the deck bridges 38 mm between ribs |
+| `top_rear_*` | 2 | 3 walls, 12% gyroid, deck down |
 | `top_rear_left` | (one of the above) | **30% infill**: the boom clamp squeezes it |
 | `wall_lower_*`, `wall_upper_*` | 4 each | **2 walls**, 12% gyroid, upright, brim |
-| `wall_upper_back` | 1 | same as the other walls |
+| `wall_upper_back` | 1 | same as the other walls, diagonal on the bed |
 | `speaker_rib_*` | 3 | 3 walls, 12% gyroid, on their sides |
 | `fit_test` | 1 | 2 walls, 12% gyroid, like the wall tiles |
-| `key` | 64 | 4 walls, 40% infill |
+| `key` | 61 | 4 walls, 40% infill |
 | `peg` | 51 | 4 walls |
 | `interface_rail_*`, `headphone_hook`, `strip_bracket_*`, `cable_dock` | 1 each | 4 walls, 30% infill |
 
@@ -106,8 +121,8 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 1. Join the base tiles upside down with 8 keys. Push the casters in and turn it over.
 2. Stand the lower walls on their pegs in the base, joining them to each other with the sideways pegs as you go. Key them to the base.
 3. Press the three speaker ribs onto their 6 pegs in the base. Add the upper walls the same way as the lower ones, with the back panel going on after the first rear corner and before the second: pegs hold it at both ends.
-4. Join the shelf tiles upside down with 8 keys. Lower the shelf from above onto the ledges, over its 4 pegs. It can't go in once the top is on.
-5. Join the top tiles upside down with 8 keys. Slide the 4i4 rails in from the front and lock each with 2 pegs from below. Lower the top on and key it to the walls.
+4. Join the shelf tiles upside down with 4 keys. Lower the shelf from above onto the ledges, over its 4 pegs. It can't go in once the top is on.
+5. Join the top tiles upside down with 9 keys. Slide the 4i4 rails in from the front and lock each with 2 pegs from below. Lower the top on and key it to the walls.
 6. Slide a bracket onto each end of the power strip, then hook both into the back together. The brackets won't go on once they're hanging.
 7. Drop the aluminium blocks into the wells.
 8. Slide the speakers in from the back, one at a time.
@@ -118,6 +133,7 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 - **It's much lighter than the plywood cart**, so a boom arm tips it more easily. Load the ballast, and keep the arm over the cart when you roll it.
 - **The lattice is for holding shape, not for hanging things.** Hang loads only from the solid patches.
 - **Push it, don't lift it by the top.** The keys hold the tiers together, but the casters are only held by their grip rings and can drop out.
+- **The shelf is only for cables and a hub.** Don't store heavy gear on it.
 - **Don't sit or stand on it.** It's meant for a laptop and leaning elbows.
 
 ## Regenerating

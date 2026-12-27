@@ -47,10 +47,12 @@ TIER_Z = (BASE_Z1 + TOP_Z0) / 2     # seam between the two wall tiers
 MID = W / 2
 LOWER_SEAM = 300.0        # lower-tier wall seams, staggered from the upper tier's (at MID)
 
-SHELF_Z1, SHELF_T = 520.0, 20.0
+SHELF_Z1, SHELF_T = 512.0, 12.0
 SHELF_Y1, SHELF_SEAM_Y = 440.0, 226.0
 SHELF_CLR = 0.5
-SHELF_HOLE = 18.0         # square holes in the shelf deck, four to a rib cell; small enough to stop plugs
+SHELF_MESH, SHELF_BAR, SHELF_DECK = 23.0, 2.6, 1.6    # mesh pitch, bar width, bar thickness: holes about 20 mm
+SHELF_RIB = 1.7           # ribs under every second bar, spanning wall to wall; also the rim
+SHELF_KEYS_Y, SHELF_KEYS_X = (120, 333), (120, 360)   # it only carries cables and a USB hub
 CORBEL = 12.0
 ARCH_X = (140, 204, 276, 340)          # cord arches in the back, just above the shelf
 
@@ -85,14 +87,13 @@ STRIP_WIN_Z = 602.0
 STRIP_PLATE = 5.0
 STRIP_X0 = MID - rc.BAR_L / 2
 BRK_W, BRK_CAP = 24.0, 3.0
-DOCK_Y = 170.0            # clear of the top's middle seam
 RAIL_A = 13.0             # dovetail centre from the rail's outer face
 RAIL_X = (rc.IF_X0 - rc.IF_CLR - rc.RAIL_WEB + RAIL_A, rc.IF_X0 + rc.IF_W + rc.IF_CLR + rc.RAIL_WEB - RAIL_A)
 DOVE_H, DOVE_W0, DOVE_W1, DOVE_CLR = 8.0, 5.0, 9.0, 0.2
 RAIL_PEGS = (20.0, 95.0)
 
 # ---------------- speakers: M-Audio Studiophile AV40, side by side in the bay under the shelf ----------------
-SPK_W, SPK_H, SPK_D = 152.4, 222.3, 184.2       # one cabinet, from the published 6 x 8.75 x 7.25 in: measure yours
+SPK_W, SPK_H, SPK_D = 155.6, 222.3, 184.2       # one cabinet, measured: 6 1/8 x 8 3/4 x 7 1/4 in
 SPK_TILT = 30.0                     # degrees the fronts point up from level
 SPK_GAP, SPK_CLR = 1.0, 1.1         # between the two; at each side of the opening
 SPK_LIFT = 8.0                      # lowest cabinet corner above the base deck
@@ -106,11 +107,35 @@ RIB_X = ((SPK_X0 - 6, SPK_X0 + 30), (MID - 22, MID + 22), (SPK_X1 - 30, SPK_X1 +
 RIB_PEGS_X, RIB_PEGS_Y = (SPK_X0 + 14, MID + 14, SPK_X1 - 14), (281.0, 445.0)
 PANEL_KEYS_Z, PANEL_PEG_Z = (520, 612), 566
 
+# ---------------- laptop: Framework Laptop 13, numbers read off Framework's own CAD ----------------
+# (github.com/FrameworkComputer/Framework-Laptop-13, "Framework Laptop 13 CAD.stp"). Laptop frame:
+# u across from its centre, v forward from its rear edge, h up from the bottom of its rubber feet.
+LAP_X, LAP_REAR = 276.5, 245.0      # where the laptop's centre line and rear edge sit on the cart
+LAP_U, LAP_V0, LAP_V1 = 148.9, -0.6, 229.7          # outline at its widest
+LAP_LOW = [(-148.6, -0.6), (148.6, -0.6), (148.6, 101), (139.5, 219.5), (-139.5, 219.5), (-148.6, 101)]   # underside
+LAP_H_LOW, LAP_H_HIGH, LAP_H_DECK = 2.7, 9.4, 12.8  # underside, height of the widest outline, keyboard deck
+LAP_CLR = 1.0                       # gap all round
+LAP_DEPTH = 8.0                     # the feet stand this far below the top surface
+LAP_FLOOR = TOP_Z - LAP_DEPTH
+LAP_GRILLE = (-86.5, 86.5, 47.0, 80.0)              # fan intake in the underside, plus 3 mm
+LAP_SPK_V = (154.0, 200.0)          # the laptop's own speakers fire down along the front of both sides
+LAP_PORTS_V, LAP_PORT_H = (42.8, 83.4), 6.2         # port centres along each side, and their height
+PORT_Y = (LAP_REAR - LAP_PORTS_V[1] - 16, LAP_REAR - LAP_PORTS_V[0] + 16)      # plug channels
+EXH_U, EXH_Y, EXH_DEPTH = 130.0, (LAP_REAR - 12, LAP_REAR + 25), 15.0          # trough behind the hinge
+TOP_SEAM_Y, TOP_PITCH = 276.0, 40.0                 # the laptop sits wholly on the two front tiles
+TOP_KEYS_Y, TOP_KEYS_X = (50, 140, 225, 330, 430), (50, 175, 305, 430)
+
+# the plywood cart's cable dock, with its slots moved to where the ports really are
+rc.DOCK_PITCH, rc.CABLE_Z = LAP_PORTS_V[1] - LAP_PORTS_V[0], LAP_PORT_H
+rc.DOCK_W = rc.DOCK_PITCH + 26.0
+rc.DOCK_SLOTS_Y = (13.0, 13.0 + rc.DOCK_PITCH)
+DOCK_Y = LAP_REAR - LAP_PORTS_V[1] - 13.0
+
 # key positions: along the sides (y) and the back (x) at each horizontal seam
 KEYS_SIDE = {"base": (60, 190, 340, 440), "tier": (60, 180, 270, 350, 440), "top": (130, 200, 440)}
 KEYS_SIDE_RIGHT_EXTRA = {"base": (), "tier": (), "top": (320,)}
 KEYS_BACK = {"base": (60, 190, 270, 360, 430), "tier": (60, 420), "top": (60, 180, 300, 420)}
-PEGS_SIDE = {"base": (110, 390), "tier": (120, 390), "top": (60, 270)}
+PEGS_SIDE = {"base": (110, 390), "tier": (120, 390), "top": (60, 255)}
 PEGS_BACK = {"base": (120, 400), "tier": (32, 448), "top": (120, 360)}
 SEAM_Z = {"base": BASE_Z1, "tier": TIER_Z, "top": TOP_Z0}
 
@@ -180,12 +205,13 @@ def key_places():
         out += [((x, W, z), (0, 0, 1), (0, 1, 0)) for x in KEYS_BACK[s]]
     out += [((x, W, z), (1, 0, 0), (0, 1, 0)) for x in (SPK_X0, SPK_X1) for z in PANEL_KEYS_Z]
     dn = (0, 0, -1)
-    for z in (CASTER_H, TOP_Z0):
-        out += [((MID, y, z), (1, 0, 0), dn) for y in (50, 175, 305, 430)]
-        out += [((x, MID, z), (0, 1, 0), dn) for x in (50, 175, 305, 430)]
+    out += [((MID, y, CASTER_H), (1, 0, 0), dn) for y in (50, 175, 305, 430)]
+    out += [((x, MID, CASTER_H), (0, 1, 0), dn) for x in (50, 175, 305, 430)]
+    out += [((MID, y, TOP_Z0), (1, 0, 0), dn) for y in TOP_KEYS_Y]
+    out += [((x, TOP_SEAM_Y, TOP_Z0), (0, 1, 0), dn) for x in TOP_KEYS_X]
     z = SHELF_Z1 - SHELF_T
-    out += [((MID, y, z), (1, 0, 0), dn) for y in (70, 170, 282, 385)]
-    out += [((x, SHELF_SEAM_Y, z), (0, 1, 0), dn) for x in (70, 175, 305, 410)]
+    out += [((MID, y, z), (1, 0, 0), dn) for y in SHELF_KEYS_Y]
+    out += [((x, SHELF_SEAM_Y, z), (0, 1, 0), dn) for x in SHELF_KEYS_X]
     return out
 
 
@@ -210,21 +236,17 @@ def all_peg_holes():
     return union(h)
 
 
-# ---------------- trays (base, top, shelf) ----------------
-def _tray(x0, x1, y0, y1, z0, z1, cx, cy, edge, keys_x, keys_y, hole_size=0):
+# ---------------- trays (base, top) and shelf ----------------
+def _tray(x0, x1, y0, y1, z0, z1, cx, cy, edge, keys_x, keys_y, pitch=RIB_PITCH):
     """Deck on top, ribs below. cx, cy: the seams. keys_*: key centres along each seam."""
     deck = box(x0, x1, y0, y1, z1 - DECK, z1)
-    if hole_size:                      # cut before the ribs and key blocks go in, so those stay whole
-        p, h = RIB_PITCH / 2, hole_size / 2
-        c = [(i + 0.5) * p for i in range(-12, 12)]
-        deck = deck - union([box(cx + a - h, cx + a + h, cy + b - h, cy + b + h, z1 - DECK - 1, z1 + 1) for a in c for b in c])
     m = [deck]
     m += [box(x0, x0 + edge, y0, y1, z0, z1), box(x1 - edge, x1, y0, y1, z0, z1),
           box(x0, x1, y0, y0 + edge, z0, z1), box(x0, x1, y1 - edge, y1, z0, z1),
           box(cx - 5, cx + 5, y0, y1, z0, z1), box(x0, x1, cy - 5, cy + 5, z0, z1)]
-    for k in range(1, 8):
+    for k in range(1, 9):
         for s in (-1, 1):
-            x, y = cx + s * k * RIB_PITCH, cy + s * k * RIB_PITCH
+            x, y = cx + s * k * pitch, cy + s * k * pitch
             if x0 + edge < x < x1 - edge:
                 m.append(box(x - RIB / 2, x + RIB / 2, y0, y1, z0, z1))
             if y0 + edge < y < y1 - edge:
@@ -310,7 +332,9 @@ def _dove_solid(clr, length):
 
 
 def top():
-    m = _tray(0, W, 0, W, TOP_Z0, TOP_Z, MID, MID, EDGE, (50, 175, 305, 430), (50, 175, 305, 430))
+    m = _tray(0, W, 0, W, TOP_Z0, TOP_Z, MID, TOP_SEAM_Y, EDGE, TOP_KEYS_Y, TOP_KEYS_X, TOP_PITCH)
+    shell, void = laptop_bay()
+    m = m + shell                      # before the rails, whose channels cut through its walls
     # 4i4 rails: solid blocks with a dovetail channel, open at the front
     for x in RAIL_X:
         m = m + box(x - 16, x + 16, 0, 126, TOP_Z0, TOP_Z)
@@ -325,19 +349,82 @@ def top():
     m = m - rc.cyl_z(gx, gy, TOP_Z0 - 1, TRAY + 2, rc.GROMMET_D, 96)
     # cable dock pegs
     for x, y in dock_pegs():
-        m = m + rc.cyl_z(x, y, TOP_Z - 14, 14, 14)
-        m = m - rc.cyl_z(x, y, TOP_Z - PEG_DEPTH, 20, PEG_D, 40)
-    return m ^ _rounded(TOP_Z0, TOP_Z)
+        m = m + rc.cyl_z(x, y, TOP_Z0, TRAY, 14)
+    m = (m - void) ^ _rounded(TOP_Z0, TOP_Z)
+    return m - union([rc.cyl_z(x, y, LAP_FLOOR - PEG_DEPTH, 30, PEG_D, 40) for x, y in dock_pegs()])
+
+
+def _lap_xy(pts):
+    """Laptop (u, v) -> cart (x, y), corners rounded like the laptop's."""
+    cs = CrossSection([[(LAP_X + u, LAP_REAR - v) for u, v in pts][::-1]])
+    return cs.offset(-8, JoinType.Miter).offset(8, JoinType.Round, 2, 64)
+
+
+def laptop_shape(clr=0.0, up=0.0, floor=LAP_H_LOW):
+    """The laptop's base, grown sideways by clr; the underside tapers in toward the front."""
+    u, v0, v1 = LAP_U, LAP_V0, LAP_V1
+    low = _lap_xy(LAP_LOW).offset(clr, JoinType.Round, 2, 64)
+    high = _lap_xy([(-u, v0), (u, v0), (u, v1), (-u, v1)]).offset(clr, JoinType.Round, 2, 64)
+    slab = lambda cs, h, t: Manifold.extrude(cs, t).translate([0, 0, LAP_FLOOR + h])
+    return Manifold.batch_hull([slab(low, floor, 0.01), slab(high, LAP_H_HIGH, 0.01)]) + slab(high, LAP_H_HIGH, LAP_H_DECK - LAP_H_HIGH + up)
+
+
+def laptop_bay():
+    """(shell, void) of everything cut into the top for the laptop."""
+    x0, x1 = LAP_X - LAP_U - LAP_CLR, LAP_X + LAP_U + LAP_CLR
+    zf, zt = LAP_FLOOR, TOP_Z + 5
+    voids = [laptop_shape(LAP_CLR, 5, 0.0),
+             box(x1 - 20, W + 1, *PORT_Y, zf, zt)]                    # right plugs, open to the dock and the edge
+    ramp = lambda pts, a, b: rc.A_TO_X(Manifold.extrude(CrossSection.hull_points(pts), b - a), [[1, 0, 0], [0, 0, 1], [0, 1, 0]]).translate([0, a, 0])
+    voids.append(ramp([(x0 + 20, zf), (x0 + 20, zt), (x0 - 45 - (zt - zf), zt), (x0 - 45, zf)], *PORT_Y))      # left plugs
+    ys = (LAP_REAR - LAP_SPK_V[1], LAP_REAR - LAP_SPK_V[0])
+    for e, s in ((x0, -1), (x1, 1)):                                  # sound ramps beside the speakers
+        voids.append(ramp([(e - s * 12, zf), (e + s * 4, zf), (e + s * (4 + zt - zf), zt), (e - s * 12, zt)], *ys))
+    y0, y1 = EXH_Y                                                    # exhaust: down behind the hinge, then up a 45 degree ramp
+    ze = TOP_Z - EXH_DEPTH
+    ex = Manifold.extrude(CrossSection.hull_points([(y0, ze), (y1 - EXH_DEPTH, ze), (y1 + 5, zt), (y0, zt)]), 2 * EXH_U)
+    voids.append(rc.A_TO_X(ex, [[0, 0, 1], [1, 0, 0], [0, 1, 0]]).translate([LAP_X - EXH_U, 0, 0]))
+    u0, u1, v0, v1 = LAP_GRILLE
+    grille = (LAP_X + u0, LAP_X + u1, LAP_REAR - v1, LAP_REAR - v0)
+    # a floor under each void, and a wall down to the bed round its edge, so nothing hangs in mid-air
+    shells = []
+    for v in voids:
+        b = v.bounding_box()
+        out = (v ^ box(-9, W + 9, -9, W + 9, 0, TOP_Z)).project().offset(2.4, JoinType.Miter)
+        shells += [Manifold.extrude(out, TOP_Z - b[2] + DECK).translate([0, 0, b[2] - DECK]),
+                   Manifold.extrude(out - out.offset(-2.4, JoinType.Miter), TRAY).translate([0, 0, TOP_Z0])]
+    g0, g1, g2, g3 = grille
+    shells.append(box(g0 - 2.4, g1 + 2.4, g2 - 2.4, g3 + 2.4, TOP_Z0, LAP_FLOOR))
+    return union(shells), union(voids + [box(*grille, TOP_Z0 - 1, TOP_Z)])
+
+
+def laptop():
+    """The Framework 13 in its recess, lid open."""
+    feet = [box(LAP_X + a, LAP_X + b, LAP_REAR - d, LAP_REAR - c, LAP_FLOOR, LAP_FLOOR + LAP_H_LOW + 0.5)
+            for a, b, c, d in ((-112, 112, 28, 34), (-128, -102, 202, 208), (102, 128, 202, 208))]
+    lid = box(-148, 148, 0, 5, -6, 224).rotate([-18, 0, 0]).translate([LAP_X, LAP_REAR - 6, LAP_FLOOR + 11])
+    return union([laptop_shape() - box(LAP_X - 130, LAP_X + 130, LAP_REAR - 9, LAP_REAR + 9, 0, 999), lid] + feet)
 
 
 def shelf():
-    x0, x1 = WALL + SHELF_CLR, W - WALL - SHELF_CLR
-    m = _tray(x0, x1, WALL + SHELF_CLR, SHELF_Y1, SHELF_Z1 - SHELF_T, SHELF_Z1, MID, SHELF_SEAM_Y, 5.0,
-              (70, 170, 282, 385), (70, 175, 305, 410), SHELF_HOLE)
-    for x in (WALL + 6, W - WALL - 6):
-        for y in (100, 350):
-            m = m + (rc.cyl_z(x, y, SHELF_Z1 - SHELF_T, SHELF_T, 14) ^ box(x0, x1, 0, W, 0, 999))
-    return m
+    """A light mesh, not a tray: flat bars on the bed, shallow ribs one way, solid only at keys and pegs."""
+    x0, x1, y0, y1 = WALL + SHELF_CLR, W - WALL - SHELF_CLR, WALL + SHELF_CLR, SHELF_Y1
+    z0, z1, zd, b, t = SHELF_Z1 - SHELF_T, SHELF_Z1, SHELF_Z1 - SHELF_DECK, SHELF_BAR / 2, SHELF_RIB
+    sx, sy = MID, SHELF_SEAM_Y
+    m = [box(x0, x0 + t, y0, y1, z0, z1), box(x1 - t, x1, y0, y1, z0, z1), box(x0, x1, y0, y0 + t, z0, z1),
+         box(x0, x1, y1 - t, y1, z0, z1), box(sx - t, sx + t, y0, y1, z0, z1), box(x0, x1, sy - t, sy + t, z0, z1)]
+    for k in range(-10, 11):
+        x, y = sx + k * SHELF_MESH, sy + k * SHELF_MESH
+        if k and x0 < x - b and x + b < x1:
+            m.append(box(x - b, x + b, y0, y1, zd, z1))
+        if k and y0 < y - b and y + b < y1:
+            m.append(box(x0, x1, y - b, y + b, zd, z1))
+            if k % 2 == 0:
+                m.append(box(x0, x1, y - t / 2, y + t / 2, z0, z1))
+    m += [box(sx - 25, sx + 25, y - 16, y + 16, z0, z1) for y in SHELF_KEYS_Y]
+    m += [box(x - 16, x + 16, sy - 25, sy + 25, z0, z1) for x in SHELF_KEYS_X]
+    m += [rc.cyl_z(x, y, z0, SHELF_T, 12) ^ box(x0, x1, 0, W, 0, 999) for x in (WALL + 6, W - WALL - 6) for y in (100, 350)]
+    return union(m)
 
 
 # ---------------- walls ----------------
@@ -632,7 +719,7 @@ def tiles():
     """Every tile in place on the cart."""
     cut = all_pockets() + all_peg_holes()
     out = {}
-    for name, m, sx, sy in (("base", base(), MID, MID), ("shelf", shelf(), MID, SHELF_SEAM_Y), ("top", top(), MID, MID)):
+    for name, m, sx, sy in (("base", base(), MID, MID), ("shelf", shelf(), MID, SHELF_SEAM_Y), ("top", top(), MID, TOP_SEAM_Y)):
         out.update({f"{name}_{k}": v for k, v in _quad(m - cut, sx, sy, 0, 999).items()})
     w = walls() - cut
     out.update({f"wall_lower_{k}": v for k, v in _quad(w, LOWER_SEAM, LOWER_SEAM, 0, TIER_Z).items()})
@@ -646,7 +733,7 @@ def tiles():
 def small_in_place():
     pegs = all_peg_holes()
     return {**{n: m - pegs for n, m in speaker_ribs().items()}, "interface_rail_right": rail_in_place(1), "interface_rail_left": rail_in_place(-1),
-            "headphone_hook": hook_in_place(), "cable_dock": cable_dock().translate([W - rc.DOCK_L, DOCK_Y, TOP_Z]),
+            "headphone_hook": hook_in_place(), "cable_dock": cable_dock().translate([W - rc.DOCK_L, DOCK_Y, LAP_FLOOR]),
             "strip_bracket_left": bracket_in_place(-1), "strip_bracket_right": bracket_in_place(1)}
 
 
@@ -674,7 +761,9 @@ def print_parts():
     """name -> (Manifold in print orientation, quantity)."""
     out = {}
     for n, m in tiles().items():
-        out[n] = (m if n.startswith("wall") else m.rotate([180, 0, 0]), 1)      # trays print deck-down
+        up = n.startswith(("wall", "top_front"))            # trays print deck-down, except where the laptop sits
+        out[n] = (m if up else m.rotate([180, 0, 0]), 1)
+    out["wall_upper_back"] = (out["wall_upper_back"][0].rotate([0, 0, 45]), 1)  # long and thin: diagonal on the bed
     for n, m in small_in_place().items():
         if n.startswith("speaker_rib"):                    # on their sides, cheek down
             out[n] = (m.rotate([0, 90 if n.endswith("right") else -90, 0]), 1)
@@ -711,7 +800,7 @@ def context():
             cas += [rc.cyl_z(x, y, CASTER_H - 1, STEM_L + 1, STEM_D), rc.cyl_z(x, y, CASTER_H - 22, 22, 30),
                     Manifold.cylinder(26, r, r, 64).rotate([90, 0, 0]).translate([x, y + 13, r])]
     c["casters"] = union(cas)
-    c["ballast"] = ballast()
+    c["ballast"], c["laptop"] = ballast(), laptop()
     c["speakers"], c["speaker_drivers"] = speakers()
     return c
 

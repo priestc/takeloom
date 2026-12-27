@@ -64,6 +64,8 @@ def main():
     figure(low, img("ballast.png"), elev=38, azim=-60, size=(1100, 800))
     bay = {k: v for k, v in all_.items() if k.startswith(("base", "casters", "ballast", "wall_lower", "speaker"))}
     figure(clipped(bay, rc.box(MID_CUT, W + 60, -20, W + 60, 0, 600)), img("speakers.png"), elev=16, azim=205, size=(1100, 900))
+    bare = {k: v for k, v in all_.items() if k.startswith(("top", "cable_dock"))}
+    figure(bare, img("laptop_bay.png"), elev=42, azim=-70, size=(1200, 850))
     lay, x = {}, 0
     parts = pc.print_parts()
     for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "cable_dock"):
