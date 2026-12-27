@@ -16,7 +16,8 @@ from render_cart import CTX as CART_CTX, figure
 IMG = os.path.join(pc.HERE, "..", "images")
 BODY = ("#5f7f8c", "#6d8e9b")          # two close shades, so the tile seams show
 ACCENT = "#e07a2c"
-CTX = {**CART_CTX, "ballast": "#d3d7da"}
+MID_CUT = 160.0        # the speaker picture is cut away here
+CTX = {**CART_CTX, "ballast": "#d3d7da", "speakers": "#26282b", "speaker_drivers": "#8d949a"}
 
 
 def everything(context=True):
@@ -36,9 +37,11 @@ def exploded():
     for n, (m, c) in everything(False).items():
         group = next((g for g in lift if n.startswith(g)), None)
         if group:
-            dx = 45 if "right" in n else -45
-            dy = 45 if "rear" in n else -45
+            dx = 0 if n == "wall_upper_back" else 45 if "right" in n else -45
+            dy = 110 if n == "wall_upper_back" else 45 if "rear" in n else -45
             out[n] = (m.translate([dx, dy, lift[group]]), c)
+        elif n.startswith("speaker_rib"):
+            out[n] = (m.translate([0, 45, 70]), c)
     return out
 
 
@@ -59,6 +62,8 @@ def main():
     figure(clipped(left, rc.box(-120, W + 9, 180, W + 60, 440, 900)), img("boom_clamp.png"), elev=12, azim=200)
     low = {k: v for k, v in all_.items() if k.startswith(("base", "casters", "ballast"))}
     figure(low, img("ballast.png"), elev=38, azim=-60, size=(1100, 800))
+    bay = {k: v for k, v in all_.items() if k.startswith(("base", "casters", "ballast", "wall_lower", "speaker"))}
+    figure(clipped(bay, rc.box(MID_CUT, W + 60, -20, W + 60, 0, 600)), img("speakers.png"), elev=16, azim=205, size=(1100, 900))
     lay, x = {}, 0
     parts = pc.print_parts()
     for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "cable_dock"):

@@ -24,7 +24,7 @@ def main():
 
     tiles, small, ctx = pc.tiles(), pc.small_in_place(), pc.context()
     solid = {**tiles, **small, "keys": pc.keys_in_place()}
-    solid.update({k: ctx[k] for k in ("casters", "laptop", "boom_clamp", "headphones", "ballast")})
+    solid.update({k: ctx[k] for k in ("casters", "laptop", "boom_clamp", "headphones", "ballast", "speakers")})
     solid["power_bar"] = ctx["power_bar"] + ctx["outlets"]
     solid["scarlett"] = ctx["scarlett"] + ctx["scarlett_knobs"]
     names, bad = list(solid), []
@@ -38,7 +38,7 @@ def main():
     pk, ph = pc.all_pockets(), pc.all_peg_holes()
     check((pk ^ ph).volume() < 1, f"peg holes miss key pockets ({(pk ^ ph).volume():.0f} mm3)")
     # every key must be buried in material apart from its open face: compare against uncut solids
-    whole = pc.union([pc.base(), pc.shelf(), pc.top(), pc.walls()])
+    whole = pc.union([pc.base(), pc.shelf(), pc.top(), pc.walls(), *pc.speaker_ribs().values()])
     p = pc.pocket()
     for at, u, w in pc.key_places():
         q = pc.place(p, u, w, at) ^ pc.place(rc.box(-60, 60, -60, 60, -60, 0), u, w, at)
@@ -52,7 +52,7 @@ def main():
             check(False, f"peg hole near {[round((b[i] + b[i + 3]) / 2) for i in range(3)]} is {miss:.0%} outside the material")
 
     for wall in ("left", "right", "back"):
-        for z0, z1 in ((pc.BASE_Z1, pc.TIER_Z), (pc.TIER_Z, pc.TOP_Z0)):
+        for z0, z1 in pc.wall_levels(wall):
             u = [(f"{hi - lo:.0f} mm", kind, round(lo), round(z)) for kind, lo, hi, z, _ in pc.unsupported(pc._open(wall), z0, z1)]
             check(not u, f"{wall} lattice from z = {z0:.0f} prints without supports " + str(u or ""))
 

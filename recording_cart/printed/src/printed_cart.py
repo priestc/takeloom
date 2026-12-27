@@ -52,6 +52,7 @@ SHELF_Y1, SHELF_SEAM_Y = 440.0, 226.0
 SHELF_CLR = 0.5
 SHELF_HOLE = 18.0         # square holes in the shelf deck, four to a rib cell; small enough to stop plugs
 CORBEL = 12.0
+ARCH_X = (140, 204, 276, 340)          # cord arches in the back, just above the shelf
 
 # ---------------- key + peg ----------------
 KEY_T, KEY_DRAFT = 7.0, math.tan(math.radians(5))
@@ -72,15 +73,15 @@ BLOCK_CLR = 1.5                     # per side, because castings aren't exact
 WELL_DEPTH, WELL_FLOOR, WELL_WALL = 39.5, 4.0, 3.0
 WELL_X0, WELL_Y = 17.0, (73.0, 132.0)       # in the front left tile; the others mirror it
 WELL_GRIP = 13.0                    # radius of the finger notch in one long side
-BLOCKS_IN = ((1, 1, 0), (1, 1, 1), (1, 0, 0))   # (right?, rear?, which well) for the 3 blocks on hand
+BLOCKS_IN = ((1, 0, 0), (1, 0, 1), (0, 0, 1))   # (right?, rear?, which well) for the 3 blocks on hand: clear of the speakers
 
 # ---------------- features ----------------
 PAD_T = 18.0              # solid top thickness under the boom clamp, same as the plywood
 PAD_X, PAD_Y0, PAD_Y1 = 70.0, rc.CLAMP_Y - 48, rc.CLAMP_Y + 48
 HOOK_Z = 600.0            # bottom of the headphone hook's window in the right wall
 HOOK_Y = rc.HP_Y
-STRIP_Z0 = 468.0          # power strip, bottom
-STRIP_WIN_Z = 478.0
+STRIP_Z0 = 592.0          # power strip, bottom: above the cord arches, out of the speakers' way
+STRIP_WIN_Z = 602.0
 STRIP_PLATE = 5.0
 STRIP_X0 = MID - rc.BAR_L / 2
 BRK_W, BRK_CAP = 24.0, 3.0
@@ -90,12 +91,27 @@ RAIL_X = (rc.IF_X0 - rc.IF_CLR - rc.RAIL_WEB + RAIL_A, rc.IF_X0 + rc.IF_W + rc.I
 DOVE_H, DOVE_W0, DOVE_W1, DOVE_CLR = 8.0, 5.0, 9.0, 0.2
 RAIL_PEGS = (20.0, 95.0)
 
+# ---------------- speakers: M-Audio Studiophile AV40, side by side in the bay under the shelf ----------------
+SPK_W, SPK_H, SPK_D = 152.4, 222.3, 184.2       # one cabinet, from the published 6 x 8.75 x 7.25 in: measure yours
+SPK_TILT = 30.0                     # degrees the fronts point up from level
+SPK_GAP, SPK_CLR = 1.0, 1.1         # between the two; at each side of the opening
+SPK_LIFT = 8.0                      # lowest cabinet corner above the base deck
+SPK_X0 = MID - SPK_W - SPK_GAP / 2 - SPK_CLR        # the opening in the back wall
+SPK_X1 = W - SPK_X0
+SPK_TOP = SHELF_Z1 - SHELF_T        # the opening runs up to here; the panel above it is its own tile
+SPK_N = (math.cos(math.radians(SPK_TILT)), math.sin(math.radians(SPK_TILT)))     # (y, z) the fronts point along
+SPK_B = (W - SPK_D * SPK_N[0], BASE_Z1 + SPK_LIFT)  # (y, z) of the cabinets' lowest edge; the front edge ends at y = W
+SPK_SILL = SPK_B[1] + (W - WALL - SPK_B[0]) * SPK_N[1] / SPK_N[0] - 3
+RIB_X = ((SPK_X0 - 6, SPK_X0 + 30), (MID - 22, MID + 22), (SPK_X1 - 30, SPK_X1 + 6))
+RIB_PEGS_X, RIB_PEGS_Y = (SPK_X0 + 14, MID + 14, SPK_X1 - 14), (281.0, 445.0)
+PANEL_KEYS_Z, PANEL_PEG_Z = (520, 612), 566
+
 # key positions: along the sides (y) and the back (x) at each horizontal seam
 KEYS_SIDE = {"base": (60, 190, 340, 440), "tier": (60, 180, 270, 350, 440), "top": (130, 200, 440)}
 KEYS_SIDE_RIGHT_EXTRA = {"base": (), "tier": (), "top": (320,)}
-KEYS_BACK = {"base": (60, 190, 270, 360, 430), "tier": (60, 180, 270, 360, 430), "top": (60, 180, 300, 420)}
+KEYS_BACK = {"base": (60, 190, 270, 360, 430), "tier": (60, 420), "top": (60, 180, 300, 420)}
 PEGS_SIDE = {"base": (110, 390), "tier": (120, 390), "top": (60, 270)}
-PEGS_BACK = {"base": (120, 400), "tier": (120, 395), "top": (120, 360)}
+PEGS_BACK = {"base": (120, 400), "tier": (32, 448), "top": (120, 360)}
 SEAM_Z = {"base": BASE_Z1, "tier": TIER_Z, "top": TOP_Z0}
 
 
@@ -162,6 +178,7 @@ def key_places():
         out += [((0, y, z), (0, 0, 1), (-1, 0, 0)) for y in KEYS_SIDE[s]]
         out += [((W, y, z), (0, 0, 1), (1, 0, 0)) for y in KEYS_SIDE[s] + KEYS_SIDE_RIGHT_EXTRA[s]]
         out += [((x, W, z), (0, 0, 1), (0, 1, 0)) for x in KEYS_BACK[s]]
+    out += [((x, W, z), (1, 0, 0), (0, 1, 0)) for x in (SPK_X0, SPK_X1) for z in PANEL_KEYS_Z]
     dn = (0, 0, -1)
     for z in (CASTER_H, TOP_Z0):
         out += [((MID, y, z), (1, 0, 0), dn) for y in (50, 175, 305, 430)]
@@ -186,7 +203,8 @@ def all_peg_holes():
     for x in (WALL / 2, W - WALL / 2):                       # vertical wall seams
         h += [hole((x, LOWER_SEAM, z), "y") for z in (200, 340)] + [hole((x, MID, z), "y") for z in (450, 610)]
     y = W - WALL / 2
-    h += [hole((LOWER_SEAM, y, z), "x") for z in (200, 340)] + [hole((MID, y, z), "x") for z in (440, 620)]
+    h += [hole((LOWER_SEAM, y, 200), "x")] + [hole((x, y, PANEL_PEG_Z), "x") for x in (SPK_X0, SPK_X1)]
+    h += [hole((x, yy, BASE_Z1), "z") for x in RIB_PEGS_X for yy in RIB_PEGS_Y]        # speaker ribs to the base
     # shelf to corbels
     h += [hole((x, yy, SHELF_Z1 - SHELF_T), "z") for x in (WALL + 6, W - WALL - 6) for yy in (100, 350)]
     return union(h)
@@ -228,6 +246,7 @@ def base():
         for y in (CASTER_INSET, W - CASTER_INSET):
             m = m + rc.cyl_z(x, y, CASTER_H, TRAY, 42)
             m = m - caster_bore().translate([x, y, CASTER_H])
+    m = m + union([rc.cyl_z(x, y, BASE_Z1 - 15, 15, 14) for x in RIB_PEGS_X for y in RIB_PEGS_Y])
     m = m ^ _rounded(CASTER_H, BASE_Z1)
     voids, shells = [], []
     for right, rear, k in all_wells():
@@ -345,7 +364,8 @@ def walls():
     m = m + c.translate([WALL - 0.01, WALL, 0]) + c.mirror([1, 0, 0]).translate([W - WALL + 0.01, WALL, 0])
     cuts = []
     # cord arches into the cable bay, just above the shelf
-    cuts += [_house(x, 528, 56, 30, "y", W - WALL - 1, W + 1) for x in (76, 140, 204, 276, 340, 404)]
+    cuts += [_house(x, 528, 56, 30, "y", W - WALL - 1, W + 1) for x in ARCH_X]
+    cuts.append(box(SPK_X0, SPK_X1, W - WALL - 1, W + 1, SPK_SILL, SPK_TOP))       # the speakers' opening
     # boom clamp notch + mic cable hole (left)
     cuts.append(box(-1, WALL + 1, rc.CLAMP_Y - rc.NOTCH_W / 2, rc.CLAMP_Y + rc.NOTCH_W / 2, rc.TOP_Z0 - rc.NOTCH_H, z1 + 1))
     cuts.append(_house(rc.CABLE_HOLE_Y, 575, rc.CABLE_HOLE_W, 48, "x", -1, WALL + 1))
@@ -401,6 +421,11 @@ def unsupported(openings, z0, z1, dz=0.5):
     return out
 
 
+def wall_levels(wall):
+    """z ranges printed as separate pieces."""
+    return ((BASE_Z1, TIER_Z), (SPK_TOP, TOP_Z0)) if wall == "back" else ((BASE_Z1, TIER_Z), (TIER_Z, TOP_Z0))
+
+
 @functools.lru_cache(None)
 def _open(wall):
     """2D openings (along the wall, z) of 'left', 'right' or 'back'."""
@@ -412,13 +437,17 @@ def _open(wall):
     for s, z in SEAM_Z.items():
         keep += [_rect(a - KEY_HEAD - 4, a + KEY_HEAD + 4, z - KEY_U2 - 5, z + KEY_U2 + 5) for a in keys[s]]
         keep += [_rect(a - 7, a + 7, z - 15, z + 15) for a in pegs[s]]
-    for z in (200, 340):
+    for z in (200,) if back else (200, 340):
         keep.append(_rect(LOWER_SEAM - 15, LOWER_SEAM + 15, z - 7, z + 7))
-    for z in ((440, 620) if back else (450, 610)):
+    for z in () if back else (450, 610):
         keep.append(_rect(MID - 15, MID + 15, z - 7, z + 7))
     g = MARGIN
     if back:
-        keep.append(_rect(76 - 28 - g, 404 + 28 + g, 528 - g, 528 + 30 + 28 + g))              # cord arches
+        keep.append(_rect(SPK_X0 - 1, SPK_X1 + 1, SPK_SILL - BAND, SPK_TOP + BAND))           # speaker opening
+        keep += [_rect(0, SPK_X0 + BAND, SPK_SILL - BAND, TOP_Z0), _rect(SPK_X1 - BAND, W, SPK_SILL - BAND, TOP_Z0)]   # solid posts
+        keep += [_rect(x - 26, x + 26, z - KEY_HEAD - 4, z + KEY_HEAD + 4) for x in (SPK_X0, SPK_X1) for z in PANEL_KEYS_Z]
+        keep += [_rect(x - 15, x + 15, PANEL_PEG_Z - 7, PANEL_PEG_Z + 7) for x in (SPK_X0, SPK_X1)]
+        keep.append(_rect(min(ARCH_X) - 28 - g, max(ARCH_X) + 28 + g, 528 - g, 528 + 30 + 28 + g))              # cord arches
         keep += [_rect(x - 1 - g, x + BRK_W + 1 + g, STRIP_Z0 - 8, STRIP_WIN_Z + 25 + g) for x in bracket_x()]
     else:
         keep.append(_rect(0, SHELF_Y1, SHELF_Z1 - SHELF_T - 12 - CORBEL - 2, SHELF_Z1 - SHELF_T + 3))    # shelf ledge
@@ -427,15 +456,20 @@ def _open(wall):
         else:
             keep.append(_rect(HOOK_Y - 21 - g, HOOK_Y + 21 + g, HOOK_Z - 58, HOOK_Z + 31 + g))
     out = CrossSection()
-    for z0, z1, seam in ((BASE_Z1, TIER_Z, LOWER_SEAM), (TIER_Z, TOP_Z0, MID)):
-        for a0, a1 in ((lo, seam - BAND), (seam + BAND, hi)):
-            out = out + _cells(a0, a1, z0 + BAND, z1 - BAND)
+    if back:
+        spans = [(BASE_Z1, SPK_SILL, lo, LOWER_SEAM - BAND), (BASE_Z1, SPK_SILL, LOWER_SEAM + BAND, hi),
+                 (SPK_TOP, TOP_Z0, SPK_X0 + BAND, SPK_X1 - BAND)]
+    else:
+        spans = [(z0, z1, a0, a1) for z0, z1, seam in ((BASE_Z1, TIER_Z, LOWER_SEAM), (TIER_Z, TOP_Z0, MID))
+                 for a0, a1 in ((lo, seam - BAND), (seam + BAND, hi))]
+    for z0, z1, a0, a1 in spans:
+        out = out + _cells(a0, a1, z0 + BAND, z1 - BAND)
     for k in keep:
         out = out - k
     out = out.offset(-2.5, JoinType.Round, 2, 24).offset(2.5, JoinType.Round, 2, 24)      # no slivers, rounded corners
     # where a solid patch would start in mid-air, grow a 55 degree gusset under it (a post under an island)
     for _ in range(12):
-        bad = unsupported(out, BASE_Z1, TIER_Z) + unsupported(out, TIER_Z, TOP_Z0)
+        bad = [b for z0, z1 in wall_levels(wall) for b in unsupported(out, z0, z1)]
         if not bad:
             break
         for kind, a0, a1, z, held_left in bad:
@@ -539,6 +573,51 @@ def cable_dock():
     return m
 
 
+# ---------------- speakers ----------------
+def _spk(d, h):
+    """(y, z) of a point d forward of the cabinets' back and h up from their underside."""
+    return SPK_B[0] + d * SPK_N[0] - h * SPK_N[1], SPK_B[1] + d * SPK_N[1] + h * SPK_N[0]
+
+
+def speaker_ribs():
+    """Three wedges standing on the base deck. The cabinets lie on the slope and lean against the
+    stop; the back stays open between the ribs for the bass port and the cables."""
+    y1, z0 = W - WALL - 4, BASE_Z1
+    slope = _spk((y1 - SPK_B[0]) / SPK_N[0], 0)
+    outline = CrossSection([[(268, z0), (y1, z0), (y1, slope[1]), SPK_B, _spk(0, 50), _spk(-8, 50)]])
+    inner = outline.offset(-6, JoinType.Miter)
+    for y in (355, 405):
+        inner = inner - _rect(y - 2.5, y + 2.5, 0, 999)
+    for y in RIB_PEGS_Y:
+        inner = inner - _rect(y - 8, y + 8, 0, z0 + 14)
+    inner = inner.offset(-2, JoinType.Round, 2, 24).offset(2, JoinType.Round, 2, 24)
+    frame = outline - inner
+    cheek = outline + CrossSection([[_spk(-8, 0), _spk((y1 - SPK_B[0]) / SPK_N[0], 0), _spk((y1 - SPK_B[0]) / SPK_N[0] - 20, 25), _spk(-8, 25)]])
+    cheek = (cheek ^ _rect(0, y1, z0, 999)) - inner
+    out = {}
+    for n, (x0, x1), side in zip(("left", "middle", "right"), RIB_X, (-1, 0, 1)):
+        def run(cs, a, b):
+            return rc.A_TO_X(Manifold.extrude(cs, b - a), [[0, 0, 1], [1, 0, 0], [0, 1, 0]]).translate([a, 0, 0])
+        m = run(frame, x0, x1)
+        if side:
+            m = m + (run(cheek, x0, x0 + 5.5) if side < 0 else run(cheek, x1 - 5.5, x1))
+        out[f"speaker_rib_{n}"] = m
+    return out
+
+
+def speakers():
+    """(cabinets, drivers) for the pictures and the overlap check; 0.2 mm off the ribs."""
+    cab, drv = [], []
+    for x in (MID - SPK_GAP / 2 - SPK_W, MID + SPK_GAP / 2):
+        c = box(x, x + SPK_W, 0, SPK_D, 0, SPK_H)
+        for z, d in ((78, 112), (178, 44)):
+            c = c - Manifold.cylinder(3, d / 2, d / 2, 64).rotate([-90, 0, 0]).translate([x + SPK_W / 2, SPK_D - 2, z])
+            drv.append(Manifold.cylinder(1.5, d / 2, d / 2 - 4, 64).rotate([-90, 0, 0]).translate([x + SPK_W / 2, SPK_D - 2, z]))
+        cab.append(c)
+    y, z = _spk(0.2, 0.2)
+    return tuple(union(m).rotate([SPK_TILT, 0, 0]).translate([0, y, z]) for m in (cab, drv))
+
+
 # ---------------- cutting into tiles ----------------
 def _quad(m, sx, sy, z0, z1):
     """Cuts at x = sx and y = sy; each tile stops SEAM_GAP short of the seams."""
@@ -557,12 +636,16 @@ def tiles():
         out.update({f"{name}_{k}": v for k, v in _quad(m - cut, sx, sy, 0, 999).items()})
     w = walls() - cut
     out.update({f"wall_lower_{k}": v for k, v in _quad(w, LOWER_SEAM, LOWER_SEAM, 0, TIER_Z).items()})
+    g, y = SEAM_GAP, W - WALL - 1
+    out["wall_upper_back"] = w ^ box(SPK_X0 + g, SPK_X1 - g, y, W + 1, SPK_TOP, 999)
+    w = w - box(SPK_X0 - g, SPK_X1 + g, y, W + 1, TIER_Z, 999)
     out.update({f"wall_upper_{k}": v for k, v in _quad(w, MID, MID, TIER_Z, 999).items()})
     return out
 
 
 def small_in_place():
-    return {"interface_rail_right": rail_in_place(1), "interface_rail_left": rail_in_place(-1),
+    pegs = all_peg_holes()
+    return {**{n: m - pegs for n, m in speaker_ribs().items()}, "interface_rail_right": rail_in_place(1), "interface_rail_left": rail_in_place(-1),
             "headphone_hook": hook_in_place(), "cable_dock": cable_dock().translate([W - rc.DOCK_L, DOCK_Y, TOP_Z]),
             "strip_bracket_left": bracket_in_place(-1), "strip_bracket_right": bracket_in_place(1)}
 
@@ -574,8 +657,7 @@ def keys_in_place():
 
 
 def peg_count():
-    n = sum(2 * len(PEGS_SIDE[s]) + len(PEGS_BACK[s]) + 2 for s in SEAM_Z)
-    return n + 4 * 2 + 2 * 2 + 4 + 2 * len(RAIL_PEGS) + 2          # + wall seams, shelf, rails, dock
+    return len(all_peg_holes().decompose()) + 2 * len(RAIL_PEGS) + 2          # + rails, dock
 
 
 def fit_test():
@@ -593,6 +675,9 @@ def print_parts():
     out = {}
     for n, m in tiles().items():
         out[n] = (m if n.startswith("wall") else m.rotate([180, 0, 0]), 1)      # trays print deck-down
+    for n, m in small_in_place().items():
+        if n.startswith("speaker_rib"):                    # on their sides, cheek down
+            out[n] = (m.rotate([0, 90 if n.endswith("right") else -90, 0]), 1)
     out["interface_rail_right"] = (rail(), 1)
     out["interface_rail_left"] = (rail().mirror([1, 0, 0]), 1)
     out["headphone_hook"] = (headphone_hook(), 1)
@@ -627,6 +712,7 @@ def context():
                     Manifold.cylinder(26, r, r, 64).rotate([90, 0, 0]).translate([x, y + 13, r])]
     c["casters"] = union(cas)
     c["ballast"] = ballast()
+    c["speakers"], c["speaker_drivers"] = speakers()
     return c
 
 
