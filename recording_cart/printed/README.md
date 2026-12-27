@@ -12,7 +12,7 @@ The [plywood cart](../README.md) redesigned so everything except the casters is 
 ![Exploded view](images/exploded.png)
 
 - **Tiles.** The base, shelf and top are four tiles each. The walls are two tiers of four L-shaped corners, plus a panel above the speaker opening. All of them fit an H2D bed.
-- **Keys** (orange). One double-headed wedge, 61 of them, clamps every seam. The sides taper 5°, so tapping a key in pulls the seam shut. To take one out, hook it through its small hole.
+- **Keys** (bone white). One double-headed wedge, 61 of them, clamps every seam. The sides taper 5°, so tapping a key in pulls the seam shut. To take one out, hook it through its small hole.
 - **Pegs.** 6 mm pegs line the tiles up before the keys go in.
 - **Staggered seams.** The lower tier's wall seams are 60 mm away from the upper tier's, like bricks, so no seam runs the full height.
 - **Lattice walls.** The walls are an open diamond mesh, solid only around the keys, pegs, hooks and shelf ledges, and in the posts beside the speaker opening. The bars are steep enough to print upright without supports, and the generator adds a small gusset wherever a solid patch would start in mid-air.
@@ -33,9 +33,9 @@ Calculated with the laptop, gear and speakers on board, but without the boom arm
 
 | Blocks | Total weight | Centre of gravity | To tip it left | To tip it backward |
 |---|---|---|---|---|
-| 0 | 17.2 kg | 396 mm up | 3.5 kg at 1 m | 2.6 kg at 1 m |
-| 3 | 19.7 kg | 361 mm up | 4.1 kg at 1 m | 3.4 kg at 1 m |
-| 8 | 23.8 kg | 319 mm up | 4.8 kg at 1 m | 3.9 kg at 1 m |
+| 0 | 17.4 kg | 400 mm up | 3.5 kg at 1 m | 2.7 kg at 1 m |
+| 3 | 19.9 kg | 365 mm up | 4.1 kg at 1 m | 3.4 kg at 1 m |
+| 8 | 24.0 kg | 322 mm up | 4.8 kg at 1 m | 4.0 kg at 1 m |
 
 This assumes solid aluminium at 0.83 kg a block. Weigh yours: castings with bubbles in them are lighter. The speakers are counted as 6.34 kg for the pair; sources disagree on whether that is the pair or each one, and heavier speakers only make it steadier. "At 1 m" is measured out from the casters on that side.
 
@@ -66,21 +66,39 @@ A pair of M-Audio Studiophile AV40s sits side by side in the bay under the shelf
 
 ## Cost in time and plastic
 
-Sliced in Bambu Studio for the H2D: 0.20 mm layers, 12% gyroid, no supports, with the slicer wall counts listed under Print.
+Sliced in Bambu Studio for the H2D: 0.20 mm layers, no supports, with the walls and infill listed under Print.
 
 | | |
 |---|---|
-| Filament | about 6.7 kg PETG (buy 8 kg). The walls are 1.8 kg of it |
-| Print time, Generic PETG profile | about 221 h |
-| Print time, Bambu PETG HF profile | about 194 h |
-| Longest single print | the front top tiles, about 17 h each with Generic PETG |
+| Filament | about 6.8 kg PETG. The walls are 1.7 kg of it |
+| Print time, Generic PETG profile | about 229 h |
+| Print time, Bambu PETG HF profile | about 201 h |
+| Longest single prints | the front top tiles and `top_rear_left`, about 17 h each with Generic PETG |
+
+## Colours
+
+Planned around SUNLU's PETG refill 4-pack (beige, coffee brown, olive green and oak, 1 kg each) plus part rolls of black and bone white. **One pack is not enough:** three of the colours need two rolls.
+
+| Filament | Parts | Needs | Rolls |
+|---|---|---|---|
+| Coffee brown | base | 1.92 kg | 2, with little to spare |
+| Oak | front top tiles, shelf, speaker ribs | 1.74 kg | 2 |
+| Olive green | walls | 1.70 kg | 2 |
+| Beige | rear top tiles | 0.92 kg | 1 |
+| Bone white | keys and pegs | 0.29 kg | part roll |
+| Black | 4i4 rails, headphone hook, strip brackets, cable dock | 0.26 kg | part roll |
+
+- The base prints at 8% infill so that it fits two brown rolls: two tiles, about 960 g, per roll. Don't use brown for test prints.
+- The top is two colours because all four tiles together need 2.1 kg.
+- Check that the part rolls are PETG too. The keys are under constant load, so PLA would creep. If either roll is short, use green or beige.
+- The render colours are sampled from the shop photos. Black and bone white are guesses.
 
 ## Buy
 
 | Qty | Item | Notes |
 |---|---|---|
 | 4 | Locking swivel casters with an **11 × 22 mm (7/16 × 7/8 in) grip-ring stem** | The push-in office-chair type. Plate casters need bolts, so they don't fit this version. Look for 75 mm (3 in) wheels, brakes on all four, and a rating of 20 kg or more each. **Buy them before printing the walls:** the wall height depends on the caster height |
-| 8 kg | PETG | Not PLA: it creeps under constant load |
+| 2 packs | PETG, 4 × 1 kg each | See [Colours](#colours). Not PLA: it creeps under constant load |
 
 ## Measure these first
 
@@ -104,7 +122,8 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 
 | Part | Qty | Settings |
 |---|---|---|
-| `base_*`, `shelf_*` | 4 each | 3 walls, 12% gyroid, deck down |
+| `base_*` | 4 | 3 walls, 8% gyroid, deck down |
+| `shelf_*` | 4 | 3 walls, 12% gyroid, deck down |
 | `top_front_*` | 2 | 3 walls, 12% gyroid, **deck up**: the deck bridges 38 mm between ribs |
 | `top_rear_*` | 2 | 3 walls, 12% gyroid, deck down |
 | `top_rear_left` | (one of the above) | **30% infill**: the boom clamp squeezes it |

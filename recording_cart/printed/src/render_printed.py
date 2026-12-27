@@ -11,21 +11,40 @@ import trimesh
 import printed_cart as pc
 import recording_cart as rc
 from export_glb import Z_UP_TO_Y_UP, _rgba
-from render_cart import CTX as CART_CTX, figure
+from render_cart import CTX as CART_CTX, figure as _figure
 
 IMG = os.path.join(pc.HERE, "..", "images")
-BODY = ("#5f7f8c", "#6d8e9b")          # two close shades, so the tile seams show
-ACCENT = "#e07a2c"
+# The filaments: SUNLU PETG 4-pack, plus part rolls of black and bone white. Colours are
+# sampled from the shop photos (black and bone white are guesses), not from printed parts.
+FILAMENT = {"green": "#607f42", "brown": "#3a1f14", "oak": "#baa181", "beige": "#efccbf", "black": "#242424", "bone": "#eee6d2"}
+# Which part is printed in what; the first matching prefix wins. Each colour fits two 1 kg rolls.
+PLAN = (("base", "brown"), ("wall", "green"), ("fit_test", "green"), ("top_front", "oak"), ("top_rear", "beige"),
+        ("shelf", "oak"), ("speaker_rib", "oak"), ("key", "bone"), ("peg", "bone"), ("", "black"))
 MID_CUT = 160.0        # the speaker picture is cut away here
 CTX = {**CART_CTX, "ballast": "#d3d7da", "speakers": "#26282b", "speaker_drivers": "#8d949a"}
 
 
+def color(part):
+    return FILAMENT[next(c for prefix, c in PLAN if part.startswith(prefix))]
+
+
+def linear(hex_color):
+    """Renderers and glTF want linear light; hex colours are sRGB and look washed out without this."""
+    v = np.array(_rgba(hex_color)[:3]) / 255
+    return tuple(np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4))
+
+
+def linear_rgba(hex_color):
+    return [round(v * 255) for v in linear(hex_color)] + [255]
+
+
+def figure(parts, path, **kw):
+    _figure({n: (m, linear(c)) for n, (m, c) in parts.items()}, path, **kw)
+
+
 def everything(context=True):
-    out = {}
-    for n, m in pc.tiles().items():
-        out[n] = (m, BODY[(("left" in n) + ("front" in n) + ("upper" in n)) % 2])
-    out.update({n: (m, ACCENT) for n, m in pc.small_in_place().items()})
-    out["keys"] = (pc.keys_in_place(), ACCENT)
+    parts = {**pc.tiles(), **pc.small_in_place(), "keys": pc.keys_in_place()}
+    out = {n: (m, color(n)) for n, m in parts.items()}
     if context:
         out.update({n: (m, CTX[n]) for n, m in pc.context().items()})
     return out
@@ -70,7 +89,7 @@ def main():
     parts = pc.print_parts()
     for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "cable_dock"):
         m = pc.on_bed(parts[n][0])
-        lay[n] = (m.translate([x, 0, 0]), ACCENT)
+        lay[n] = (m.translate([x, 0, 0]), color(n))
         x += m.bounding_box()[3] + 15
     figure(lay, img("small_parts.png"), elev=40, azim=-70, size=(1100, 600), zoom=1.3)
 
@@ -78,7 +97,7 @@ def main():
     for n, (m, c) in all_.items():
         t = rc.to_trimesh(m)
         t.apply_transform(Z_UP_TO_Y_UP)
-        t.visual = trimesh.visual.ColorVisuals(t, face_colors=_rgba(c))
+        t.visual = trimesh.visual.ColorVisuals(t, face_colors=linear_rgba(c))
         group = "gear" if n in CTX else "printed"
         scene.add_geometry(t, node_name=f"{group}-{n}", geom_name=f"{group}-{n}")
     scene.export(img("cart.glb"))
