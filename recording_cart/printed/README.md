@@ -1,0 +1,114 @@
+# Recording Cart, fully 3D-printed
+
+The [plywood cart](../README.md) redesigned so everything except the casters is printed. There are no screws, bolts or glue in the structure. It keeps the same footprint, height and layout: 480 × 480 mm, top at 700 mm, 4i4 under the front edge, cable shelf, boom clamp notch, power strip on the back.
+
+**Status:** designed, checked for collisions and sliced in software. Nothing has been printed yet, and the strength is estimated, not tested. Print the fit test first.
+
+![Front](images/cart_front.png)
+![Back](images/cart_back.png)
+
+## How it goes together
+
+![Exploded view](images/exploded.png)
+
+- **Tiles.** The base, shelf and top are four ribbed tiles each. The walls are two tiers of four L-shaped corners. All of them fit an H2D bed.
+- **Keys** (orange). One double-headed wedge, 63 of them, clamps every seam. The sides taper 5°, so tapping a key in pulls the seam shut. To take one out, hook it through its small hole.
+- **Pegs.** 6 mm pegs line the tiles up before the keys go in.
+- **Staggered seams.** The lower tier's wall seams are 60 mm away from the upper tier's, like bricks, so no seam runs the full height.
+- **Lattice walls.** The walls are an open diamond mesh, solid only around the keys, pegs, hooks and shelf ledges. The bars are steep enough to print upright without supports, and the generator adds a small gusset wherever a solid patch would start in mid-air.
+- **Mesh shelf.** The cable shelf is a grid of 18 mm holes over its ribs, small enough that chargers and plugs stay on top.
+- **Hang-on parts.** The headphone hook and power strip brackets hook through windows in the walls. The 4i4 rails slide into dovetails in the top.
+
+![Underside of the top](images/top_underside.png)
+
+## Ballast
+
+![The base with three blocks in it](images/ballast.png)
+
+The base floor has eight wells for home-cast aluminium blocks, 1.5 × 2 × 6.25 in (38.1 × 50.8 × 158.75 mm). A block drops in from above, sits flush with the floor and stays put by gravity. Lift it out by the finger notch.
+
+Put the first three on the **right**: two in the rear right tile and one in the front right. The boom arm hangs off the left, so weight on the right resists it best.
+
+Calculated with the laptop and gear on board, but without the boom arm:
+
+| Blocks | Total weight | Centre of gravity | Load it takes to tip it left |
+|---|---|---|---|
+| 0 | 11.0 kg | 454 mm up | 2.3 kg at 1 m |
+| 3 | 13.5 kg | 392 mm up | 3.1 kg at 1 m |
+| 8 | 17.6 kg | 328 mm up | 3.6 kg at 1 m |
+
+This assumes solid aluminium at 0.83 kg a block. Weigh yours: castings with bubbles in them are lighter. "At 1 m" is measured out from the left casters.
+
+## Cost in time and plastic
+
+Sliced in Bambu Studio for the H2D: 0.20 mm layers, 12% gyroid, no supports, with the slicer wall counts listed under Print.
+
+| | |
+|---|---|
+| Filament | about 6.8 kg PETG (buy 8 kg). The walls are 1.8 kg of it |
+| Print time, Generic PETG profile | about 226 h |
+| Print time, Bambu PETG HF profile | about 199 h |
+| Longest single print | the base tiles, 13.7 h each with Generic PETG |
+
+## Buy
+
+| Qty | Item | Notes |
+|---|---|---|
+| 4 | Locking swivel casters with an **11 × 22 mm (7/16 × 7/8 in) grip-ring stem** | The push-in office-chair type. Plate casters need bolts, so they don't fit this version. Look for 75 mm (3 in) wheels, brakes on all four, and a rating of 20 kg or more each. **Buy them before printing the walls:** the wall height depends on the caster height |
+| 8 kg | PETG | Not PLA: it creeps under constant load |
+
+## Measure these first
+
+Constants are at the top of [`src/printed_cart.py`](src/printed_cart.py). The gear's own measurements still live in [`../src/recording_cart.py`](../src/recording_cart.py); that README lists which ones are estimates (4i4 foot height, cable diameters, boom clamp).
+
+| Measure | Constant | Default |
+|---|---|---|
+| Caster height, floor to the shoulder under the stem | `CASTER_H` | 100 mm |
+| Ballast blocks, at their largest | `BLOCK`, `BLOCK_CLR` | 158.75 × 50.8 × 38.1 mm, plus 1.5 mm of room all round |
+| Caster stem | `STEM_D`, `STEM_L` | 11, 22 mm |
+| Power strip end tabs, and which face they're flush with | `strip_bracket()` | flush with the back |
+
+The walls absorb a different caster height, so the top stays at 700 mm. With casters shorter than 60 mm, check that the wall tiles still fit the printer.
+
+## Print
+
+1. **`fit_test.stl`, one `key.stl` and one `peg.stl`** (about 1 h), with the same settings as the real parts. The key should wedge firmly with its face within about 1 mm of flush. If it stands proud, raise `KEY_CLR`; if it bottoms out loose, lower it. A change of 0.05 mm moves it about 0.6 mm. The caster stem should push in by hand and hold. If not, change `STEM_CLR`.
+2. Regenerate if you changed anything, then print the rest. The STLs are already in print orientation and need no supports.
+
+| Part | Qty | Settings |
+|---|---|---|
+| `base_*`, `shelf_*`, `top_*` | 4 each | 3 walls, 12% gyroid, deck down |
+| `top_rear_left` | (one of the above) | **30% infill**: the boom clamp squeezes it |
+| `wall_lower_*`, `wall_upper_*` | 4 each | **2 walls**, 12% gyroid, upright, brim |
+| `fit_test` | 1 | 2 walls, 12% gyroid, like the wall tiles |
+| `key` | 63 | 4 walls, 40% infill |
+| `peg` | 46 | 4 walls |
+| `interface_rail_*`, `headphone_hook`, `strip_bracket_*`, `cable_dock` | 1 each | 4 walls, 30% infill |
+
+## Build order
+
+1. Join the base tiles upside down with 8 keys. Push the casters in and turn it over.
+2. Stand the lower walls on their pegs in the base, joining them to each other with the sideways pegs as you go. Key them to the base.
+3. Add the upper walls the same way.
+4. Join the shelf tiles upside down with 8 keys. Lower the shelf from above onto the ledges, over its 4 pegs. It can't go in once the top is on.
+5. Join the top tiles upside down with 8 keys. Slide the 4i4 rails in from the front and lock each with 2 pegs from below. Lower the top on and key it to the walls.
+6. Slide a bracket onto each end of the power strip, then hook both into the back together. The brackets won't go on once they're hanging.
+7. Drop the aluminium blocks into the wells.
+8. Hang the headphone hook, press the cable dock onto its 2 pegs, and slide in the 4i4.
+
+## Limits
+
+- **It's much lighter than the plywood cart**, so a boom arm tips it more easily. Load the ballast, and keep the arm over the cart when you roll it.
+- **The lattice is for holding shape, not for hanging things.** Hang loads only from the solid patches.
+- **Push it, don't lift it by the top.** The keys hold the tiers together, but the casters are only held by their grip rings and can drop out.
+- **Don't sit or stand on it.** It's meant for a laptop and leaning elbows.
+
+## Regenerating
+
+```bash
+pip install manifold3d trimesh numpy matplotlib pyrender
+cd recording_cart/printed/src
+python3 printed_cart.py     # STLs
+python3 check_cart.py       # overlaps, bed fit, pockets, pegs
+python3 render_printed.py   # images and images/cart.glb
+```

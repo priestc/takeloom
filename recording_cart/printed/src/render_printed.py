@@ -1,0 +1,81 @@
+"""Renders the printed cart to ../images/ and exports it as a coloured glTF model.
+
+    pip install manifold3d trimesh numpy matplotlib pyrender
+    python3 render_printed.py
+"""
+import os
+
+import numpy as np
+import trimesh
+
+import printed_cart as pc
+import recording_cart as rc
+from export_glb import Z_UP_TO_Y_UP, _rgba
+from render_cart import CTX as CART_CTX, figure
+
+IMG = os.path.join(pc.HERE, "..", "images")
+BODY = ("#5f7f8c", "#6d8e9b")          # two close shades, so the tile seams show
+ACCENT = "#e07a2c"
+CTX = {**CART_CTX, "ballast": "#d3d7da"}
+
+
+def everything(context=True):
+    out = {}
+    for n, m in pc.tiles().items():
+        out[n] = (m, BODY[(("left" in n) + ("front" in n) + ("upper" in n)) % 2])
+    out.update({n: (m, ACCENT) for n, m in pc.small_in_place().items()})
+    out["keys"] = (pc.keys_in_place(), ACCENT)
+    if context:
+        out.update({n: (m, CTX[n]) for n, m in pc.context().items()})
+    return out
+
+
+def exploded():
+    out = {}
+    lift = {"base": 0, "wall_lower": 90, "shelf": 330, "wall_upper": 220, "top": 420}
+    for n, (m, c) in everything(False).items():
+        group = next((g for g in lift if n.startswith(g)), None)
+        if group:
+            dx = 45 if "right" in n else -45
+            dy = 45 if "rear" in n else -45
+            out[n] = (m.translate([dx, dy, lift[group]]), c)
+    return out
+
+
+def clipped(parts, clip):
+    return {k: (m ^ clip, c) for k, (m, c) in parts.items() if not (m ^ clip).is_empty()}
+
+
+def main():
+    os.makedirs(IMG, exist_ok=True)
+    img = lambda n: os.path.join(IMG, n)
+    all_, W = everything(), rc.W
+    figure(all_, img("cart_front.png"), elev=18, azim=-62)
+    figure(all_, img("cart_back.png"), elev=18, azim=125)
+    figure(exploded(), img("exploded.png"), elev=20, azim=-60, size=(1000, 1200))
+    under = {k: v for k, v in all_.items() if k.startswith(("top", "interface", "scarlett", "keys"))}
+    figure(clipped(under, rc.box(-9, W + 9, -20, W + 9, 580, 720)), img("top_underside.png"), elev=-40, azim=-70, size=(1100, 800))
+    left = {k: v for k, v in all_.items() if k != "laptop"}
+    figure(clipped(left, rc.box(-120, W + 9, 180, W + 60, 440, 900)), img("boom_clamp.png"), elev=12, azim=200)
+    low = {k: v for k, v in all_.items() if k.startswith(("base", "casters", "ballast"))}
+    figure(low, img("ballast.png"), elev=38, azim=-60, size=(1100, 800))
+    lay, x = {}, 0
+    parts = pc.print_parts()
+    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "cable_dock"):
+        m = pc.on_bed(parts[n][0])
+        lay[n] = (m.translate([x, 0, 0]), ACCENT)
+        x += m.bounding_box()[3] + 15
+    figure(lay, img("small_parts.png"), elev=40, azim=-70, size=(1100, 600), zoom=1.3)
+
+    scene = trimesh.Scene()
+    for n, (m, c) in all_.items():
+        t = rc.to_trimesh(m)
+        t.apply_transform(Z_UP_TO_Y_UP)
+        t.visual = trimesh.visual.ColorVisuals(t, face_colors=_rgba(c))
+        group = "gear" if n in CTX else "printed"
+        scene.add_geometry(t, node_name=f"{group}-{n}", geom_name=f"{group}-{n}")
+    scene.export(img("cart.glb"))
+
+
+if __name__ == "__main__":
+    main()

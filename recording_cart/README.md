@@ -1,5 +1,7 @@
 # Recording Cart
 
+> There's also a [fully 3D-printed version](printed/README.md) with no plywood or screws.
+
 A rolling plywood box that carries the laptop at seated desk height, with the Scarlett 4i4 hanging under the top like a drawer. It replaces the wire side table: cables get their own shelf, the power strip moves to the back, and the headphones and laptop cables each get a fixed place.
 
 It's built for function, not looks. It's an open-front box of 18 mm plywood on four locking casters. Four small PETG parts handle the mounting.
