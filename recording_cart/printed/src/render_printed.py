@@ -19,7 +19,7 @@ IMG = os.path.join(pc.HERE, "..", "images")
 FILAMENT = {"green": "#607f42", "brown": "#3a1f14", "oak": "#baa181", "beige": "#efccbf", "black": "#242424", "bone": "#e4dbbf"}
 # Which part is printed in what; the first matching prefix wins. Each colour fits two 1 kg rolls.
 PLAN = (("base", "brown"), ("wall", "green"), ("fit_test", "green"), ("top_front", "oak"), ("top_rear", "beige"),
-        ("shelf", "oak"), ("speaker_rib", "oak"), ("key", "bone"), ("peg", "bone"), ("usb_cradle", "bone"), ("usb_wedge", "bone"), ("", "black"))
+        ("shelf", "oak"), ("speaker_rib", "oak"), ("key", "bone"), ("peg", "bone"), ("usb_cradle", "bone"), ("usb_lid", "bone"), ("", "black"))
 MID_CUT = 160.0        # the speaker picture is cut away here
 CTX = {**CART_CTX, "ballast": "#d3d7da", "speakers": "#26282b", "speaker_drivers": "#8d949a", "usb_plugs": "#c9ccd0", "usb_cables": "#e8e9eb"}
 
@@ -95,13 +95,15 @@ def main():
         figure(clipped(now, rc.box(345, W + 30, 215, 345, 640, 730)), img(name), elev=38, azim=-48, size=(900, 800))
     lay, x = {}, 0
     parts = pc.print_parts()
-    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "usb_rail_right", "usb_cradle_hub", "usb_wedge_hub"):
+    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "usb_track_test", "usb_cradle_hub", "usb_lid_hub"):
         m = pc.on_bed(parts[n][0])
         lay[n] = (m.translate([x, 0, 0]), color(n))
         x += m.bounding_box()[3] + 15
     figure(lay, img("small_parts.png"), elev=40, azim=-70, size=(1100, 600), zoom=1.3)
 
     figure({"plug_gauge": (pc.plug_gauge(), "#8fa7b3")}, img("plug_gauge.png"), elev=62, azim=-90, size=(1100, 420), zoom=2.0)
+
+    figure({"gap_gauge": (pc.gap_gauge(), "#8fa7b3")}, img("gap_gauge.png"), elev=55, azim=-80, size=(1100, 800), zoom=1.2)
 
     scene = trimesh.Scene()
     for n, (m, c) in all_.items():

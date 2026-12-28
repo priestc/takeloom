@@ -51,7 +51,7 @@ def main():
     check(not bad, "no parts overlap " + "; ".join(bad))
 
     # the USB slides: nothing may touch while they move, and pulled back they must clear the laptop's way out
-    fixed = pc.union([m for n, m in {**tiles, **small}.items() if not n.startswith(("usb_cradle", "usb_wedge"))])
+    fixed = pc.union([m for n, m in {**tiles, **small}.items() if not n.startswith(("usb_cradle", "usb_lid"))])
     lift = pc.union([ctx["laptop"].translate([0, 0, dz]) for dz in np.arange(0, 20, 2)])
     for pull in np.linspace(0, pc.USB_TRAVEL, 12):
         mv = pc.union([*pc.usb_slides(pull).values(), pc.usb_gear(pull)["usb_plugs"]])
@@ -61,7 +61,28 @@ def main():
             check(False, f"USB slide at {pull:.0f} mm: {hit:.1f} mm3 into the cart, {lap:.1f} into the laptop")
     out_ = pc.union([*pc.usb_slides(pc.USB_TRAVEL).values(), pc.usb_gear(pc.USB_TRAVEL)["usb_plugs"]])
     check((out_ ^ lift).volume() < 0.1, f"pulled back, the laptop lifts out with {out_.min_gap(lift, 30):.1f} mm to spare")
-    check((pc.union(list(pc.usb_slides(pc.USB_TRAVEL + 0.5).values())) ^ fixed).volume() > 5, "the end block stops the USB cradles")
+    check((pc.union(list(pc.usb_slides(pc.USB_TRAVEL + 0.5).values())) ^ fixed).volume() > 5, "the end of the track stops the USB cradles")
+    # held down: each part, moved the way it could come off, must run into the next one
+    base = tiles["top_rear_right"] + tiles["top_rear_left"]
+    hits = lambda a, b, d: (a.translate(d) ^ b).volume()
+    for pull in (0, pc.USB_TRAVEL):
+        check((pc.usb_gear(pull)["usb_cables"] ^ base).volume() < 1, f"the cables run clear through their tunnels, pulled back {pull:.0f} mm")
+    skin = base.slice(pc.TOP_Z - 0.5)
+    for side, plug in pc.PLUG_SIDE.items():
+        lid_ = pc.usb_place(rc.box(pc.USB_S2 + 1, pc.USB_MOUTH[1] + 2, -9, 9, 0, 999), side).project()
+        check((lid_ - skin).area() < 0.1, f"{plug}: the tabletop is solid over the tunnel")
+        crad, lid, plug_ = pc.usb_cradle(plug), pc.usb_lid(plug), pc.usb_plug(plug).translate(pc.usb_tune(plug))
+        at = lambda x, z=0.0: (pc.usb_place(crad.translate([x, 0, z]), side) ^ base).volume()
+        rub = 0.2 * 1.8 * 12
+        check(min(at(x, 1) for x in (0, pc.USB_TRAVEL)) > 20, f"{plug}: the cradle can't lift off the tabletop")
+        check(max(at(-pc.USB_LOAD, z) for z in range(0, 16)) < 0.01 and max(at(x) for x in np.linspace(-pc.USB_LOAD, 0, 12)) < rub, f"{plug}: the cradle goes in from the laptop recess")
+        check((pc.usb_place(crad.translate([-3, 0, 0]), side) ^ ctx["laptop"]).volume() > 1, f"{plug}: with the laptop in, the cradle can't slide out of its track")
+        check((crad + lid).bounding_box()[5] <= pc.TOP_Z + 1e-6, f"{plug}: cradle and lid are flush with the tabletop")
+        check(hits(lid, crad, [0, 0, 0.6]) > 3 and hits(lid, crad, [0, 0, 0]) < 0.01, f"{plug}: the lid can't lift off")
+        check(max(hits(lid, crad, [-x, 0, 0]) for x in np.linspace(0, 27, 28)) < 3, f"{plug}: the lid slides out toward the laptop")
+        check(hits(plug_, lid, [0, 0, 0.6]) > 3, f"{plug}: the plug can't lift out past the lid")
+        check(hits(plug_, crad, [-0.5, 0, 0]) > 3 and hits(plug_, crad, [0.5, 0, 0]) > 3, f"{plug}: the lip pulls the plug, the back wall pushes it")
+        check(max(hits(plug_, crad, [0, 0, z]) for z in np.linspace(0, 12, 13)) < 0.01, f"{plug}: the plug drops in from above")
 
     pk, ph = pc.all_pockets(), pc.all_peg_holes()
     check((pk ^ ph).volume() < 1, f"peg holes miss key pockets ({(pk ^ ph).volume():.0f} mm3)")
@@ -92,7 +113,7 @@ def main():
         b = pc.on_bed(m).bounding_box()
         fits = all(b[i + 3] <= BED[i] for i in range(3))
         parts = len(m.decompose())
-        want = {"fit_test": 3, "top_rear_left": 2}.get(n, 1)      # the clamp pad's break-out comb
+        want = {"fit_test": 3, "gap_gauge": len(pc.GAP_SIZES), "usb_track_test": 2, "top_rear_left": 2}.get(n, 1)      # the clamp pad's break-out comb
         check(fits and parts == want, f"{n:24s} {b[3]:4.0f} x {b[4]:4.0f} x {b[5]:4.0f}  pieces {parts}  flat overhang {overhangs(m):5.1f} cm2")
     print("ALL OK" if ok else "FAILED")
     return ok

@@ -115,43 +115,47 @@ LAP_U, LAP_V0, LAP_V1 = 148.9, -0.6, 229.7          # outline at its widest
 LAP_LOW = [(-148.6, -0.6), (148.6, -0.6), (148.6, 101), (139.5, 219.5), (-139.5, 219.5), (-148.6, 101)]   # underside
 LAP_H_LOW, LAP_H_HIGH, LAP_H_DECK = 2.7, 9.4, 12.8  # underside, height of the widest outline, keyboard deck
 LAP_CLR = 1.0                       # gap all round
-LAP_DEPTH = 8.0                     # the feet stand this far below the top surface
+LAP_DEPTH = 12.0                    # the feet stand this far below the top surface: deep enough for the USB cradles to be flush with it
 LAP_FLOOR = TOP_Z - LAP_DEPTH
 LAP_GRILLE = (-86.5, 86.5, 47.0, 80.0)              # fan intake in the underside, plus 3 mm
 LAP_SPK_V = (154.0, 200.0)          # the laptop's own speakers fire down along the front of both sides
 LAP_PORTS_V, LAP_PORT_H = (42.8, 83.4), 6.2         # port centres along each side, and their height
-PORT_Y = (LAP_REAR - LAP_PORTS_V[1] - 16, LAP_REAR - LAP_PORTS_V[1] + 16)      # open channels at the front ports
+PORT_Y = (LAP_REAR - LAP_PORTS_V[1] - 16, LAP_REAR - LAP_PORTS_V[1] + 6.4)     # open channels at the front ports; the USB cradles take the room behind
 LAP_PAD = 0.3                       # gap at the locating pads, which stop the laptop shifting under the USB slides
 LAP_SLACK = {"side": 0.42, "rear": 0.60, "front": 2.92}     # how far inside the outline above the real laptop is, at the pads
-EXH_U, EXH_Y, EXH_DEPTH = 130.0, (LAP_REAR - 12, LAP_REAR + 25), 15.0          # trough behind the hinge
+EXH_U, EXH_Y, EXH_DEPTH = 130.0, (LAP_REAR - 12, LAP_REAR + 29), 19.0          # trough behind the hinge
 TOP_SEAM_Y, TOP_PITCH = 222.0, 40.0                 # in front of the USB slides and the fan intake
 TOP_KEYS_Y, TOP_KEYS_X = (50, 165, 300, 370, 440), (50, 175, 305, 430)
 
 # ---------------- USB slides: one at the rear port on each side ----------------
-# Slide frame: s outward from the laptop's side, t across, z up. The left one is turned half a turn.
+# Slide frame: s outward from the laptop's side, t toward the back, z up. The left one is mirrored.
 # Each plug's body, length x width x thickness, and the width of its strain relief. The bodies are
-# measured, the strain reliefs scaled off a photo. The slides swap sides freely.
+# measured, the strain reliefs scaled off a photo.
 PLUGS = {"hub": (19.76, 12.37, 6.43, 6.5),          # Sabrent: 0.778 x 0.487 x 0.253 in
          "charger": (18.62, 10.59, 6.81, 7.9)}      # Ainope, the straight end: 0.733 in up to where the boot tapers x 0.417 x 0.268 in
 PLUG_TAPER = {"charger": [(0.0, 10.6), (2.7, 10.4), (7.0, 8.6), (11.0, 7.9)]}       # boot: (distance behind the body, width), scaled off a photo
 PLUG_SIDE = {1: "hub", -1: "charger"}               # as drawn: hub on the right, charger on the left
-PLUG_MAX = 25.0                     # longest body that fits a cradle
-PLUG_TIP, PLUG_GAP = 6.65, 0.3      # metal tip; gap left between the plug body and the laptop when plugged in
+PLUG_TIP = 6.65                     # metal tip
+PLUG_GAP = {"hub": 1.2, "charger": 1.0}             # between the plug's body and the laptop when plugged in: measured with gap_gauge()
+USB_LIP = {k: round(v - 0.2, 2) for k, v in PLUG_GAP.items()}          # the lip in that gap, which pulls the plug out
 USB_TRAVEL = 11.0
-USB_DY, USB_DZ = 0.0, 0.0           # fine tuning, toward the back / up: only the two small rails change
+PLUG_TUNE = {"hub": (0.0, 0.0), "charger": (0.0, 0.0)}      # if a plug misses its port: mm toward the back, mm up. Only that cradle changes
 USB_Y, USB_Z = LAP_REAR - LAP_PORTS_V[0], LAP_FLOOR + LAP_PORT_H                # port centre
 USB_ZC = USB_Z - 7.0                # underside of the cradle
-USB_ZR = USB_ZC + 3.8               # top of the rail
+USB_ZR = USB_ZC + 3.8               # top of the track
 USB_CLR = 0.3                       # sliding clearance
-USB_PF = USB_ZC - USB_CLR - 3.2     # floor of the pocket the rail sits in
-USB_S0, USB_WALL, USB_END = 2.3, 5.0, 8.0           # cradle front when plugged in, wall behind the plug, rail end block
-USB_HW, USB_RW = 12.5, 20.0         # half widths: cradle body, rail
-USB_S1 = PLUG_GAP + PLUG_MAX + USB_WALL             # cradle back when plugged in
-USB_S2 = USB_S1 + USB_TRAVEL        # where the pulled-back cradle meets the end block
-USB_S3 = USB_S2 + USB_END
-USB_PEG = (USB_S2 + 4.2, 14.0)
-USB_HOLE = (USB_S3 + 3.0, USB_S3 + 27.0, 11.0)      # hole the cable drops through: s range, half width
-WEDGE_T, WEDGE_DRAFT = 4.0, math.tan(math.radians(5))   # thickness level with the cradle's top; it gets thinner going down
+USB_S0, USB_S1 = 1.2, 27.0          # cradle front and back when plugged in
+USB_S2 = USB_S1 + USB_TRAVEL        # where the pulled-back cradle meets the end of the track
+USB_TF, USB_TB, USB_FOOT = 28.6, 10.5, 2.6          # cradle: reach toward the front (the finger hole's side) and the back; the foot is this much wider each way
+USB_FINGER = (3.6, 24.6, 9.6, 26.6) # finger hole: s range, and distance range toward the front
+# The cable's way down inside the table: two quarter circles, each (s where it leaves level, radius). The cable lies
+# on the first, which starts flush with the track's floor; the second is the roof. A whole plug can be threaded through.
+USB_BEND, USB_OVER = (USB_S2 - 4.0, 23.0), (USB_S2 + 5.0, 37.0)
+USB_TUN_HW, USB_TUN_R = 7.0, 3.5    # half width, corner radius
+USB_MOUTH = (USB_BEND[0] + USB_BEND[1], USB_OVER[0] + USB_OVER[1])          # opening in the underside, s range
+USB_ROOF = 1.6                      # tabletop left over the tunnel
+USB_LOAD = 27.0                     # the cradle goes in from the laptop recess, this far in from plugged in
+LID_W, LID_BEVEL = 8.3, 2.0         # sliding lid: half width at the bottom, and how much narrower the top is
 
 # key positions: along the sides (y) and the back (x) at each horizontal seam
 KEYS_SIDE = {"base": (60, 190, 340, 440), "tier": (60, 180, 270, 350, 440), "top": (130, 200, 440)}
@@ -365,10 +369,7 @@ def top():
     # boom clamp pad: 18 mm solid, framed by full-depth ribs
     m = m + box(0, PAD_X + 4, PAD_Y0 - 4, PAD_Y1 + 4, TOP_Z0, TOP_Z)
     m = m - box(-1, PAD_X, PAD_Y0, PAD_Y1, TOP_Z0 - 1, TOP_Z - PAD_T)
-    for x, y in usb_pegs():
-        m = m + rc.cyl_z(x, y, TOP_Z0, TRAY, 14)
-    m = (m - void) ^ _rounded(TOP_Z0, TOP_Z)
-    return m - union([rc.cyl_z(x, y, USB_PF - PEG_DEPTH, 40, PEG_D, 40) for x, y in usb_pegs()])
+    return (m - void + union([usb_place(usb_click(), side) for side in (1, -1)])) ^ _rounded(TOP_Z0, TOP_Z)
 
 
 def _lap_xy(pts):
@@ -401,9 +402,9 @@ def laptop_bay():
     ze = TOP_Z - EXH_DEPTH
     ex = Manifold.extrude(CrossSection.hull_points([(y0, ze), (y1 - EXH_DEPTH, ze), (y1 + 5, zt), (y0, zt)]), 2 * EXH_U)
     voids.append(rc.A_TO_X(ex, [[0, 0, 1], [1, 0, 0], [0, 1, 0]]).translate([LAP_X - EXH_U, 0, 0]))
-    for side in (1, -1):                                              # pockets for the USB rails
-        voids.append(usb_place(box(LAP_CLR, USB_S3 + 0.2, -USB_RW - 0.2, USB_RW + 0.2, USB_PF, zt) + box(0, 2, -USB_RW - 0.2, USB_RW + 0.2, zf, zt) + _usb_tongue(0.3), side))
-        voids.append(usb_place(box(USB_S3 - 1, USB_HOLE[1], -USB_HOLE[2], USB_HOLE[2], USB_ZR - 3.0, zt), side))   # the cable's way to its hole
+    voids.append(box(LAP_X - LAP_U - 1, LAP_X + LAP_U + 1, LAP_REAR - 9, LAP_REAR + 12, zf + 8, zt))      # the open lid's bottom corners
+    for side in (1, -1):
+        voids.append(usb_place(usb_track(zt), side))
     u0, u1, v0, v1 = LAP_GRILLE
     grille = (LAP_X + u0, LAP_X + u1, LAP_REAR - v1, LAP_REAR - v0)
     # a floor under each void, and a wall down to the bed round its edge, so nothing hangs in mid-air
@@ -414,17 +415,17 @@ def laptop_bay():
         shells += [Manifold.extrude(out, TOP_Z - b[2] + DECK).translate([0, 0, b[2] - DECK]),
                    Manifold.extrude(out - out.offset(-2.4, JoinType.Miter), TRAY).translate([0, 0, TOP_Z0])]
     g0, g1, g2, g3 = grille
+    f, m1, hw = USB_BEND[0], USB_MOUTH[1], USB_TUN_HW + 1.8
+    shells += [usb_place(box(f - 2.4, m1 + 6, -hw - 2.4, hw + 2.4, TOP_Z0, TOP_Z), side) for side in (1, -1)]
     shells.append(box(g0 - 2.4, g1 + 2.4, g2 - 2.4, g3 + 2.4, TOP_Z0, LAP_FLOOR))
-    h0, h1, hw = USB_HOLE
-    shells += [usb_place(box(h0 - 2.4, h1 + 2.4, -hw - 2.4, hw + 2.4, TOP_Z0, TOP_Z), side) for side in (1, -1)]
-    return union(shells), union(voids + [box(*grille, TOP_Z0 - 1, TOP_Z)] + [usb_place(box(h0, h1, -hw, hw, TOP_Z0 - 1, zt), side) for side in (1, -1)])
+    return union(shells), union(voids + [box(*grille, TOP_Z0 - 1, TOP_Z)] + [usb_place(usb_tunnel(), side) for side in (1, -1)])
 
 
 def laptop_pads():
     """Where the recess closes in on the laptop: two pads on each side of it, clear of the ports and speakers."""
     at = lambda u0, u1, v0, v1: box(LAP_X + u0, LAP_X + u1, LAP_REAR - v1, LAP_REAR - v0, LAP_FLOOR, TOP_Z)
     return {"side": union([at(s * 142 - 9, s * 142 + 9, a, b) for s in (-1, 1) for a, b in ((9, 17), (118, 128))]),
-            "rear": union([at(s * 135 - 3, s * 135 + 3, -5, 5) for s in (-1, 1)]),
+            "rear": union([at(s * 135 - 3, s * 135 + 3, -5, 5) for s in (-1, 1)]) ^ box(0, W, 0, W, 0, LAP_FLOOR + 8),
             "front": union([at(s * 90 - 5, s * 90 + 5, 212, 235) for s in (-1, 1)])}
 
 
@@ -682,13 +683,8 @@ def rail_in_place(side):
 
 # ---------------- USB slides ----------------
 def usb_place(m, side):
-    """Slide frame -> cart, on the right (1) or left (-1) of the laptop."""
-    return (m if side > 0 else m.rotate([0, 0, 180])).translate([LAP_X + side * LAP_U, USB_Y, 0])
-
-
-def usb_pegs():
-    s, t = USB_PEG
-    return [(LAP_X + side * (LAP_U + s), USB_Y + dt) for side in (1, -1) for dt in (-t, t)]
+    """Slide frame -> cart, on the right (1) or left (-1) of the laptop, which is a mirror image."""
+    return (m if side > 0 else m.mirror([1, 0, 0])).translate([LAP_X + side * LAP_U, USB_Y, 0])
 
 
 def _along_s(pts, s0, s1):
@@ -701,57 +697,124 @@ def _across(pts, hw):
     return rc.A_TO_X(Manifold.extrude(CrossSection.hull_points(pts), 2 * hw), [[1, 0, 0], [0, 0, 1], [0, 1, 0]]).translate([0, -hw, 0])
 
 
-def _usb_tongue(clr):
-    """The rail's nose, which hooks under the recess floor so the inner end can't lift."""
-    e, z = LAP_CLR + 0.2, USB_PF
-    return _across([(e + 1, z), (e - 3 - clr, z), (e - clr, z + 3), (e + 1, z + 3)], USB_RW - 2 + clr)
+def _usb_foot(s0, s1, c=0.0):
+    """The cradle's dovetail foot; with c, the track it runs in."""
+    z, f, b, e = USB_ZC, -USB_TF - c, USB_TB + c, USB_FOOT
+    return _along_s([(f - e, z - min(c, USB_CLR)), (b + e, z - min(c, USB_CLR)), (b + e, USB_ZR - e), (b, USB_ZR), (f, USB_ZR), (f - e, USB_ZR - e)], s0, s1)
 
 
-def usb_rail(dy=0.0):
-    """Dovetail track in a block. Prints standing on its end block."""
-    c, zc, h = USB_CLR, USB_ZC, USB_ZR - USB_ZC
-    m = box(LAP_CLR + 0.2, USB_S3, -USB_RW, USB_RW, USB_PF, USB_ZR - 0.3) + _usb_tongue(0.0)
-    b = USB_HW + h + c * 1.4
-    slot = _along_s([(-b, zc - c), (b, zc - c), (b, zc), (b - h - 1, USB_ZR + 1), (-b + h + 1, USB_ZR + 1), (-b, zc)], -9, USB_S2)
-    k = USB_S0 + 18                    # a low ridge that clicks into the cradle's notch when it's pulled back
-    ridge = _across([(k - 0.9, zc - c - 0.01), (k + 0.9, zc - c - 0.01), (k, zc - c + 0.5)], 6)
-    m = m - (slot - ridge).translate([0, dy, USB_DZ]) - box(USB_S2 - 1, USB_S3 + 1, -6, 6, USB_ZR - 2.8, 999)       # room for the cable
-    return m - union([rc.cyl_z(USB_PEG[0], t, USB_PF - 1, 30, PEG_HOLE, 40) for t in (-USB_PEG[1], USB_PEG[1])])
+def usb_track(zt):
+    """What is cut from the tabletop for one slide: a dovetail track, the pocket above it, and a
+    shallow bay in the laptop recess where the cradle goes in. The laptop covers that bay."""
+    c, e = 0.4, USB_FOOT
+    bay = box(USB_S0 - USB_LOAD - 1.5, LAP_CLR, -USB_TF - e - c, USB_TB + e + c, USB_ZC - USB_CLR, LAP_FLOOR + 1)
+    return union([_usb_foot(0, USB_S2, c), bay, box(0, USB_S2, -USB_TF - c, USB_TB + c, USB_ZR - 0.01, zt)])
+
+
+def usb_tunnel():
+    """The cable's hidden way from the back of the pocket, round a smooth bend and out of the tabletop's underside."""
+    (c0, r0), (c1, r1), hw, rc_ = USB_BEND, USB_OVER, USB_TUN_HW, USB_TUN_R
+    z0, z1 = USB_ZC - USB_CLR - r0, TOP_Z - USB_ROOF - r1            # the circles' centres
+    a = np.linspace(0, np.pi / 2, 49)
+    low = [(c0 + r0 * math.sin(t), z0 + r0 * math.cos(t)) for t in a]
+    high = [(c1 + r1 * math.sin(t), z1 + r1 * math.cos(t)) for t in a]
+    # carried on past both ends, then trimmed, so the rounding below leaves the ends alone
+    side = CrossSection([[(c0 - 30, low[0][1])] + low + [(low[-1][0], TOP_Z0 - 30), (high[-1][0], TOP_Z0 - 30)] + high[::-1] + [(c0 - 30, high[0][1])]])
+    slab = lambda cs, t0, t1: rc.A_TO_X(Manifold.extrude(cs, t1 - t0), [[1, 0, 0], [0, 0, 1], [0, 1, 0]]).translate([0, t0, 0])
+    parts = [slab(side, -hw + rc_, hw - rc_)]
+    q = np.sin(np.linspace(0, np.pi / 2, 25))                       # rounded corners, in thin slices across
+    for u0, u1 in zip(q, q[1:]):
+        cs = side.offset(-rc_ * (1 - math.sqrt(1 - ((u0 + u1) / 2) ** 2)), JoinType.Round, 2, 64)
+        for k in (1, -1):
+            t = sorted((k * (hw - rc_ + rc_ * u0), k * (hw - rc_ + rc_ * u1)))
+            parts.append(slab(cs, t[0] - 0.001, t[1] + 0.001))
+    m = union(parts)
+    m = m ^ box(c0, 200, -50, 50, TOP_Z0 - 1, TOP_Z)
+    # both openings flare, like a trumpet
+    flare = lambda x: 6.0 - math.sqrt(36.0 - (4.2 - x) ** 2)
+    foot = m.slice(TOP_Z0 + 0.01)
+    bell = [Manifold.extrude(foot.offset(flare(x), JoinType.Round, 2, 48), 0.21).translate([0, 0, TOP_Z0 + x - 0.01]) for x in np.arange(0, 4.2, 0.2)]
+    head = m.transform([[0, 1, 0, 0], [0, 0, 1, 0], [1, 0, 0, 0]]).slice(USB_S2 + 0.01)              # the outline (t, z) at the pocket's end wall
+    clip = CrossSection.square([80, TOP_Z - USB_ROOF - USB_ZC + USB_CLR]).translate([-40, USB_ZC - USB_CLR])
+    bell += [rc.A_TO_X(Manifold.extrude(head.offset(flare(x), JoinType.Round, 2, 48) ^ clip, 0.21), [[0, 0, 1], [1, 0, 0], [0, 1, 0]]).translate([USB_S2 + x - 0.01, 0, 0])
+             for x in np.arange(0, 4.2, 0.2)]
+    return (m + union(bell)).simplify(0.03)
+
+
+def usb_click():
+    """A low ridge in the track that clicks into the cradle's notch when it's pulled back."""
+    k, z = USB_S0 + 18, USB_ZC - USB_CLR
+    return _across([(k - 0.9, z - 0.01), (k + 0.9, z - 0.01), (k, z + 0.5)], 6)
+
+
+def usb_track_test():
+    """Two pieces of tabletop with the tracks in them, to try the cradles in before printing the real one."""
+    m = box(LAP_CLR, USB_S2 + 4, -USB_TF - 6, USB_TB + 6, USB_ZC - USB_CLR - 2, USB_ZR + 3) - usb_track(TOP_Z) + usb_click()
+    return m + m.mirror([1, 0, 0]).translate([-6, 0, 0])
+
+
+def usb_tunnel_test():
+    """A slice of tabletop with the tunnel in it, to try threading the plugs."""
+    f, m1, hw = USB_BEND[0], USB_MOUTH[1], USB_TUN_HW + 1.8
+    return box(f - 14, m1 + 4, -hw - 2, hw + 2, TOP_Z0, TOP_Z) - usb_track(TOP_Z + 5) - usb_tunnel()
+
+
+def usb_tune(plug):
+    """PLUG_TUNE in the slide frame."""
+    return [0, *PLUG_TUNE[plug]]
+
+
+def _usb_lid(plug, s0, s1, c=0.0):
+    z, w, b = USB_Z + PLUGS[plug][2] / 2 + 0.1 + PLUG_TUNE[plug][1], LID_W + c, LID_BEVEL
+    return _along_s([(-w, z - c / 3), (w, z - c / 3), (w, TOP_Z - b), (w - b, TOP_Z), (-w + b, TOP_Z), (-w, TOP_Z - b)], s0, s1)
+
+
+def _usb_catch(s, c=0.0):
+    """Where the lid clicks: a ridge on the base, a notch in the lid."""
+    return lambda z: union([_across([(s - 0.8 - c, z - 0.01), (s + 0.8 + c, z - 0.01), (s + c, z + 0.3 + c), (s - c, z + 0.3 + c)], 1.4).translate([0, k * 6.4, 0]) for k in (1, -1)])
 
 
 def usb_cradle(plug):
-    """Plugged-in position. The plug drops in from above against the -t wall; a wedge clamps it from the other side."""
+    """The cradle, plugged in: a block flush with the tabletop. The plug drops in from above behind a thin lip, which
+    pulls it out again; usb_lid slides in over it from the laptop end. The finger hole is on the side facing you."""
     length, width, thick, relief = PLUGS[plug]
-    zc, zr, zt, zp = USB_ZC, USB_ZR, USB_ZR + 9.0, USB_Z - thick / 2
-    h, a, s0, s1, w = zr - zc, USB_HW, USB_S0, USB_S1, width / 2
-    back = PLUG_GAP + length
-    m = _along_s([(-a - h, zc), (a + h, zc), (a, zr), (-a, zr)], s0, s1) + box(s0, s1, -a, a, zr - 0.01, zt)
-    m = m + _along_s([(-a, zt - 1), (a, zt - 1), (a, zt + 7), (a - 3, zt + 10), (-a + 3, zt + 10), (-a, zt + 7)], s1 - USB_WALL, s1)    # finger grip
-    m = m - box(-1, back, -w, w, zp, 999)                                          # the plug
-    tb = WEDGE_T - (zt - zp) * WEDGE_DRAFT
-    m = m - _along_s([(w - 1, zp), (w + tb, zp), (w + WEDGE_T, zt), (w + WEDGE_T, zt + 1), (w - 1, zt + 1)], s0 + 2.5, back)    # the wedge
-    m = m - box(back - 1, s1 + 1, -relief / 2, relief / 2, USB_Z - relief / 2, 999)
+    s0, s1, zp, w, r, tune = USB_S0, USB_S1, USB_Z - thick / 2, width / 2 + 0.12, relief / 2 + 0.15, usb_tune(plug)
+    back, front = PLUG_GAP[plug] + length + 0.15, PLUG_GAP[plug] - USB_LIP[plug]
+    m = _usb_foot(s0, s1) + box(s0, s1, -USB_TF, USB_TB, USB_ZR - 0.01, TOP_Z)
+    m = m + _across([(s0 + 1, USB_ZC + 0.6), (s0, USB_ZC + 0.6), (front, USB_ZC + 0.6 + s0 - front), (front, USB_Z + 1.2), (s0 + 1, USB_Z + 1.2)], 6.2).translate(tune)     # the lip
+    hollow = [box(PLUG_GAP[plug], back, -w, w, zp, 999), box(-1, PLUG_GAP[plug] + 0.1, -4.35, 4.35, USB_Z - 1.4, 999), box(back - 1, s1 + 1, -r, r, USB_Z - r, 999)]
     taper = PLUG_TAPER.get(plug, [])           # the boot seats in a matching taper, which does the pushing
     for (d0, w0), (d1, w1) in zip(taper, taper[1:]):
-        m = m - Manifold.extrude(CrossSection.hull_points([(back + d0 - 0.01, -w0 / 2), (back + d0 - 0.01, w0 / 2), (back + d1, w1 / 2), (back + d1, -w1 / 2)]), 99).translate([0, 0, USB_Z - relief / 2])
+        w0, w1 = w0 / 2, w1 / 2
+        hollow.append(Manifold.extrude(CrossSection.hull_points([(back + d0 - 0.01, -w0), (back + d0 - 0.01, w0), (back + d1, w1), (back + d1, -w1)]), 99).translate([0, 0, USB_Z - r]))
+    m = m - union(hollow).translate(tune) - _usb_lid(plug, -1, s1 - 1.5, 0.15)
+    m = m + (_usb_catch(s1 - 4)(_usb_lid(plug, 0, 1, 0.15).bounding_box()[2]) - union(hollow).translate(tune))
+    f0, f1, f2, f3 = USB_FINGER
+    hole_ = CrossSection.square([f1 - f0, f3 - f2]).translate([f0, -f3]).offset(-6, JoinType.Miter).offset(6, JoinType.Round, 2, 48)
+    m = m - Manifold.extrude(hole_, 99).translate([0, 0, USB_ZC + 1.6])
     k = s0 + 18
-    notch = lambda c, r: _across([(c - r, zc - 0.01), (c + r, zc - 0.01), (c + r - 0.6, zc + 0.6), (c - r + 0.6, zc + 0.6)], 99)
+    notch = lambda c, r: _across([(c - r, USB_ZC - 0.01), (c + r, USB_ZC - 0.01), (c + r - 0.6, USB_ZC + 0.6), (c - r + 0.6, USB_ZC + 0.6)], 7)
     return m - notch(k - USB_TRAVEL, 1.1) - notch(k - 3.2, 5.6)
 
 
-def usb_wedge(plug):
-    """Seated. Stands 4 mm proud so it can be pulled out again."""
-    length, width, thick, _ = PLUGS[plug]
-    zt, zp, w = USB_ZR + 9.0, USB_Z - thick / 2, width / 2
-    z0, t = zp + 0.8, lambda z: WEDGE_T - (zt - z) * WEDGE_DRAFT
-    return _along_s([(w, z0), (w + t(z0), z0), (w + t(zt + 4), zt + 4), (w, zt + 4)], USB_S0 + 2.8, PLUG_GAP + length - 0.3)
+def usb_lid(plug):
+    """A flat cover with bevelled edges that slides in over the plug, flush with the top, and clicks."""
+    length, _, _, relief = PLUGS[plug]
+    s0, s1, r = USB_S0, USB_S1 - 1.6, relief / 2 + 0.2
+    m = _usb_lid(plug, s0, s1)
+    z = m.bounding_box()[2]
+    m = m - _along_s([(-r, z - 1), (r, z - 1), (r, USB_Z + r), (-r, USB_Z + r)], PLUG_GAP[plug] + length - 0.3, 99).translate(usb_tune(plug)) - _usb_catch(USB_S1 - 4, 0.15)(z)
+    return m - union([_across([(c - 0.7, TOP_Z + 0.01), (c + 0.7, TOP_Z + 0.01), (c, TOP_Z - 0.7)], 4) for c in (4.5, 6.5, 8.5)])        # grip for a fingertip
 
 
 def usb_plug(plug):
     length, width, thick, relief = PLUGS[plug]
-    zp, w, back = USB_Z - thick / 2, width / 2, PLUG_GAP + length
+    zp, w, back = USB_Z - thick / 2, width / 2, PLUG_GAP[plug] + length
     boot = Manifold.cylinder(5.5 if plug == "hub" else 13.5, relief / 2 - 0.3, relief / 2 - 0.6, 32).rotate([0, 90, 0]).translate([back - 0.01, 0, USB_Z])
-    return boot + box(PLUG_GAP, back, -w, w, zp, zp + thick) + box(PLUG_GAP - PLUG_TIP, PLUG_GAP + 1, -4.1, 4.1, USB_Z - 1.2, USB_Z + 1.2)
+    taper = PLUG_TAPER.get(plug, [])
+    for (d0, w0), (d1, w1) in zip(taper, taper[1:]):
+        boot = boot + Manifold.extrude(CrossSection.hull_points([(back + d0 - 0.01, -w0 / 2), (back + d0 - 0.01, w0 / 2), (back + d1, w1 / 2), (back + d1, -w1 / 2)]), thick - 0.4).translate([0, 0, zp + 0.2])
+    return boot + box(PLUG_GAP[plug], back, -w, w, zp, zp + thick) + box(PLUG_GAP[plug] - PLUG_TIP, PLUG_GAP[plug] + 1, -4.1, 4.1, USB_Z - 1.2, USB_Z + 1.2)
 
 
 def _text(txt, size, x, y):
@@ -780,11 +843,28 @@ def plug_gauge():
     return m
 
 
+GAP_SIZES = [round(0.4 + 0.2 * i, 1) for i in range(9)]
+
+
+def gap_gauge():
+    """Forks of known thickness that straddle a USB-C plug's metal tip, to find how thick a lip fits between the
+    plug's body and the laptop. The thin end is the shape of that lip; the thick handle hangs below the laptop."""
+    out = []
+    for i, t in enumerate(GAP_SIZES):
+        m = box(-6.2, 6.2, 0, 16, 0, t) - box(-4.35, 4.35, 13.3, 17, -1, 9)          # the tip is 8.25 x 2.4 mm
+        m = m + box(-6.2, 6.2, -16, 3, 0, 2.4) + Manifold.extrude(_text(f"{t:.1f}", 6.5, 0, -6.5), 0.8).translate([0, 0, 2.2])
+        out.append(m.translate([16 * (i % 5), -38 * (i // 5), 0]))
+    return union(out)
+
+
 def usb_cable(side, pull=0.0):
     """Straight out of the cradle and down its hole."""
-    r, h = 2.5, sum(USB_HOLE[:2]) / 2
-    a = PLUG_GAP + PLUGS[PLUG_SIDE[side]][0] + (5.5 if side > 0 else 13.5) + pull + r + 0.05
-    pts = [(LAP_X + side * (LAP_U + s), USB_Y, z) for s, z in ((a, USB_Z), (max(a + 1, h - 12), USB_Z), (h - 1, USB_Z - 4), (h, USB_Z - 14), (h, 640))]
+    r, (c0, r0) = 2.5, USB_BEND
+    a = PLUG_GAP[PLUG_SIDE[side]] + PLUGS[PLUG_SIDE[side]][0] + (5.5 if side > 0 else 13.5) + pull + r + 0.05
+    x = max(a, c0 + 2)
+    R = min(29.0, USB_MOUTH[1] - 7.0 - x)                            # a circle between the bend and the roof
+    pts = [(a, USB_Z)] + [(x + R * math.sin(t), USB_Z - R + R * math.cos(t)) for t in np.linspace(0, math.pi / 2, 12)]
+    pts = [(LAP_X + side * (LAP_U + s), USB_Y, z) for s, z in pts + [(x + R, 640)]]
     for _ in range(3):                 # round the corners off
         pts = [pts[0]] + [tuple(a[i] * (1 - f) + b[i] * f for i in range(3)) for a, b in zip(pts, pts[1:]) for f in (0.25, 0.75)] + [pts[-1]]
     ball = [Manifold.sphere(r, 16).translate(p) for p in pts]
@@ -792,16 +872,17 @@ def usb_cable(side, pull=0.0):
 
 
 def usb_slides(pull=0.0):
-    """Cradles and wedges on the cart, pulled back by `pull` mm (USB_TRAVEL = unplugged)."""
+    """Cradles and lids on the cart, pulled back by `pull` mm (USB_TRAVEL = unplugged)."""
     out = {}
     for name, side in (("right", 1), ("left", -1)):
-        for n, m in (("cradle", usb_cradle(PLUG_SIDE[side])), ("wedge", usb_wedge(PLUG_SIDE[side]))):
-            out[f"usb_{n}_{name}"] = usb_place(m.translate([pull, side * USB_DY, USB_DZ]), side)
+        p = PLUG_SIDE[side]
+        out[f"usb_cradle_{name}"] = usb_place(usb_cradle(p).translate([pull, 0, 0]), side)
+        out[f"usb_lid_{name}"] = usb_place(usb_lid(p).translate([pull, 0, 0]), side)
     return out
 
 
 def usb_gear(pull=0.0):
-    return {"usb_plugs": union([usb_place(usb_plug(PLUG_SIDE[side]).translate([pull, side * USB_DY, USB_DZ]), side) for side in (1, -1)]),
+    return {"usb_plugs": union([usb_place(usb_plug(p).translate(usb_tune(p)).translate([pull, 0, 0]), side) for side, p in PLUG_SIDE.items()]),
             "usb_cables": union([usb_cable(side, pull) for side in (1, -1)])}
 
 
@@ -878,7 +959,7 @@ def tiles():
 def small_in_place():
     pegs = all_peg_holes()
     return {**{n: m - pegs for n, m in speaker_ribs().items()}, "interface_rail_right": rail_in_place(1), "interface_rail_left": rail_in_place(-1),
-            "headphone_hook": hook_in_place(), "usb_rail_right": usb_place(usb_rail(USB_DY), 1), "usb_rail_left": usb_place(usb_rail(-USB_DY), -1), **usb_slides(),
+            "headphone_hook": hook_in_place(), **usb_slides(),
             "strip_bracket_left": bracket_in_place(-1), "strip_bracket_right": bracket_in_place(1)}
 
 
@@ -889,7 +970,7 @@ def keys_in_place():
 
 
 def peg_count():
-    return len(all_peg_holes().decompose()) + 2 * len(RAIL_PEGS) + len(usb_pegs())          # + 4i4 rails, USB rails
+    return len(all_peg_holes().decompose()) + 2 * len(RAIL_PEGS)          # + 4i4 rails
 
 
 def fit_test():
@@ -924,11 +1005,14 @@ def print_parts():
     out["interface_rail_right"] = (rail(), 1)
     out["interface_rail_left"] = (rail().mirror([1, 0, 0]), 1)
     out["headphone_hook"] = (headphone_hook(), 1)
-    out["usb_rail_right"], out["usb_rail_left"] = [(usb_rail(d).rotate([0, 90, 0]), 1) for d in (USB_DY, -USB_DY)]     # standing on the end block
     for p in PLUGS:
-        out[f"usb_cradle_{p}"] = (usb_cradle(p), 1)
-        out[f"usb_wedge_{p}"] = (usb_wedge(p).rotate([90, 0, 0]), 1)                # on its flat side
+        side = next(k for k, v in PLUG_SIDE.items() if v == p)
+        out[f"usb_cradle_{p}"] = (usb_cradle(p) if side > 0 else usb_cradle(p).mirror([1, 0, 0]), 1)
+        out[f"usb_lid_{p}"] = (usb_lid(p).rotate([180, 0, 0]), 1)
     out["plug_gauge"] = (plug_gauge(), 1)
+    out["gap_gauge"] = (gap_gauge(), 1)
+    out["usb_tunnel_test"] = (usb_tunnel_test(), 1)
+    out["usb_track_test"] = (usb_track_test(), 1)
     out["strip_bracket_left"] = (strip_bracket(), 1)
     out["strip_bracket_right"] = (strip_bracket().mirror([1, 0, 0]), 1)
     out["key"] = (key().rotate([180, 0, 0]), len(key_places()))
