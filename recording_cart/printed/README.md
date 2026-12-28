@@ -33,9 +33,9 @@ Calculated with the laptop, gear and speakers on board, but without the boom arm
 
 | Blocks | Total weight | Centre of gravity | To tip it left | To tip it backward |
 |---|---|---|---|---|
-| 0 | 17.4 kg | 400 mm up | 3.5 kg at 1 m | 2.7 kg at 1 m |
-| 3 | 19.9 kg | 365 mm up | 4.1 kg at 1 m | 3.4 kg at 1 m |
-| 8 | 24.0 kg | 322 mm up | 4.8 kg at 1 m | 4.0 kg at 1 m |
+| 0 | 17.4 kg | 401 mm up | 3.5 kg at 1 m | 2.5 kg at 1 m |
+| 3 | 19.9 kg | 366 mm up | 4.1 kg at 1 m | 3.3 kg at 1 m |
+| 8 | 24.1 kg | 324 mm up | 4.8 kg at 1 m | 3.8 kg at 1 m |
 
 This assumes solid aluminium at 0.83 kg a block. Weigh yours: castings with bubbles in them are lighter. The speakers are counted as 6.34 kg for the pair; sources disagree on whether that is the pair or each one, and heavier speakers only make it steadier. "At 1 m" is measured out from the casters on that side.
 
@@ -43,14 +43,29 @@ This assumes solid aluminium at 0.83 kg a block. Weigh yours: castings with bubb
 
 ![The top with its laptop recess](images/laptop_bay.png)
 
-The top is shaped for a **Framework Laptop 13**, using the numbers in [Framework's own CAD](https://github.com/FrameworkComputer/Framework-Laptop-13) (CC BY 4.0). The laptop's feet stand 8 mm below the surface, with 1 mm of room around the edge.
+The top is shaped for a **Framework Laptop 13**, using the numbers in [Framework's own CAD](https://github.com/FrameworkComputer/Framework-Laptop-13) (CC BY 4.0). The laptop is centred left to right, and 27 mm forward of centre front to back: the left USB slide has to stay in front of the boom clamp. Its feet stand 8 mm below the surface, with about 1 mm of room around the edge. Small pads on all four sides close that to 0.3 mm against the CAD, so the laptop always lands in the same place for the USB slides.
 
 - **Fan intake.** A 173 × 33 mm opening goes right through the top under the intake grille, so the fan draws cool air from the bay below.
 - **Exhaust.** The hot air leaves through the hinge gap. A 15 mm deep trough behind it ramps the air up and back. It has a solid floor on purpose: a hole there would feed hot air back to the intake.
 - **Laptop speakers.** Ramps at the front of both sides let the sound out.
-- **Ports.** Channels on both sides leave room for plugs. The cable dock's slots are 40.6 mm apart, to line up with both right-hand ports.
+- **Ports.** The rear port on each side has a USB slide, below. Open channels leave room for ordinary plugs in the front ports.
 
 The 13 Pro and the 16 have different undersides and won't match. The CAD is of the standard 13.
+
+## USB slides
+
+| Plugged in | Pulled back |
+|---|---|
+| ![Slide pushed in](images/usb_in.png) | ![Slide pulled back](images/usb_out.png) |
+
+Each rear USB-C port has a cradle on a short rail that holds the cable's plug at port height. Push the cradle in to plug in; pull it back 11 mm to unplug. Pulled back, it clicks into a notch, and the laptop lifts out with 4.7 mm to spare.
+
+- **One cradle per cable.** `usb_cradle_hub` is for the black hub cable and `usb_cradle_charger` for the straight end of the grey charging cable, with a wider exit for its ribbed boot. The 90° end goes to the charger. Either cradle fits either side.
+- **Loading a cable.** Drop the plug into the cradle from above, then press the wedge in beside it. The wall behind the plug does the pushing, and the wedge's grip does the pulling. If a plug ever slips, a dab of hot glue under it fixes that.
+- **Cable routes.** Each cable drops through a 24 × 22 mm hole just beside its rail, into the cable bay. Both sides are the same. The plywood cart's desk grommet is gone.
+- **Lining up.** The rail is a separate small part held by 2 pegs. If a plug is slightly off, change `USB_DY` (toward the back) or `USB_DZ` (up), and reprint only the rails, about an hour each. Pull the pegs and tilt the outer end up to remove one.
+- **Try it gently first.** Watch the plug meet the port before pushing. Forcing a misaligned plug can damage it.
+- The grip and alignment are untested. A USB-C plug takes [5 to 20 N to push in and 8 to 20 N to pull out](https://mouser.com/pdfdocs/MolexUSBType-C.pdf).
 
 ## Speakers
 
@@ -70,28 +85,29 @@ Sliced in Bambu Studio for the H2D: 0.20 mm layers, no supports, with the walls 
 
 | | |
 |---|---|
-| Filament | about 6.8 kg PETG. The walls are 1.7 kg of it |
-| Print time, Generic PETG profile | about 229 h |
-| Print time, Bambu PETG HF profile | about 201 h |
-| Longest single prints | the front top tiles and `top_rear_left`, about 17 h each with Generic PETG |
+| Filament | about 6.9 kg PETG. The walls are 1.7 kg of it |
+| Print time, Generic PETG profile | about 235 h |
+| Print time, Bambu PETG HF profile | about 207 h |
+| Longest single print | `top_rear_left`, about 23 h with Generic PETG |
 
 ## Colours
 
-Planned around SUNLU's PETG refill 4-pack (beige, coffee brown, olive green and oak, 1 kg each) plus part rolls of black and bone white. **One pack is not enough:** three of the colours need two rolls.
+Planned around SUNLU's PETG refill 4-pack (beige, coffee brown, olive green and oak, 1 kg each) plus part rolls of black and bone white. **One pack is not enough:** brown, oak, green and beige each need two rolls, so buy two packs.
 
 | Filament | Parts | Needs | Rolls |
 |---|---|---|---|
 | Coffee brown | base | 1.92 kg | 2, with little to spare |
-| Oak | front top tiles, shelf, speaker ribs | 1.74 kg | 2 |
+| Oak | front top tiles, shelf, speaker ribs | 1.50 kg | 2 |
 | Olive green | walls | 1.70 kg | 2 |
-| Beige | rear top tiles | 0.92 kg | 1 |
-| Bone white | keys and pegs | 0.29 kg | part roll |
-| Black | 4i4 rails, headphone hook, strip brackets, cable dock | 0.26 kg | part roll |
+| Beige | rear top tiles | 1.21 kg | 2 |
+| Bone white | keys, pegs, USB cradles and wedges | 0.31 kg | part roll |
+| Black | 4i4 rails, headphone hook, strip brackets, USB rails | 0.26 kg | part roll |
 
 - The base prints at 8% infill so that it fits two brown rolls: two tiles, about 960 g, per roll. Don't use brown for test prints.
 - The top is two colours because all four tiles together need 2.1 kg.
-- Check that the part rolls are PETG too. The keys are under constant load, so PLA would creep. If either roll is short, use green or beige.
-- The render colours are sampled from the shop photos. Black and bone white are guesses.
+- The bone white roll is PETG and, judged from a photo, more than half full, so it has plenty. Check that the black label says PETG too.
+- Don't use PLA for any part of the finished cart: it creeps under constant load. It's fine for trial prints of the USB cradle and wedge.
+- The render colours are sampled from the shop photos. Bone white is from a photo of the actual spool, corrected for its warm light. Black is a guess.
 
 ## Buy
 
@@ -110,8 +126,13 @@ Constants are at the top of [`src/printed_cart.py`](src/printed_cart.py). The ge
 | Ballast blocks, at their largest | `BLOCK`, `BLOCK_CLR` | 158.75 × 50.8 × 38.1 mm, plus 1.5 mm of room all round |
 | Speaker cabinet, without its feet | `SPK_W`, `SPK_H`, `SPK_D` | 155.6 × 222.3 × 184.2 mm, measured (6⅛ × 8¾ × 7¼ in) |
 | Speaker tilt, a matter of taste | `SPK_TILT` | 30° |
+| USB-C plug bodies: width and thickness with calipers or the plug gauge below | `PLUGS` | hub (Sabrent) 19.76 × 12.37 × 6.43 mm, charger (Ainope) 18.62 × 10.59 × 6.81 mm, both measured |
 | Caster stem | `STEM_D`, `STEM_L` | 11, 22 mm |
 | Power strip end tabs, and which face they're flush with | `strip_bracket()` | flush with the back |
+
+![Plug gauge](images/plug_gauge.png)
+
+**Plug gauge.** Print `plug_gauge.stl` (PLA is fine). The smallest slot a plug's body slides into is its size: use the W edge for the width and the T edge for the thickness. A cradle has to match within about 0.25 mm for the plug to line up with the port.
 
 The walls absorb a different caster height, so the top stays at 700 mm. With casters shorter than 60 mm, check that the wall tiles still fit the printer.
 
@@ -124,16 +145,18 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 |---|---|---|
 | `base_*` | 4 | 3 walls, 8% gyroid, deck down |
 | `shelf_*` | 4 | 3 walls, 12% gyroid, deck down |
-| `top_front_*` | 2 | 3 walls, 12% gyroid, **deck up**: the deck bridges 38 mm between ribs |
-| `top_rear_*` | 2 | 3 walls, 12% gyroid, deck down |
-| `top_rear_left` | (one of the above) | **30% infill**: the boom clamp squeezes it |
+| `top_*` | 4 | 3 walls, 12% gyroid, **deck up**: the deck bridges 38 mm between ribs |
+| `top_rear_left` | (one of the above) | **30% infill**: the boom clamp squeezes it. A thin comb is printed in with it to hold up the clamp pad; pull it out from below afterwards |
 | `wall_lower_*`, `wall_upper_*` | 4 each | **2 walls**, 12% gyroid, upright, brim |
 | `wall_upper_back` | 1 | same as the other walls, diagonal on the bed |
 | `speaker_rib_*` | 3 | 3 walls, 12% gyroid, on their sides |
 | `fit_test` | 1 | 2 walls, 12% gyroid, like the wall tiles |
 | `key` | 61 | 4 walls, 40% infill |
-| `peg` | 51 | 4 walls |
-| `interface_rail_*`, `headphone_hook`, `strip_bracket_*`, `cable_dock` | 1 each | 4 walls, 30% infill |
+| `peg` | 53 | 4 walls |
+| `interface_rail_*`, `headphone_hook`, `strip_bracket_*` | 1 each | 4 walls, 30% infill |
+| `usb_rail_*` | 1 each | 4 walls, 30% infill, standing on end, brim |
+| `usb_cradle_*`, `usb_wedge_*` | 1 each | 4 walls, 40% infill |
+| `plug_gauge` | 1 | any |
 
 ## Build order
 
@@ -145,7 +168,8 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 6. Slide a bracket onto each end of the power strip, then hook both into the back together. The brackets won't go on once they're hanging.
 7. Drop the aluminium blocks into the wells.
 8. Slide the speakers in from the back, one at a time.
-9. Hang the headphone hook, press the cable dock onto its 2 pegs, and slide in the 4i4.
+9. Hang the headphone hook, and slide in the 4i4.
+10. Slide a cradle into each USB rail from the laptop end. Hook the rail's nose under the recess floor, lower the outer end and press in its 2 pegs. Then load the cables.
 
 ## Limits
 

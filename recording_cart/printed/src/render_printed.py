@@ -15,13 +15,13 @@ from render_cart import CTX as CART_CTX, figure as _figure
 
 IMG = os.path.join(pc.HERE, "..", "images")
 # The filaments: SUNLU PETG 4-pack, plus part rolls of black and bone white. Colours are
-# sampled from the shop photos (black and bone white are guesses), not from printed parts.
-FILAMENT = {"green": "#607f42", "brown": "#3a1f14", "oak": "#baa181", "beige": "#efccbf", "black": "#242424", "bone": "#eee6d2"}
+# sampled from the shop photos, bone white from a photo of the spool; black is a guess.
+FILAMENT = {"green": "#607f42", "brown": "#3a1f14", "oak": "#baa181", "beige": "#efccbf", "black": "#242424", "bone": "#e4dbbf"}
 # Which part is printed in what; the first matching prefix wins. Each colour fits two 1 kg rolls.
 PLAN = (("base", "brown"), ("wall", "green"), ("fit_test", "green"), ("top_front", "oak"), ("top_rear", "beige"),
-        ("shelf", "oak"), ("speaker_rib", "oak"), ("key", "bone"), ("peg", "bone"), ("", "black"))
+        ("shelf", "oak"), ("speaker_rib", "oak"), ("key", "bone"), ("peg", "bone"), ("usb_cradle", "bone"), ("usb_wedge", "bone"), ("", "black"))
 MID_CUT = 160.0        # the speaker picture is cut away here
-CTX = {**CART_CTX, "ballast": "#d3d7da", "speakers": "#26282b", "speaker_drivers": "#8d949a"}
+CTX = {**CART_CTX, "ballast": "#d3d7da", "speakers": "#26282b", "speaker_drivers": "#8d949a", "usb_plugs": "#c9ccd0", "usb_cables": "#e8e9eb"}
 
 
 def color(part):
@@ -83,15 +83,25 @@ def main():
     figure(low, img("ballast.png"), elev=38, azim=-60, size=(1100, 800))
     bay = {k: v for k, v in all_.items() if k.startswith(("base", "casters", "ballast", "wall_lower", "speaker"))}
     figure(clipped(bay, rc.box(MID_CUT, W + 60, -20, W + 60, 0, 600)), img("speakers.png"), elev=16, azim=205, size=(1100, 900))
-    bare = {k: v for k, v in all_.items() if k.startswith(("top", "cable_dock"))}
+    bare = {k: v for k, v in all_.items() if k.startswith(("top", "usb"))}
     figure(bare, img("laptop_bay.png"), elev=42, azim=-70, size=(1200, 850))
+    # the right-hand USB slide, plugged in and pulled back, with the lid left off the laptop
+    near = {k: v for k, v in bare.items() if k.startswith(("top", "key")) or "right" in k}
+    base = pc.laptop() ^ rc.box(0, W, 0, W, 0, pc.LAP_FLOOR + pc.LAP_H_DECK)
+    for name, pull in (("usb_in.png", 0.0), ("usb_out.png", pc.USB_TRAVEL)):
+        now = {**near, "laptop": (base, CTX["laptop"])}
+        now.update({n: (m, FILAMENT["bone"]) for n, m in pc.usb_slides(pull).items() if "right" in n})
+        now.update({n: (m, CTX[n]) for n, m in pc.usb_gear(pull).items()})
+        figure(clipped(now, rc.box(345, W + 30, 215, 345, 640, 730)), img(name), elev=38, azim=-48, size=(900, 800))
     lay, x = {}, 0
     parts = pc.print_parts()
-    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "cable_dock"):
+    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "usb_rail_right", "usb_cradle_hub", "usb_wedge_hub"):
         m = pc.on_bed(parts[n][0])
         lay[n] = (m.translate([x, 0, 0]), color(n))
         x += m.bounding_box()[3] + 15
     figure(lay, img("small_parts.png"), elev=40, azim=-70, size=(1100, 600), zoom=1.3)
+
+    figure({"plug_gauge": (pc.plug_gauge(), "#8fa7b3")}, img("plug_gauge.png"), elev=62, azim=-90, size=(1100, 420), zoom=2.0)
 
     scene = trimesh.Scene()
     for n, (m, c) in all_.items():
