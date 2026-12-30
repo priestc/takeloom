@@ -95,7 +95,7 @@ def main():
         figure(clipped(now, rc.box(345, W + 30, 215, 345, 640, 730)), img(name), elev=38, azim=-48, size=(900, 800))
     lay, x = {}, 0
     parts = pc.print_parts()
-    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "usb_track_test", "usb_cradle_hub", "usb_lid_hub"):
+    for n in ("fit_test", "key", "peg", "interface_rail_right", "headphone_hook", "strip_bracket_left", "usb_test_table", "usb_cradle_hub", "usb_lid"):
         m = pc.on_bed(parts[n][0])
         lay[n] = (m.translate([x, 0, 0]), color(n))
         x += m.bounding_box()[3] + 15

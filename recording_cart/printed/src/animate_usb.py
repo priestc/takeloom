@@ -3,6 +3,7 @@
     pip install manifold3d trimesh numpy matplotlib pyrender pillow      (and ffmpeg on the path)
     python3 animate_usb.py                 # the whole film
     python3 animate_usb.py still 2 4.5     # one frame of scene 2 at 4.5 s, to usb_still.png
+    python3 animate_usb.py steps           # the test parts step by step: ../images/usb_test_steps.png
 """
 import functools
 import os
@@ -41,7 +42,7 @@ def solids():
     near = box(-42, 88, -58, 36, 672, 740)
     top = local(pc.top()) ^ near
     lap = local(pc.laptop() ^ box(0, rc.W, 0, rc.W, 0, pc.LAP_FLOOR + pc.LAP_H_DECK)) ^ near
-    return {"top": top, "lap": lap, "base": pc.usb_cradle(PLUG), "lid": pc.usb_lid(PLUG), "plug": pc.usb_plug(PLUG)}
+    return {"top": top, "lap": lap, "base": pc.usb_cradle(PLUG), "lid": pc.usb_lid(), "plug": pc.usb_plug(PLUG)}
 
 
 @functools.lru_cache(400)
@@ -80,20 +81,24 @@ def cut(parts, clip, keep=()):
 
 
 # Each scene: (seconds, function of time -> parts, camera (elev, azim, centre, radius), title, caption)
+def turned(parts, deg):
+    """Rolled over about the plug, by hand."""
+    return {k: (m.translate([0, 0, -694]).rotate([deg, 0, 0]).translate([0, 0, 694]), c) for k, (m, c) in parts.items()}
+
+
 def scene_cradle(t):
     s = solids()
-    drop, off = 26 * (1 - ease(t, 0.8, 2.6)), 34 * (1 - ease(t, 3.6, 5.6))
-    parts = {"base": (s["base"], BASE), "plug": (s["plug"].translate([0, 0, drop]), PLUG_C), "cable": (stub().translate([0, 0, drop]), CABLE_C)}
+    drop, off = 26 * (1 - ease(t, 0.8, 2.6)), 34 * (1 - ease(t, 3.6, 5.2))
+    parts = {"base": (s["base"], BASE), "plug": (s["plug"].translate([0, 0, -drop]), PLUG_C), "cable": (stub().translate([0, 0, -drop]), CABLE_C)}
     if t > 3.0:
         parts["lid"] = (s["lid"].translate([-off, 0, 0]), LID)
-    cap = "The plug drops into a pocket shaped to its body." if t < 3.2 else "The lid slides in over it from the laptop end, and clicks."
-    cam = (38, -128, (12, -6, 696), 36)
-    if t > 6.6:
-        k = ease(t, 6.6, 8.2)
-        cap = "Cut open: a thin lip in front of the plug pulls it out. The wall behind pushes it in."
-        parts = cut(parts, box(-20, 99, -40 + 42.5 * k, 40, 600, 800))
-        cam = (38 - 18 * k, -128 + 40 * k, (12, -6 + 6 * k, 696), 36 - 13 * k)
-    return parts, cam, "1. The cradle is a block with a sliding lid", cap
+    cap = "Upside down: press the plug in. The opening at the back squeezes its soft boot." if t < 3.2 else "The lid slides in over it from the laptop end, and clicks." if t < 5.5 else "Turn it over. The finger hole is right over the plug, so you push in line with it."
+    cam, k = (38, -128, (12, 0, 694), 32), ease(t, 8.4, 10.0)
+    if k > 0:
+        cap = "Cut open: the thin wall in front of the plug pulls it out. The pocket behind it pushes it in."
+        parts = cut(parts, box(-20, 99, -40 + 40 * k, 40, 600, 800))
+        cam = (38 - 18 * k, -128 + 40 * k, (12, 0, 694), 32 - 10 * k)
+    return turned(parts, 180 * (1 - ease(t, 5.6, 7.0))), cam, "1. The cradle is a block with a lid underneath", cap
 
 
 def scene_track(t):
@@ -105,7 +110,7 @@ def scene_track(t):
     if 3.4 < t < 6.3:
         parts["arrow"] = (arrow([x + 6, 4, 706], "+s", 16), ARROW)
     cap = ("The track is cut into the tabletop itself. There is no separate rail." if t < 1.8 else
-           "With the laptop out, the cradle drops in at the end of the track..." if t < 3.8 else
+           "With the laptop out, the cradle goes in at the end of the track..." if t < 3.8 else
            "...and slides into it. The laptop then blocks the way back out.")
     cam = (42, -40, (18, -6, 696), 58)
     if t > 7.2:
@@ -129,7 +134,7 @@ def scene_slide(t):
         parts = cut(parts, box(-60, 99, -60 + 60 * k, 60, 600, 800), keep=("arrow",))
     cap = ("With a fingertip in the hole, push the cradle in. The plug goes into the laptop." if t < 2.8 else "Pushed in, there is 11 mm of empty track behind the cradle." if t < 3.6 else "Pull it back 11 mm along the track, and the plug comes out." if t < 6.0 else
            "Cut down the middle: the cable runs through a hidden tunnel inside the table." if t < 10.6 else
-           "Pulled back, the end of the track stops it, and it clicks into place.")
+           "Pulled back, the end of the track stops it.")
     return parts, (46 - 30 * k, -52 - 30 * k, (22 + 2 * k, -4 + 4 * k, 697), 54 - 14 * k), "3. It slides 11 mm, in and out", cap
 
 
@@ -163,8 +168,40 @@ def scene_laptop(t):
     return parts, (36, -52, (18, -6, 706), 62), "5. Pull both cradles back to take the laptop", "The cradles stay on the cart, lined up for next time."
 
 
-SCENES = [(11.5, scene_cradle), (11.5, scene_track), (14.0, scene_slide), (8.0, scene_lift), (6.5, scene_laptop)]
+SCENES = [(13.5, scene_cradle), (11.5, scene_track), (14.0, scene_slide), (8.0, scene_lift), (6.5, scene_laptop)]
 _R = None
+
+
+def steps():
+    """Six stills with the test print's own parts, in one picture."""
+    from PIL import Image
+    s, plug, grip = solids(), "charger", "e"
+    table, mine = {"top": (pc.usb_bench(), TABLE)}, {"base": (pc.usb_cradle(plug, grip), BASE), "plug": (pc.usb_plug(plug), PLUG_C), "lid": (s["lid"], LID)}
+    lap = {"lap": (local(pc.laptop()), LAP_C), "counter": (box(-330, 110, -215, 75, 676, pc.LAP_FLOOR - 0.01), "#d8d9da")}
+    close = {"lap": (lap["lap"][0] ^ box(-60, 1, -48, 48, 0, pc.LAP_FLOOR + pc.LAP_H_DECK), LAP_C)}
+    red = lambda at, d, n=16.0: {"arrow": (arrow(at, d, n), ARROW)}
+    move = lambda parts, *d: {k: (m.translate(d), c) for k, (m, c) in parts.items()}
+    apart = lambda dz, ds: turned({**mine, "plug": (mine["plug"][0].translate([0, 0, -dz]), PLUG_C), "lid": (s["lid"].translate([-ds, 0, 0]), LID)}, 180)
+    load = apart(20, 0); load.pop("lid")
+    cam = (42, -50, (22, 0, 690), 48)
+    panels = [({**load, **red([12, -17, 722], "-z", 16)}, (38, -128, (12, 0, 700), 32),
+               "1. Press the plug in", "Turn the cradle upside down. The letter, D to G, is on its side."),
+              ({**apart(0, 22), **red([-32, -14, 701], "+s")}, (38, -128, (2, 0, 694), 34),
+               "2. Slide the lid on", "From the plug's metal end, until it clicks. The two thin ribs go against the plug."),
+              ({**table, **move(mine, -34, 0, 0), **red([-26, -20, 704], "+s", 20)}, (42, -50, (10, 0, 690), 56),
+               "3. Turn it over, slide it into the table", "From the end with the two feelers, the plug's metal end last."),
+              ({**table, **move(mine, OUT, 0, 0), **lap, **red([66, 0, 694], "-s", 16)}, (34, -52, (-100, -40, 730), 180),
+               "4. Put both on the same flat surface", "Push the table up against the laptop's right side, at its rear port. Line the plug up by eye."),
+              ({**table, **mine, **close, **red([34, 0, 704], "-s")}, cam,
+               "5. Push in = plugged in", "Fingertip in the hole. Hold the table still with the other hand."),
+              ({**table, **move(mine, OUT, 0, 0), **close, **red([28, 0, 704], "+s")}, cam,
+               "6. Pull back = unplugged", "11 mm, until the track stops it.")]
+    out = Image.new("RGB", (2 * SIZE[0], 3 * SIZE[1]), "white")
+    for i, panel in enumerate(panels):
+        SCENES.append((1, lambda t, q=panel: q))
+        out.paste(draw(len(SCENES) - 1, 0), (i % 2 * SIZE[0], i // 2 * SIZE[1]))
+        SCENES.pop()
+    out.save(os.path.join(IMG, "usb_test_steps.png"))
 
 
 def draw(i, t):
@@ -224,6 +261,8 @@ def render_scene(i, path):
 def main():
     if sys.argv[1:2] == ["still"]:
         draw(int(sys.argv[2]) - 1, float(sys.argv[3])).save(sys.argv[4] if len(sys.argv) > 4 else "usb_still.png")
+    elif sys.argv[1:2] == ["steps"]:
+        steps()
     elif sys.argv[1:2] == ["scene"]:
         render_scene(int(sys.argv[2]), sys.argv[3])
     else:

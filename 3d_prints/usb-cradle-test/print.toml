@@ -1,0 +1,45 @@
+# Picked up by 3D Studio (http://3dstudio.lan). Raise `revision` for every new test print, and set `since` on the parts that
+# changed in it: only those are offered for printing.
+title = "USB cradle test"
+kind = "test"
+revision = 8
+material = "PLA"
+notes = """
+The press fit is now on the Ainope cable's soft funnel: D light, E medium, F firm. G is E without the ribs on the metal body.
+The two ridges that jammed the cradle are gone from the test table. Reuse the lids from revision 7."""
+
+[settings]
+walls = 3
+infill = 12
+infill_pattern = "gyroid"
+brim = 4
+
+[[parts]]
+name = "Cradle, fit D"
+file = "../../recording_cart/printed/stl/usb_test_cradle_d.stl"
+since = 8
+
+[[parts]]
+name = "Cradle, fit E"
+file = "../../recording_cart/printed/stl/usb_test_cradle_e.stl"
+since = 8
+
+[[parts]]
+name = "Cradle, fit F"
+file = "../../recording_cart/printed/stl/usb_test_cradle_f.stl"
+since = 8
+
+[[parts]]
+name = "Cradle, fit G"
+file = "../../recording_cart/printed/stl/usb_test_cradle_g.stl"
+since = 8
+
+[[parts]]
+name = "Test table"
+file = "../../recording_cart/printed/stl/usb_test_table.stl"
+since = 8
+
+[[parts]]
+name = "Lid"
+file = "../../recording_cart/printed/stl/usb_lid.stl"
+since = 7

@@ -17,6 +17,7 @@ The [plywood cart](../README.md) redesigned so everything except the casters is 
 - **Staggered seams.** The lower tier's wall seams are 60 mm away from the upper tier's, like bricks, so no seam runs the full height.
 - **Lattice walls.** The walls are an open diamond mesh, solid only around the keys, pegs, hooks and shelf ledges, and in the posts beside the speaker opening. The bars are steep enough to print upright without supports, and the generator adds a small gusset wherever a solid patch would start in mid-air.
 - **Mesh shelf.** The cable shelf is a thin grid of 20 mm holes on shallow ribs, 264 g in all. It is for cables and a USB hub, about 1 kg. By a rough calculation it sags 1 to 2 mm under that.
+- **Labels.** Every part has its name sunk 0.4 to 0.6 mm into a face that nothing presses on: trays underneath, walls inside, the USB cradles on one side. Only the pegs are too small for one.
 - **Hang-on parts.** The headphone hook and power strip brackets hook through windows in the walls. The 4i4 rails slide into dovetails in the top.
 
 ![Underside of the top](images/top_underside.png)
@@ -43,7 +44,7 @@ This assumes solid aluminium at 0.83 kg a block. Weigh yours: castings with bubb
 
 ![The top with its laptop recess](images/laptop_bay.png)
 
-The top is shaped for a **Framework Laptop 13**, using the numbers in [Framework's own CAD](https://github.com/FrameworkComputer/Framework-Laptop-13) (CC BY 4.0). The laptop is centred left to right, and 27 mm forward of centre front to back: the left USB slide has to stay in front of the boom clamp. Its feet stand 12 mm below the surface, which puts the keyboard deck about 1 mm above the tabletop, with about 1 mm of room around the edge. Small pads on all four sides close that to 0.3 mm against the CAD, so the laptop always lands in the same place for the USB slides.
+The top is shaped for a **Framework Laptop 13**, using the numbers in [Framework's own CAD](https://github.com/FrameworkComputer/Framework-Laptop-13) (CC BY 4.0). The laptop is centred left to right, and 27 mm forward of centre front to back: the left USB slide has to stay in front of the boom clamp. Its feet stand 13 mm below the surface, which puts the keyboard deck level with the tabletop, with about 1 mm of room around the edge. Small pads on all four sides close that to 0.3 mm against the CAD, so the laptop always lands in the same place for the USB slides.
 
 - **Fan intake.** A 173 × 33 mm opening goes right through the top under the intake grille, so the fan draws cool air from the bay below.
 - **Exhaust.** The hot air leaves through the hinge gap. A 19 mm deep trough behind it ramps the air up and back. It has a solid floor on purpose: a hole there would feed hot air back to the intake.
@@ -58,17 +59,24 @@ The 13 Pro and the 16 have different undersides and won't match. The CAD is of t
 |---|---|
 | ![Slide pushed in](images/usb_in.png) | ![Slide pulled back](images/usb_out.png) |
 
-Each rear USB-C port has a cradle that slides in a track in the tabletop, flush with the surface. Put a fingertip in its hole and push it toward the laptop to plug in; pull it back 11 mm to unplug. Pulled back, it clicks into a notch, and the laptop lifts out with 5.4 mm to spare. **[Watch the animation](images/usb_slide.mp4)** (51 s) to see how it works.
+Each rear USB-C port has a cradle that slides in a track in the tabletop, flush with the surface. Put a fingertip in the hole over the plug and push it toward the laptop to plug in; pull it back 11 mm to unplug. The end of the track stops it, and the laptop then lifts out with 5.4 mm to spare. **[Watch the animation](images/usb_slide.mp4)** (53 s) to see how it works.
 
-- **The track is part of the tabletop.** The cradle's foot is wider than the opening above it, so the cradle slides but can't lift off. It has about 0.4 mm of play upward.
+![Loading and sliding a cradle, step by step, with the test parts](images/usb_test_steps.png)
+
+- **Finger hole.** 22 × 17 mm and 2.8 mm deep, with upright ends to push against. It is centred over the plug, so a push or pull is in line with it. An earlier version had the hole beside the plug, and a push there twisted the cradle. It can't be deeper: only 0.6 to 0.8 mm of roof is left between it and the plug.
+
+- **The track is part of the tabletop.** The cradle's foot is wider than the opening above it, so the cradle slides but can't lift off. It has about 0.3 mm of play upward.
 - **Putting a cradle in or out.** Take the laptop out. The cradle goes in at the end of the track, from the laptop recess. With the laptop in place it can't come back out.
 - **One cradle per cable and side.** `usb_cradle_hub` is for the black hub cable, on the right. `usb_cradle_charger` is for the straight end of the grey charging cable, on the left, with a wider exit for its ribbed boot. They are mirror images; to swap sides, change `PLUG_SIDE`.
-- **Loading a cable.** Take the laptop and cradle out and thread the plug up through its tunnel. Then drop the plug into the cradle and slide the lid in over it from the laptop end until it clicks. Push the ribs on the lid toward the laptop end to open it.
-- **What holds the plug.** The wall behind the plug pushes it in. A thin lip in the gap between the plug's body and the laptop pulls it out. The gap was measured with the gap gauge below: 1.2 mm for the hub plug and 1.0 mm for the charger. The lips are 0.2 mm thinner.
+- **Loading a cable.** Take the laptop and cradle out and thread the plug up through its tunnel. Turn the cradle upside down, press the plug in, and slide the lid in over it from the laptop end until it clicks. Push the grooves on the lid toward the laptop end to open it. Your push goes through the solid top of the cradle, not the lid.
+- **What holds the plug.** The pocket behind the plug pushes it in. The cradle's thin front wall, in the gap between the plug's body and the laptop, pulls it out. The front is one straight face, like the laptop's side. The gap was measured with the gap gauge below: 1.2 mm for the hub plug and 1.0 mm for the charger. The walls are 0.2 mm thinner.
+- **Grip.** The hub's plug was snug in a test print. The charger's moved back and forth, because only its soft boot stopped it. Ribs on its metal body alone (tests A to C, of which B was best) didn't fix that, as metal can't give. Now the press fit is on the boot: the opening at the back is narrower than the boot by 0.3, 0.6 or 0.9 mm each side (`USB_GRIPS` d, e, f), and steps in right behind the metal body, which gives a push something solid to act on. D to F keep B's ribs; g is e without them. `USB_GRIP` sets the one for the cart (e for now).
 - **Cable routes.** Nothing shows on the tabletop. Each cable runs through a tunnel inside it, from the back of the cradle's pocket down to an opening in the underside. The tunnel is one smooth bend: its floor is a 23 mm radius that starts level with the track, its corners are rounded and both openings flare, so nothing catches. A whole plug can be threaded through: with the cradle out, push the plug up from below and out through the pocket. Behind a pushed-in cradle, 11 mm of cable shows in the pocket.
+- **One lid fits both.** Print two of `usb_lid`, with 0.2 mm layers: its thickness and the slots are whole layers, and one layer more was loose in the first test print.
+- **Test prints.** The current one is in [`3d_prints/usb-cradle-test`](../../3d_prints/usb-cradle-test/print.toml), where 3D Studio (`3dstudio.lan`) picks it up.
 - **Lining up.** If a plug is slightly off, set its `PLUG_TUNE` (toward the back, up) and reprint only that cradle, about 40 min.
 - **Try it gently first.** Watch the plug meet the port before pushing. Forcing a misaligned plug can damage it.
-- The fit, the lip and the alignment are untested. A USB-C plug takes [5 to 20 N to push in and 8 to 20 N to pull out](https://mouser.com/pdfdocs/MolexUSBType-C.pdf).
+- Test prints showed that both cables go through the tunnel and that the hub's plug is held snugly. This cradle, with the plug loaded from below, the finger hole over it and the charger's grip, is untested. A USB-C plug takes [5 to 20 N to push in and 8 to 20 N to pull out](https://mouser.com/pdfdocs/MolexUSBType-C.pdf).
 
 ## Speakers
 
@@ -161,11 +169,12 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 | `key` | 61 | 4 walls, 40% infill |
 | `peg` | 49 | 4 walls |
 | `interface_rail_*`, `headphone_hook`, `strip_bracket_*` | 1 each | 4 walls, 30% infill |
-| `usb_cradle_*`, `usb_lid_*` | 1 each | 4 walls, 40% infill |
+| `usb_cradle_*` | 1 each | 4 walls, 40% infill |
+| `usb_lid` | 2 | 0.2 mm layers, 4 walls, 40% infill |
 | `plug_gauge` | 1 | any |
 | `gap_gauge` | 1 | 3 walls, 0.2 mm layers |
-| `usb_tunnel_test` | 1 | 3 walls. A slice of the cable tunnel: try threading both plugs through it before printing the rear top tiles |
-| `usb_track_test` | 1 | 3 walls. A piece of each USB track: try both cradles in it before printing the rear top tiles |
+| `usb_test_table` | 1 | 3 walls, 15% infill. The right-hand track in a small block, 13 mm high like the laptop's recess is deep. It stands on the same flat surface as the laptop: push its two feelers against the laptop's right side and line it up with the rear port by eye |
+| `usb_test_cradle_d`, `_e`, `_f`, `_g` | 1 each | The charger's cradle made for the test table's side, gripping the boot harder from d to f; g is e with the metal body left free. They need a `usb_lid`, which can be moved from one to the next |
 
 ## Build order
 
@@ -178,7 +187,7 @@ The walls absorb a different caster height, so the top stays at 700 mm. With cas
 7. Drop the aluminium blocks into the wells.
 8. Slide the speakers in from the back, one at a time.
 9. Hang the headphone hook, and slide in the 4i4.
-10. With the laptop out, thread each USB cable up through its tunnel and load it in its cradle. Set the cradle in the recess at the end of its track and slide it outward until it clicks, drawing the slack down from below.
+10. With the laptop out, thread each USB cable up through its tunnel and load it in its cradle. Set the cradle in the recess at the end of its track and slide it outward until it stops, drawing the slack down from below.
 
 ## Limits
 
@@ -197,4 +206,5 @@ python3 printed_cart.py     # STLs
 python3 check_cart.py       # overlaps, bed fit, pockets, pegs
 python3 render_printed.py   # images and images/cart.glb
 python3 animate_usb.py      # images/usb_slide.mp4 (needs ffmpeg and pillow)
+python3 animate_usb.py steps   # images/usb_test_steps.png
 ```
