@@ -2,9 +2,12 @@
 # changed in it: only those are offered for printing.
 title = "Phone mount, tripod"
 kind = "final"
-revision = 1
+revision = 2
 material = "PETG"
-notes = "The one-piece tripod cradle as first printed, with an unnecessary 7.6 mm ledge sticking out past the front plate."
+notes = """
+Without revision 1's unnecessary ledge: the neck is now flush with the cradle's front plate.
+No pause this time: after printing, slide the 1/4"-20 nut into its slot from the side of the base. (3D Studio can't add pauses. \
+The version with the nut sealed in is phone_mount/v1/3mf/tripod_cradle_captive_project.3mf, for Bambu Studio.)"""
 
 [settings]
 walls = 4
@@ -14,5 +17,5 @@ brim = 5
 
 [[parts]]
 name = "Tripod cradle"
-file = "tripod_cradle_r1.stl"
-since = 1
+file = "../../phone_mount/v1/stl/tripod_cradle.stl"
+since = 2
