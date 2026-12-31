@@ -1,0 +1,21 @@
+# Picked up by 3D Studio (http://3dstudio.lan). Raise `revision` for every new print, and set `since` on the parts that
+# changed in it: only those are offered for printing.
+title = "Phone mount, ring light"
+kind = "final"
+revision = 1
+material = "PETG"
+notes = """
+The one-piece ring light cradle with its 1/4"-20 nut sealed in.
+To print it again, use phone_mount/v1/3mf/ring_light_cradle_captive_project.3mf in Bambu Studio: it needs a pause at 144.40 mm \
+to drop the nut in, and 3D Studio can't add pauses."""
+
+[settings]
+walls = 4
+infill = 30
+infill_pattern = "gyroid"
+brim = 5
+
+[[parts]]
+name = "Ring light cradle"
+file = "../../phone_mount/v1/stl/ring_light_cradle_captive.stl"
+since = 1

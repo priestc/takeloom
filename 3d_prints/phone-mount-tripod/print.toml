@@ -1,0 +1,18 @@
+# Picked up by 3D Studio (http://3dstudio.lan). Raise `revision` for every new print, and set `since` on the parts that
+# changed in it: only those are offered for printing.
+title = "Phone mount, tripod"
+kind = "final"
+revision = 1
+material = "PETG"
+notes = "The one-piece tripod cradle as first printed, with an unnecessary 7.6 mm ledge sticking out past the front plate."
+
+[settings]
+walls = 4
+infill = 30
+infill_pattern = "gyroid"
+brim = 5
+
+[[parts]]
+name = "Tripod cradle"
+file = "tripod_cradle_r1.stl"
+since = 1
