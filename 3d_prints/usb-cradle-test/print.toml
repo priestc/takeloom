@@ -1,6 +1,7 @@
 # Picked up by 3D Studio (http://3dstudio.lan). Raise `revision` for every new test print, and set `since` on the parts that
 # changed in it: only those are offered for printing.
 title = "USB cradle test"
+project = "Audio recording cart"
 kind = "test"
 revision = 8
 material = "PLA"
