@@ -4,10 +4,7 @@ title = "Phone mount, ring light"
 kind = "final"
 revision = 1
 material = "PETG"
-notes = """
-The one-piece ring light cradle with its 1/4"-20 nut sealed in.
-To print it again, use phone_mount/v1/3mf/ring_light_cradle_captive_project.3mf in Bambu Studio: it needs a pause at 144.40 mm \
-to drop the nut in, and 3D Studio can't add pauses."""
+notes = 'The one-piece ring light cradle with its nut sealed in. Have a 1/4"-20 nut ready.'
 
 [settings]
 walls = 4
@@ -18,4 +15,5 @@ brim = 5
 [[parts]]
 name = "Ring light cradle"
 file = "../../phone_mount/v1/stl/ring_light_cradle_captive.stl"
+pauses = [{ at = 144.4, note = 'Drop the 1/4"-20 nut into its slot, corner down' }]
 since = 1

@@ -4,10 +4,7 @@ title = "Phone mount, wall"
 kind = "final"
 revision = 1
 material = "PETG"
-notes = """
-The v1 wall mount with its nuts sealed in the arm, right-hand cradle.
-To print it again, use phone_mount/v1/3mf/phone_mount_v1_right_captive_nuts_project.3mf in Bambu Studio: the arm needs pauses \
-at 7.20 and 25.20 mm to drop the nuts in, and 3D Studio can't add pauses."""
+notes = "The v1 wall mount with its nuts sealed in the arm, right-hand cradle. Have two M5 nuts ready."
 
 [settings]
 walls = 4
@@ -23,6 +20,10 @@ since = 1
 [[parts]]
 name = "Arm"
 file = "../../phone_mount/v1/stl/arm_captive.stl"
+pauses = [
+  { at = 7.2, note = "Drop an M5 nut flat into the round end of the arm" },
+  { at = 25.2, note = "Drop an M5 nut on edge into the slot in the arm's upright plate, corner down" },
+]
 since = 1
 
 [[parts]]
