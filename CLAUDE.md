@@ -29,4 +29,4 @@ Manual laptop reinstall (reference only — for troubleshooting if auto-update e
 
 # Phone mount
 
-`phone_mount/` is the official Takeloom phone mount (3D-printable, imported from the old `phone-wall-mount` repo with its history). Takeloom Camera software may assume every recording phone is held in one of these: landscape, camera bump overhanging the cradle's open end, fixed on the wall.
+The official Takeloom phone mount is 3D-printable, in `designs/phone_mount/` of the 3D Studio repo (`~/Documents/GitHub/3dstudio`, `priestc/3dstudio`). All of Takeloom's 3D prints are there, also the recording cart and the Stream Deck mount: put new ones there, not here. Takeloom Camera software may assume every recording phone is held in one of these: landscape, camera bump overhanging the cradle's open end, fixed on the wall.

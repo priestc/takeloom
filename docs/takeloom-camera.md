@@ -94,7 +94,7 @@ camera's file) is placed on the session's timeline by its alignment, and
 everything that shows or cuts a session works from that (see
 `docs/camera-alignment-design.md`).
 
-Hold the phone in the official [Takeloom phone mount](../phone_mount/), a
+Hold the phone in the official [Takeloom phone mount](https://github.com/priestc/3dstudio/tree/main/designs/phone_mount), a
 3D-printable wall mount that keeps it in landscape. The software assumes
 every recording phone is in one. Keep the phone on a charger. The app keeps the
 screen awake. Camera and quality (720p / 1080p / 4K) are in ⚙ and can't
